@@ -1,0 +1,418 @@
+import { normalizeArabicForLink } from './crossLinkHelpers';
+
+export interface DocumentSectionSummary {
+  title: string;
+  kind: 'heading' | 'toggle';
+  level: number;
+  previewText: string;
+  index: number;
+}
+
+export interface SlicedSectionResult {
+  found: boolean;
+  kind: 'heading' | 'toggle' | 'document';
+  sectionTitle: string;
+  nodes: any[];
+  plainText: string;
+}
+
+export const MAX_TRANSCLUSION_DEPTH = 3;
+
+export function makeTransclusionCycleKey(masalaId: string, sectionTitle?: string): string {
+  const normSec = normalizeArabicForLink(sectionTitle || '');
+  return `${masalaId}::${normSec}`;
+}
+
+export function canDescendTransclusion(
+  ancestorKeys: string[],
+  targetMasalaId: string,
+  sectionTitle?: string,
+  maxDepth = MAX_TRANSCLUSION_DEPTH
+): boolean {
+  if (!targetMasalaId) return false;
+  if (ancestorKeys.length >= maxDepth) return false;
+  const key = makeTransclusionCycleKey(targetMasalaId, sectionTitle);
+  return !ancestorKeys.includes(key);
+}
+
+function collectPlainTextQuick(node: any): string {
+  if (!node) return '';
+  if (typeof node.text === 'string') return node.text;
+  if (node.type === 'quranVerse') return String(node.attrs?.text || '');
+  if (node.type === 'masalaLink') return String(node.attrs?.title || '');
+  if (node.type === 'hardBreak') return ' ';
+  if (Array.isArray(node.content)) {
+    return node.content.map(collectPlainTextQuick).join(node.type === 'paragraph' ? ' ' : '');
+  }
+  return '';
+}
+
+function getToggleTitleText(toggleNode: any): string {
+  const firstChild = Array.isArray(toggleNode?.content) ? toggleNode.content[0] : null;
+  if (firstChild?.type === 'toggleTitle') {
+    const t = collectPlainTextQuick(firstChild).trim();
+    if (t) return t;
+  }
+  return String(toggleNode?.attrs?.title || '').trim();
+}
+
+function getToggleBodyNodes(toggleNode: any): any[] {
+  const children = Array.isArray(toggleNode?.content) ? toggleNode.content : [];
+  if (children.length === 0) return [];
+  const bodyChild = children.find((c: any) => c?.type === 'toggleBody');
+  if (bodyChild && Array.isArray(bodyChild.content)) {
+    return bodyChild.content;
+  }
+  if (children[0]?.type === 'toggleTitle') {
+    return children.slice(1);
+  }
+  return children;
+}
+
+/**
+ * Extracts all navigable Headings (H1-H6) and Toggle blocks from a TipTap JSON document.
+ */
+export function extractDocumentSections(doc: any): DocumentSectionSummary[] {
+  if (!doc || !Array.isArray(doc.content)) return [];
+  const sections: DocumentSectionSummary[] = [];
+
+  const visitList = (nodes: any[]) => {
+    for (let i = 0; i < nodes.length; i += 1) {
+      const node = nodes[i];
+      if (!node) continue;
+
+      if (node.type === 'heading') {
+        const title = collectPlainTextQuick(node).replace(/\s+/g, ' ').trim();
+        if (title) {
+          const level = Math.min(6, Math.max(1, Number(node.attrs?.level) || 2));
+          let previewText = '';
+          for (let j = i + 1; j < nodes.length; j += 1) {
+            const sib = nodes[j];
+            if (sib?.type === 'heading') break;
+            const txt = collectPlainTextQuick(sib).replace(/\s+/g, ' ').trim();
+            if (txt) {
+              previewText = txt.slice(0, 90);
+              break;
+            }
+          }
+          sections.push({
+            title,
+            kind: 'heading',
+            level,
+            previewText,
+            index: sections.length,
+          });
+        }
+        continue;
+      }
+
+      if (node.type === 'toggle' || node.type === 'toggleBlock') {
+        const title = getToggleTitleText(node);
+        const body = getToggleBodyNodes(node);
+        if (title) {
+          const previewText = body
+            .map((b) => collectPlainTextQuick(b).replace(/\s+/g, ' ').trim())
+            .filter(Boolean)
+            .join(' ')
+            .slice(0, 90);
+          sections.push({
+            title,
+            kind: 'toggle',
+            level: 3,
+            previewText,
+            index: sections.length,
+          });
+        }
+        visitList(body);
+      }
+    }
+  };
+
+  visitList(doc.content);
+  return sections;
+}
+
+function sliceHeadingRange(siblings: any[], startIdx: number): any[] {
+  const startNode = siblings[startIdx];
+  const baseLevel = Math.min(6, Math.max(1, Number(startNode?.attrs?.level) || 2));
+  const collected: any[] = [startNode];
+  for (let i = startIdx + 1; i < siblings.length; i += 1) {
+    const cur = siblings[i];
+    if (cur?.type === 'heading') {
+      const nextLevel = Math.min(6, Math.max(1, Number(cur.attrs?.level) || 2));
+      if (nextLevel <= baseLevel) break;
+    }
+    collected.push(cur);
+  }
+  return collected;
+}
+
+/**
+ * Slices a specific heading (up to the next heading of equal or higher level) or toggle block
+ * using diacritic- & hamza-insensitive Arabic matching.
+ */
+export function sliceSectionNodes(doc: any, sectionTitle: string): SlicedSectionResult {
+  if (!doc || !Array.isArray(doc.content) || doc.content.length === 0) {
+    return {
+      found: false,
+      kind: 'document',
+      sectionTitle,
+      nodes: [],
+      plainText: '',
+    };
+  }
+
+  const targetNorm = normalizeArabicForLink(sectionTitle || '');
+  if (!targetNorm) {
+    const previewNodes = doc.content.slice(0, 12);
+    return {
+      found: true,
+      kind: 'document',
+      sectionTitle: '',
+      nodes: previewNodes,
+      plainText: previewNodes.map(collectPlainTextQuick).join('\n').trim(),
+    };
+  }
+
+  const searchInList = (nodes: any[]): { kind: 'heading' | 'toggle'; sliced: any[] } | null => {
+    for (let i = 0; i < nodes.length; i += 1) {
+      const node = nodes[i];
+      if (!node) continue;
+
+      if (node.type === 'heading') {
+        const title = collectPlainTextQuick(node).replace(/\s+/g, ' ').trim();
+        if (normalizeArabicForLink(title) === targetNorm) {
+          return { kind: 'heading', sliced: sliceHeadingRange(nodes, i) };
+        }
+      }
+
+      if (node.type === 'toggle' || node.type === 'toggleBlock') {
+        const tTitle = getToggleTitleText(node);
+        const body = getToggleBodyNodes(node);
+        if (normalizeArabicForLink(tTitle) === targetNorm) {
+          return { kind: 'toggle', sliced: body };
+        }
+        const nested = searchInList(body);
+        if (nested) return nested;
+      }
+    }
+    return null;
+  };
+
+  const exactHit = searchInList(doc.content);
+  if (exactHit) {
+    return {
+      found: true,
+      kind: exactHit.kind,
+      sectionTitle,
+      nodes: exactHit.sliced,
+      plainText: exactHit.sliced.map(collectPlainTextQuick).join('\n').trim(),
+    };
+  }
+
+  return {
+    found: false,
+    kind: 'heading',
+    sectionTitle,
+    nodes: [],
+    plainText: '',
+  };
+}
+
+export interface LinkableBlockItem {
+  blockIndex: number;
+  kind: 'heading' | 'toggle' | 'paragraph' | 'quote' | 'verse' | 'listItem';
+  text: string;
+  shortLabel: string;
+  sectionContext?: string;
+  level?: number;
+}
+
+export interface BlockContextPreview {
+  matchedLine: string;
+  beforeLine?: string;
+  afterLine?: string;
+  sectionTitle?: string;
+  kind: string;
+}
+
+export interface ExtractedDocumentFootnote {
+  index: number;
+  id: string;
+  note: string;
+}
+
+function buildShortBlockLabel(text: string, maxChars = 48): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxChars) return clean;
+  return clean.slice(0, maxChars).trimEnd() + '…';
+}
+
+/**
+ * Extracts all navigable lines/blocks (headings, toggles, paragraphs, quotes, Quran verses, list items)
+ * in deterministic reading order with their active enclosing section heading context.
+ */
+export function extractLinkableBlocks(doc: any, maxBlocks = 200): LinkableBlockItem[] {
+  if (!doc || !Array.isArray(doc.content)) return [];
+  const items: LinkableBlockItem[] = [];
+  let currentSection = '';
+
+  const pushBlock = (
+    kind: LinkableBlockItem['kind'],
+    rawText: string,
+    extra?: { level?: number; sectionContext?: string }
+  ) => {
+    if (items.length >= maxBlocks) return;
+    const text = rawText.replace(/\s+/g, ' ').trim();
+    if (!text) return;
+    items.push({
+      blockIndex: items.length,
+      kind,
+      text,
+      shortLabel: buildShortBlockLabel(text, 48),
+      sectionContext: extra?.sectionContext || currentSection || undefined,
+      level: extra?.level,
+    });
+  };
+
+  const visit = (nodes: any[]) => {
+    for (const node of nodes) {
+      if (!node || items.length >= maxBlocks) continue;
+      if (node.type === 'heading') {
+        const title = collectPlainTextQuick(node).replace(/\s+/g, ' ').trim();
+        if (title) {
+          currentSection = title;
+          pushBlock('heading', title, {
+            level: Math.min(6, Math.max(1, Number(node.attrs?.level) || 2)),
+          });
+        }
+        continue;
+      }
+      if (node.type === 'toggle' || node.type === 'toggleBlock') {
+        const title = getToggleTitleText(node);
+        const body = getToggleBodyNodes(node);
+        if (title) {
+          pushBlock('toggle', title, { sectionContext: currentSection || undefined });
+        }
+        visit(body);
+        continue;
+      }
+      if (node.type === 'quranVerse') {
+        const verseTxt = String(node.attrs?.text || '').trim();
+        const surahName = String(node.attrs?.surahName || '').trim();
+        const label = surahName ? `﴿${verseTxt}﴾ (${surahName})` : verseTxt;
+        pushBlock('verse', label);
+        continue;
+      }
+      if (node.type === 'scholarlyQuote' || node.type === 'blockquote' || node.type === 'callout') {
+        const txt = collectPlainTextQuick(node);
+        const src = String(node.attrs?.source || '').trim();
+        pushBlock('quote', src ? `${txt} — (${src})` : txt);
+        continue;
+      }
+      if (node.type === 'bulletList' || node.type === 'orderedList' || node.type === 'taskList') {
+        const listChildren = Array.isArray(node.content) ? node.content : [];
+        for (const li of listChildren) {
+          if (items.length >= maxBlocks) break;
+          pushBlock('listItem', collectPlainTextQuick(li));
+        }
+        continue;
+      }
+      if (node.type === 'paragraph') {
+        pushBlock('paragraph', collectPlainTextQuick(node));
+        continue;
+      }
+      if (Array.isArray(node.content)) {
+        visit(node.content);
+      }
+    }
+  };
+
+  visit(doc.content);
+  return items;
+}
+
+/**
+ * Resolves a line/block/section target inside a document AST and extracts a clean
+ * surrounding context window (line before, highlighted target line, line after).
+ */
+export function extractBlockContextPreview(
+  doc: any,
+  opts: {
+    targetKind?: string;
+    targetLabel?: string;
+    targetBlockIndex?: number;
+    targetBlockText?: string;
+  }
+): BlockContextPreview | null {
+  if (!doc || !Array.isArray(doc.content)) return null;
+  const blocks = extractLinkableBlocks(doc, 300);
+  if (blocks.length === 0) return null;
+
+  const targetQuery = normalizeArabicForLink(opts.targetBlockText || opts.targetLabel || '');
+  const idxHint =
+    typeof opts.targetBlockIndex === 'number' && Number.isFinite(opts.targetBlockIndex)
+      ? opts.targetBlockIndex
+      : -1;
+
+  let matchedIdx = -1;
+
+  if (idxHint >= 0 && idxHint < blocks.length && targetQuery) {
+    const candidateNorm = normalizeArabicForLink(blocks[idxHint].text);
+    if (candidateNorm === targetQuery || candidateNorm.includes(targetQuery) || targetQuery.includes(candidateNorm)) {
+      matchedIdx = idxHint;
+    }
+  }
+
+  if (matchedIdx === -1 && targetQuery) {
+    matchedIdx = blocks.findIndex((b) => normalizeArabicForLink(b.text) === targetQuery);
+  }
+  if (matchedIdx === -1 && targetQuery) {
+    matchedIdx = blocks.findIndex((b) => {
+      const nt = normalizeArabicForLink(b.text);
+      return nt.includes(targetQuery) || (nt.length >= 8 && targetQuery.includes(nt));
+    });
+  }
+  if (matchedIdx === -1 && idxHint >= 0 && idxHint < blocks.length) {
+    matchedIdx = idxHint;
+  }
+
+  if (matchedIdx === -1) return null;
+
+  const hit = blocks[matchedIdx];
+  return {
+    matchedLine: hit.text,
+    beforeLine: matchedIdx > 0 ? blocks[matchedIdx - 1].text : undefined,
+    afterLine: matchedIdx + 1 < blocks.length ? blocks[matchedIdx + 1].text : undefined,
+    sectionTitle: hit.sectionContext,
+    kind: hit.kind,
+  };
+}
+
+/**
+ * Extracts all scholarly footnotes in exact reading order for printed Book Mode rendering.
+ */
+export function extractDocumentFootnotes(doc: any): ExtractedDocumentFootnote[] {
+  if (!doc || typeof doc !== 'object') return [];
+  const footnotes: ExtractedDocumentFootnote[] = [];
+
+  const walk = (node: any) => {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'footnote') {
+      footnotes.push({
+        index: footnotes.length + 1,
+        id: String(node.attrs?.id || `fn_${footnotes.length + 1}`),
+        note: String(node.attrs?.note || '').trim(),
+      });
+      return;
+    }
+    if (Array.isArray(node.content)) {
+      for (const child of node.content) {
+        walk(child);
+      }
+    }
+  };
+
+  walk(doc);
+  return footnotes;
+}

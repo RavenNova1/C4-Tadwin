@@ -1,0 +1,18 @@
+[
+  {
+    "id": "f_draft",
+    "name": "المسودات",
+    "parentId": null,
+    "order": 0,
+    "color": "amber",
+    "createdAt": "2026-01-01T00:00:00.000Z"
+  },
+  {
+    "id": "f_general",
+    "name": "فوائد وأبحاث عامة",
+    "parentId": null,
+    "order": 1,
+    "color": "emerald",
+    "createdAt": "2026-01-01T00:00:00.000Z"
+  }
+]

@@ -1,0 +1,173 @@
+{
+  "groups": [
+    {
+      "id": "seed-fuqaha-madinah",
+      "name": "فقهاء المدينة السبعة",
+      "members": [
+        {
+          "display": "سعيد بن المسيب",
+          "answers": [
+            "سعيد بن المسيب"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عروة بن الزبير",
+          "answers": [
+            "عروة بن الزبير"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "القاسم بن محمد بن أبي بكر",
+          "answers": [
+            "القاسم بن محمد بن أبي بكر",
+            "القاسم بن محمد"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "خارجة بن زيد بن ثابت",
+          "answers": [
+            "خارجة بن زيد بن ثابت",
+            "خارجة بن زيد"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "أبو بكر بن عبد الرحمن بن الحارث",
+          "answers": [
+            "أبو بكر بن عبد الرحمن بن الحارث",
+            "أبو بكر بن عبد الرحمن"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "سليمان بن يسار",
+          "answers": [
+            "سليمان بن يسار"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عبيد الله بن عبد الله بن عتبة",
+          "answers": [
+            "عبيد الله بن عبد الله بن عتبة",
+            "عبيد الله بن عبد الله"
+          ],
+          "isFemale": false
+        }
+      ]
+    },
+    {
+      "id": "seed-kibar-tabiin",
+      "name": "Draft",
+      "members": [
+        {
+          "display": "أويس القرني",
+          "answers": [
+            "أويس القرني"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "الحسن البصري",
+          "answers": [
+            "الحسن البصري"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "محمد بن سيرين",
+          "answers": [
+            "محمد بن سيرين",
+            "ابن سيرين"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عمر بن عبد العزيز",
+          "answers": [
+            "عمر بن عبد العزيز",
+            "خامس الخلفاء الراشدين"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "مجاهد بن جبر",
+          "answers": [
+            "مجاهد بن جبر",
+            "مجاهد"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عطاء بن أبي رباح",
+          "answers": [
+            "عطاء بن أبي رباح",
+            "عطاء"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "طاوس بن كيسان",
+          "answers": [
+            "طاوس بن كيسان",
+            "طاوس بن كيسانن"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "معروف الكرخي",
+          "answers": [
+            "معروف الكرخي"
+          ],
+          "isFemale": false
+        }
+      ]
+    },
+    {
+      "id": "g_mvh2wvl4_147tc3",
+      "name": "تابعين",
+      "members": [
+        {
+          "display": "قيس ابن ابي حازم",
+          "answers": [
+            "قيس ابن ابي حازم"
+          ],
+          "isFemale": false
+        }
+      ],
+      "createdAt": 1792524680680
+    },
+    {
+      "id": "g_mvh2xg1q_gj1dzq",
+      "name": "اتباع التابعين",
+      "members": [
+        {
+          "display": "سفيان الثوري",
+          "answers": [
+            "سفيان الثوري"
+          ],
+          "isFemale": false
+        }
+      ],
+      "createdAt": 1792524707198
+    },
+    {
+      "id": "g_mvh2ys3k_od3pdp",
+      "name": "اتباع اتباع التابعين",
+      "members": [
+        {
+          "display": "احمد بن حمبل",
+          "answers": [
+            "احمد بن حمبل"
+          ],
+          "isFemale": false
+        }
+      ],
+      "createdAt": 1792524769472
+    }
+  ],
+  "stats": {}
+}

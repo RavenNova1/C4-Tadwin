@@ -1,0 +1,818 @@
+import path from 'path';
+import crypto from 'crypto';
+import {
+  BackupSnapshotMeta,
+  MasalaBackupSummary,
+  buildSnapshotFilename,
+  isValidMasalaId,
+  isValidSnapshotFilenameForMasala,
+  normalizeBackupLabel,
+  normalizeBackupReason,
+  stripInternalBackupMeta,
+} from '../../src/utils/backupSnapshotHelpers';
+import {
+  BacklinksComputationResult,
+  computeBacklinksAndMentions,
+  convertFirstUnlinkedMentionToMasalaLink,
+  extractPlainTextFromDocJson,
+  syncMasalaLinkTitlesInDoc,
+} from '../../src/utils/crossLinkHelpers';
+import {
+  SqliteDatabaseLike,
+  createVaultStatusError,
+  ensureVaultSubdirs,
+  openVaultDatabase,
+  runInTransaction,
+} from './connection';
+import { getStoredFolders } from './kvModules';
+import { extractBase64ImagesFromDoc } from '../media/attachments';
+
+const CORE_MASALA_KEYS = new Set([
+  'id',
+  'title',
+  'plainText',
+  'content',
+  'folderId',
+  'tags',
+  'isFavorite',
+  'isArchived',
+  'isDeleted',
+  'deletedAt',
+  'createdAt',
+  'updatedAt',
+  'lastEditedAt',
+  'wordCount',
+  'snippet',
+  'isSummary',
+  'preserveUpdatedAt',
+]);
+
+export function computeWordCount(plainText: string, explicitCount?: unknown): number {
+  if (typeof explicitCount === 'number' && Number.isFinite(explicitCount) && explicitCount >= 0) {
+    return Math.floor(explicitCount);
+  }
+  const trimmed = (plainText || '').trim();
+  if (!trimmed) return 0;
+  return trimmed.split(/\s+/).filter(Boolean).length;
+}
+
+/**
+ * Projects a full Masala JSON document into a lightweight metadata index entry
+ * (strips TipTap AST and truncates plainText to a short snippet).
+ */
+export function extractMasalaSummary(masala: any) {
+  const rawText = typeof masala?.plainText === 'string' ? masala.plainText : '';
+  const trimmed = rawText.trim();
+  const wordCount =
+    typeof masala?.wordCount === 'number'
+      ? masala.wordCount
+      : trimmed
+        ? trimmed.split(/\s+/).filter(Boolean).length
+        : 0;
+  const cleaned = trimmed.replace(/\s+/g, ' ');
+  let snippet = cleaned;
+  if (cleaned.length > 180) {
+    const sliced = cleaned.slice(0, 180);
+    const lastSpace = sliced.lastIndexOf(' ');
+    const cutoff = lastSpace > 108 ? lastSpace : 180;
+    snippet = `${sliced.slice(0, cutoff).trim()}…`;
+  }
+  return {
+    id: masala.id,
+    title: masala.title || '',
+    plainText: snippet,
+    snippet,
+    wordCount,
+    isSummary: true,
+    folderId: masala.folderId ?? null,
+    tags: Array.isArray(masala.tags) ? masala.tags : [],
+    isFavorite: Boolean(masala.isFavorite),
+    isArchived: Boolean(masala.isArchived),
+    isDeleted: Boolean(masala.isDeleted),
+    deletedAt: masala.deletedAt ?? null,
+    createdAt: masala.createdAt,
+    updatedAt: masala.updatedAt,
+    ...(masala.lastEditedAt ? { lastEditedAt: masala.lastEditedAt } : {}),
+  };
+}
+
+function serializeMasalaRow(masala: any) {
+  const nowIso = new Date().toISOString();
+  const id = String(masala.id);
+  const title = typeof masala.title === 'string' ? masala.title : '';
+  const plainText = typeof masala.plainText === 'string' ? masala.plainText : '';
+  const contentJson =
+    masala.content !== undefined && masala.content !== null ? JSON.stringify(masala.content) : null;
+  const folderId = masala.folderId ? String(masala.folderId) : null;
+  const tags = Array.isArray(masala.tags)
+    ? masala.tags.map((t: unknown) => String(t)).filter(Boolean)
+    : [];
+  const tagsJson = JSON.stringify(tags);
+  const tagsText = tags.join(' ');
+  const isFavorite = masala.isFavorite ? 1 : 0;
+  const isArchived = masala.isArchived ? 1 : 0;
+  const isDeleted = masala.isDeleted ? 1 : 0;
+  const deletedAt = masala.deletedAt ? String(masala.deletedAt) : null;
+  const createdAt = masala.createdAt ? String(masala.createdAt) : nowIso;
+  const updatedAt = masala.updatedAt ? String(masala.updatedAt) : createdAt;
+  const lastEditedAt = masala.lastEditedAt ? String(masala.lastEditedAt) : null;
+  const wordCount = computeWordCount(plainText, masala.wordCount);
+
+  const extra: Record<string, any> = {};
+  for (const [k, v] of Object.entries(masala)) {
+    if (!CORE_MASALA_KEYS.has(k) && v !== undefined) {
+      extra[k] = v;
+    }
+  }
+  const extraJson = Object.keys(extra).length > 0 ? JSON.stringify(extra) : null;
+
+  return {
+    id,
+    title,
+    plain_text: plainText,
+    content_json: contentJson,
+    folder_id: folderId,
+    tags_json: tagsJson,
+    tags_text: tagsText,
+    is_favorite: isFavorite,
+    is_archived: isArchived,
+    is_deleted: isDeleted,
+    deleted_at: deletedAt,
+    created_at: createdAt,
+    updated_at: updatedAt,
+    last_edited_at: lastEditedAt,
+    word_count: wordCount,
+    extra_json: extraJson,
+  };
+}
+
+export function hydrateMasalaRow(row: any, includeContent = true): any {
+  let tags: string[] = [];
+  try {
+    const parsed = JSON.parse(row.tags_json || '[]');
+    if (Array.isArray(parsed)) tags = parsed;
+  } catch {
+    tags = [];
+  }
+
+  let extra: Record<string, any> = {};
+  if (row.extra_json) {
+    try {
+      const parsed = JSON.parse(row.extra_json);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        extra = parsed;
+      }
+    } catch {
+      extra = {};
+    }
+  }
+
+  const base: any = {
+    ...extra,
+    id: row.id,
+    title: row.title || '',
+    plainText: row.plain_text || '',
+    folderId: row.folder_id ?? null,
+    tags,
+    isFavorite: Boolean(row.is_favorite),
+    isArchived: Boolean(row.is_archived),
+    isDeleted: Boolean(row.is_deleted),
+    deletedAt: row.deleted_at ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    ...(row.last_edited_at ? { lastEditedAt: row.last_edited_at } : {}),
+  };
+
+  if (includeContent) {
+    if (typeof row.content_json === 'string' && row.content_json.length > 0) {
+      try {
+        base.content = JSON.parse(row.content_json);
+      } catch {
+        base.content = row.content_json;
+      }
+    } else {
+      base.content = undefined;
+    }
+    return base;
+  }
+
+  base.wordCount = typeof row.word_count === 'number' ? row.word_count : undefined;
+  return extractMasalaSummary(base);
+}
+
+export function upsertMasalaInOpenDb(db: SqliteDatabaseLike, masala: any): void {
+  const row = serializeMasalaRow(masala);
+  db.prepare(
+    `INSERT INTO masail (
+       id, title, plain_text, content_json, folder_id, tags_json,
+       is_favorite, is_archived, is_deleted, deleted_at,
+       created_at, updated_at, last_edited_at, word_count, extra_json
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       title = excluded.title,
+       plain_text = excluded.plain_text,
+       content_json = excluded.content_json,
+       folder_id = excluded.folder_id,
+       tags_json = excluded.tags_json,
+       is_favorite = excluded.is_favorite,
+       is_archived = excluded.is_archived,
+       is_deleted = excluded.is_deleted,
+       deleted_at = excluded.deleted_at,
+       created_at = excluded.created_at,
+       updated_at = excluded.updated_at,
+       last_edited_at = excluded.last_edited_at,
+       word_count = excluded.word_count,
+       extra_json = excluded.extra_json`
+  ).run(
+    row.id,
+    row.title,
+    row.plain_text,
+    row.content_json,
+    row.folder_id,
+    row.tags_json,
+    row.is_favorite,
+    row.is_archived,
+    row.is_deleted,
+    row.deleted_at,
+    row.created_at,
+    row.updated_at,
+    row.last_edited_at,
+    row.word_count,
+    row.extra_json
+  );
+
+  db.prepare('DELETE FROM masail_fts WHERE id = ?').run(row.id);
+  db.prepare(
+    'INSERT INTO masail_fts (id, title, plain_text, tags_text) VALUES (?, ?, ?, ?)'
+  ).run(row.id, row.title, row.plain_text, row.tags_text);
+}
+
+export function rebuildFtsIndex(db: SqliteDatabaseLike): void {
+  db.exec('DELETE FROM masail_fts');
+  const rows = db.prepare('SELECT id, title, plain_text, tags_json FROM masail').all();
+  const insertStmt = db.prepare(
+    'INSERT INTO masail_fts (id, title, plain_text, tags_text) VALUES (?, ?, ?, ?)'
+  );
+  for (const row of rows) {
+    let tagsText = '';
+    try {
+      const parsed = JSON.parse(row.tags_json || '[]');
+      if (Array.isArray(parsed)) tagsText = parsed.join(' ');
+    } catch {
+      tagsText = '';
+    }
+    insertStmt.run(row.id, row.title || '', row.plain_text || '', tagsText);
+  }
+}
+
+export function listMasailFromDb(
+  vaultPath: string,
+  options?: { summaryOnly?: boolean }
+): any[] {
+  const db = openVaultDatabase(vaultPath);
+  const summaryOnly = Boolean(options?.summaryOnly);
+
+  const rows = summaryOnly
+    ? db
+        .prepare(
+          `SELECT id, title, plain_text, folder_id, tags_json, is_favorite, is_archived,
+                  is_deleted, deleted_at, created_at, updated_at, last_edited_at, word_count, extra_json
+           FROM masail`
+        )
+        .all()
+    : db
+        .prepare(
+          `SELECT id, title, plain_text, content_json, folder_id, tags_json, is_favorite, is_archived,
+                  is_deleted, deleted_at, created_at, updated_at, last_edited_at, word_count, extra_json
+           FROM masail`
+        )
+        .all();
+
+  const items = rows.map((r) => hydrateMasalaRow(r, !summaryOnly));
+  items.sort(
+    (a: any, b: any) =>
+      new Date(b.lastEditedAt || b.updatedAt || b.createdAt || 0).getTime() -
+      new Date(a.lastEditedAt || a.updatedAt || a.createdAt || 0).getTime()
+  );
+  return items;
+}
+
+export function getMasalaFromDb(vaultPath: string, id: string): any | null {
+  const db = openVaultDatabase(vaultPath);
+  const row = db
+    .prepare(
+      `SELECT id, title, plain_text, content_json, folder_id, tags_json, is_favorite, is_archived,
+              is_deleted, deleted_at, created_at, updated_at, last_edited_at, word_count, extra_json
+       FROM masail WHERE id = ?`
+    )
+    .get(id);
+  if (!row) return null;
+  return hydrateMasalaRow(row, true);
+}
+
+/**
+ * Builds a safe parameterized FTS5 MATCH query expression.
+ * For Arabic words without the definite article "ال", includes an OR prefix match with "ال"
+ * so searching "إيمان" matches both "إيمان" and "الإيمان" inside the FTS5 index.
+ */
+export function buildSafeFts5Query(rawQuery: string): string | null {
+  const cleaned = (rawQuery || '').replace(/["*^():+\-{}[\]~\\]/g, ' ').trim();
+  if (!cleaned) return null;
+
+  const tokens = cleaned.split(/\s+/).filter(Boolean).slice(0, 12);
+  if (tokens.length === 0) return null;
+
+  return tokens
+    .map((token) => {
+      const escaped = token.replace(/"/g, '""');
+      const isArabicToken = /^[\u0600-\u06FF]+$/.test(token);
+      if (isArabicToken && !token.startsWith('ال') && token.length >= 2) {
+        return `("${escaped}"* OR "ال${escaped}"*)`;
+      }
+      return `"${escaped}"*`;
+    })
+    .join(' ');
+}
+
+export function searchMasailFromDb(
+  vaultPath: string,
+  query: string,
+  options?: { includeArchived?: boolean }
+): any[] {
+  const db = openVaultDatabase(vaultPath);
+  const q = (query || '').trim();
+  const includeArchived = Boolean(options?.includeArchived);
+
+  if (!q) {
+    const rows = includeArchived
+      ? db
+          .prepare(
+            `SELECT id, title, plain_text, folder_id, tags_json, is_favorite, is_archived,
+                    is_deleted, deleted_at, created_at, updated_at, last_edited_at, word_count, extra_json
+             FROM masail WHERE is_deleted = 0`
+          )
+          .all()
+      : db
+          .prepare(
+            `SELECT id, title, plain_text, folder_id, tags_json, is_favorite, is_archived,
+                    is_deleted, deleted_at, created_at, updated_at, last_edited_at, word_count, extra_json
+             FROM masail WHERE is_deleted = 0 AND is_archived = 0`
+          )
+          .all();
+
+    const items = rows.map((r) => hydrateMasalaRow(r, false));
+    items.sort(
+      (a: any, b: any) =>
+        new Date(b.updatedAt || b.createdAt || 0).getTime() -
+        new Date(a.updatedAt || a.createdAt || 0).getTime()
+    );
+    return items;
+  }
+
+  const ftsQuery = buildSafeFts5Query(q);
+  let rows: any[] = [];
+
+  if (ftsQuery) {
+    try {
+      const sql = includeArchived
+        ? `SELECT m.id, m.title, m.plain_text, m.folder_id, m.tags_json, m.is_favorite, m.is_archived,
+                  m.is_deleted, m.deleted_at, m.created_at, m.updated_at, m.last_edited_at, m.word_count, m.extra_json
+           FROM masail_fts f
+           JOIN masail m ON m.id = f.id
+           WHERE masail_fts MATCH ? AND m.is_deleted = 0`
+        : `SELECT m.id, m.title, m.plain_text, m.folder_id, m.tags_json, m.is_favorite, m.is_archived,
+                  m.is_deleted, m.deleted_at, m.created_at, m.updated_at, m.last_edited_at, m.word_count, m.extra_json
+           FROM masail_fts f
+           JOIN masail m ON m.id = f.id
+           WHERE masail_fts MATCH ? AND m.is_deleted = 0 AND m.is_archived = 0`;
+      rows = db.prepare(sql).all(ftsQuery);
+    } catch {
+      rows = [];
+    }
+  }
+
+  // Fallback to parameterized LIKE for mid-word substrings or punctuation queries
+  if (rows.length === 0) {
+    const likePattern = `%${q.toLowerCase()}%`;
+    const sql = includeArchived
+      ? `SELECT id, title, plain_text, folder_id, tags_json, is_favorite, is_archived,
+                is_deleted, deleted_at, created_at, updated_at, last_edited_at, word_count, extra_json
+         FROM masail
+         WHERE is_deleted = 0
+           AND (LOWER(title) LIKE ? OR LOWER(plain_text) LIKE ? OR LOWER(tags_json) LIKE ?)`
+      : `SELECT id, title, plain_text, folder_id, tags_json, is_favorite, is_archived,
+                is_deleted, deleted_at, created_at, updated_at, last_edited_at, word_count, extra_json
+         FROM masail
+         WHERE is_deleted = 0 AND is_archived = 0
+           AND (LOWER(title) LIKE ? OR LOWER(plain_text) LIKE ? OR LOWER(tags_json) LIKE ?)`;
+    rows = db.prepare(sql).all(likePattern, likePattern, likePattern);
+  }
+
+  const items = rows.map((r) => hydrateMasalaRow(r, false));
+  items.sort(
+    (a: any, b: any) =>
+      new Date(b.updatedAt || b.createdAt || 0).getTime() -
+      new Date(a.updatedAt || a.createdAt || 0).getTime()
+  );
+  return items;
+}
+
+/**
+ * Saves/updates a Masala inside SQLite while preserving `isSummary`, `preserveUpdatedAt`,
+ * `lastEditedAt`, and inline base64 image extraction into `Attachments/`.
+ */
+export async function saveMasalaToDb(vaultPath: string, incoming: any): Promise<any> {
+  const targetVault = await ensureVaultSubdirs(vaultPath);
+  const db = openVaultDatabase(targetVault);
+
+  const payload = incoming && typeof incoming === 'object' ? incoming : {};
+  const id = payload.id || `mas_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+
+  let masala: any = { ...payload, id };
+  const isSummaryPatch = Boolean(masala.isSummary) || masala.content === undefined;
+  const preserveUpdatedAt = Boolean(masala.preserveUpdatedAt);
+  delete masala.isSummary;
+  delete masala.preserveUpdatedAt;
+  delete masala.wordCount;
+  delete masala.snippet;
+
+  const existingBefore = getMasalaFromDb(targetVault, id);
+  let existingUpdatedAt: string | undefined;
+  let existingLastEditedAt: string | undefined;
+
+  if (existingBefore) {
+    existingUpdatedAt = existingBefore.updatedAt || existingBefore.createdAt;
+    existingLastEditedAt = existingBefore.lastEditedAt;
+    if (isSummaryPatch) {
+      if (payload.isSummary) {
+        delete masala.plainText;
+        delete masala.content;
+      }
+      masala = { ...existingBefore, ...masala };
+    }
+  }
+
+  if (preserveUpdatedAt && (existingUpdatedAt || masala.updatedAt)) {
+    masala.updatedAt = existingUpdatedAt || masala.updatedAt;
+    if (existingLastEditedAt) {
+      masala.lastEditedAt = existingLastEditedAt;
+    }
+  } else {
+    const nowIso = new Date().toISOString();
+    masala.updatedAt = nowIso;
+    masala.lastEditedAt = nowIso;
+  }
+
+  if (!masala.createdAt) {
+    masala.createdAt = masala.updatedAt;
+  }
+
+  if (masala.content) {
+    const attachmentsDir = path.join(targetVault, 'Attachments');
+    const { content: cleanedContent } = await extractBase64ImagesFromDoc(
+      masala.content,
+      attachmentsDir
+    );
+    masala.content = cleanedContent;
+  }
+
+  const titleRenamed = Boolean(
+    existingBefore &&
+      typeof existingBefore.title === 'string' &&
+      typeof masala.title === 'string' &&
+      existingBefore.title.trim() !== masala.title.trim() &&
+      masala.title.trim().length > 0
+  );
+
+  runInTransaction(db, () => {
+    upsertMasalaInOpenDb(db, masala);
+
+    if (titleRenamed) {
+      const referencingRows = db
+        .prepare(
+          `SELECT id, title, plain_text, content_json, folder_id, tags_json, is_favorite, is_archived,
+                  is_deleted, deleted_at, created_at, updated_at, last_edited_at, word_count, extra_json
+           FROM masail
+           WHERE id != ? AND content_json LIKE '%masalaLink%' AND content_json LIKE ?`
+        )
+        .all(id, `%${id}%`);
+
+      for (const row of referencingRows) {
+        const refMasala = hydrateMasalaRow(row, true);
+        if (!refMasala.content) continue;
+        const synced = syncMasalaLinkTitlesInDoc(refMasala.content, id, masala.title);
+        if (synced.changed) {
+          refMasala.content = synced.doc;
+          refMasala.plainText = extractPlainTextFromDocJson(synced.doc);
+          upsertMasalaInOpenDb(db, refMasala);
+        }
+      }
+    }
+  });
+
+  return masala;
+}
+
+export function upsertMasalaRawInDb(vaultPath: string, masala: any): any {
+  const db = openVaultDatabase(vaultPath);
+  runInTransaction(db, () => {
+    upsertMasalaInOpenDb(db, masala);
+  });
+  return masala;
+}
+
+export function replaceAllMasailInDb(vaultPath: string): void {
+  const db = openVaultDatabase(vaultPath);
+  runInTransaction(db, () => {
+    db.exec('DELETE FROM masail; DELETE FROM masail_fts;');
+  });
+}
+
+export function deleteMasalaFromDb(
+  vaultPath: string,
+  id: string,
+  permanent: boolean
+): { found: boolean; permanent: boolean; masala?: any } {
+  const db = openVaultDatabase(vaultPath);
+  const existing = getMasalaFromDb(vaultPath, id);
+  if (!existing) {
+    return { found: false, permanent };
+  }
+
+  if (permanent) {
+    runInTransaction(db, () => {
+      db.prepare('DELETE FROM masail WHERE id = ?').run(id);
+      db.prepare('DELETE FROM masail_fts WHERE id = ?').run(id);
+    });
+    return { found: true, permanent: true };
+  }
+
+  const updated = {
+    ...existing,
+    isDeleted: true,
+    deletedAt: new Date().toISOString(),
+  };
+  runInTransaction(db, () => {
+    upsertMasalaInOpenDb(db, updated);
+  });
+  return { found: true, permanent: false, masala: updated };
+}
+
+export function restoreMasalaFromDb(vaultPath: string, id: string): any | null {
+  const db = openVaultDatabase(vaultPath);
+  const existing = getMasalaFromDb(vaultPath, id);
+  if (!existing) return null;
+
+  const updated = {
+    ...existing,
+    isDeleted: false,
+    deletedAt: null,
+  };
+  runInTransaction(db, () => {
+    upsertMasalaInOpenDb(db, updated);
+  });
+  return updated;
+}
+
+/**
+ * Creates a SQLite-persisted snapshot of an existing Masala inside `aljami.db` (`snapshots` table)
+ * instead of creating hundreds of loose `Backups/snap_*.json` files.
+ */
+export async function createMasalaDiskBackup(
+  vaultPath: string,
+  masalaId: string,
+  options?: { reason?: unknown; label?: unknown; now?: Date }
+): Promise<MasalaBackupSummary> {
+  if (!isValidMasalaId(masalaId)) {
+    throw createVaultStatusError('معرّف المسألة غير صالح لإنشاء نسخة احتياطية', 400);
+  }
+
+  const targetVault = await ensureVaultSubdirs(vaultPath);
+  const db = openVaultDatabase(targetVault);
+  const masalaDoc = getMasalaFromDb(targetVault, masalaId);
+  if (!masalaDoc) {
+    throw createVaultStatusError('المسألة غير موجودة لإنشاء نسخة احتياطية لها', 404);
+  }
+
+  const cleanDoc = stripInternalBackupMeta(masalaDoc);
+  const now =
+    options?.now instanceof Date && !Number.isNaN(options.now.getTime()) ? options.now : new Date();
+  const timestamp = now.toISOString();
+  const reason = normalizeBackupReason(options?.reason);
+  const label = normalizeBackupLabel(options?.label);
+
+  let backupFilename = buildSnapshotFilename(masalaId, now);
+  const collision = db
+    .prepare('SELECT 1 FROM snapshots WHERE backup_filename = ?')
+    .get(backupFilename);
+  if (collision) {
+    const suffix = crypto.randomBytes(2).toString('hex');
+    backupFilename = backupFilename.replace(/\.json$/, `_${suffix}.json`);
+  }
+
+  const wordCount = computeWordCount(
+    typeof cleanDoc.plainText === 'string' ? cleanDoc.plainText : '',
+    cleanDoc.wordCount
+  );
+
+  const meta: BackupSnapshotMeta = {
+    reason,
+    timestamp,
+    masalaId,
+    ...(label ? { label } : {}),
+    originalTitle: typeof cleanDoc.title === 'string' ? cleanDoc.title : undefined,
+    wordCount,
+  };
+
+  const payloadJson = JSON.stringify({
+    ...cleanDoc,
+    _backupMeta: meta,
+  });
+  const size = Buffer.byteLength(payloadJson, 'utf-8');
+
+  db.prepare(
+    `INSERT INTO snapshots (
+       backup_filename, masala_id, timestamp, reason, label, title, word_count, size, payload_json
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    backupFilename,
+    masalaId,
+    timestamp,
+    reason,
+    label ?? null,
+    meta.originalTitle ?? null,
+    wordCount,
+    size,
+    payloadJson
+  );
+
+  return {
+    backupFilename,
+    masalaId,
+    timestamp,
+    size,
+    reason,
+    ...(label ? { label } : {}),
+    title: meta.originalTitle,
+    wordCount,
+  };
+}
+
+/**
+ * Lists all snapshots for a specific Masala from `aljami.db` (`snapshots` table), newest first.
+ */
+export async function listMasalaDiskBackups(
+  vaultPath: string,
+  masalaId: string
+): Promise<MasalaBackupSummary[]> {
+  if (!isValidMasalaId(masalaId)) {
+    throw createVaultStatusError('معرّف المسألة غير صالح لقراءة النسخ الاحتياطية', 400);
+  }
+
+  const targetVault = await ensureVaultSubdirs(vaultPath);
+  const db = openVaultDatabase(targetVault);
+
+  const rows = db
+    .prepare(
+      `SELECT backup_filename, masala_id, timestamp, reason, label, title, word_count, size
+       FROM snapshots
+       WHERE masala_id = ?
+       ORDER BY timestamp DESC, backup_filename DESC`
+    )
+    .all(masalaId);
+
+  return rows.map((row) => ({
+    backupFilename: row.backup_filename,
+    masalaId: row.masala_id,
+    timestamp: row.timestamp,
+    size: Number(row.size || 0),
+    reason: normalizeBackupReason(row.reason),
+    ...(row.label ? { label: row.label } : {}),
+    ...(row.title ? { title: row.title } : {}),
+    ...(typeof row.word_count === 'number' ? { wordCount: row.word_count } : {}),
+  }));
+}
+
+/**
+ * Atomically restores a Masala document from a validated snapshot in `aljami.db` (`snapshots` table).
+ */
+export async function restoreMasalaDiskBackup(
+  vaultPath: string,
+  masalaId: string,
+  backupFilename: string
+): Promise<any> {
+  if (!isValidMasalaId(masalaId)) {
+    throw createVaultStatusError('معرّف المسألة غير صالح لاستعادة النسخة الاحتياطية', 400);
+  }
+  if (!isValidSnapshotFilenameForMasala(backupFilename, masalaId)) {
+    throw createVaultStatusError('اسم ملف النسخة الاحتياطية غير صالح أو لا يخص هذه المسألة', 400);
+  }
+
+  const targetVault = await ensureVaultSubdirs(vaultPath);
+  const db = openVaultDatabase(targetVault);
+
+  const row = db
+    .prepare(`SELECT payload_json FROM snapshots WHERE backup_filename = ? AND masala_id = ?`)
+    .get(backupFilename, masalaId);
+
+  if (!row || typeof row.payload_json !== 'string') {
+    throw createVaultStatusError('ملف النسخة الاحتياطية المطلوب غير موجود', 404);
+  }
+
+  let snapshot: any;
+  try {
+    snapshot = JSON.parse(row.payload_json);
+  } catch {
+    throw createVaultStatusError('بيانات النسخة الاحتياطية تالفة ولا يمكن قراءتها', 500);
+  }
+
+  const restored = {
+    ...stripInternalBackupMeta(snapshot),
+    id: masalaId,
+  };
+
+  runInTransaction(db, () => {
+    upsertMasalaInOpenDb(db, restored);
+  });
+
+  return restored;
+}
+
+// -------------------------------------------------------------
+// Cross-Linking Backlinks & Unlinked Mentions (SQLite Direct)
+// -------------------------------------------------------------
+export function getBacklinksForMasalaInDb(
+  vaultPath: string,
+  masalaId: string
+): BacklinksComputationResult | null {
+  const target = getMasalaFromDb(vaultPath, masalaId);
+  if (!target) return null;
+
+  const allActiveMasail = listMasailFromDb(vaultPath, { summaryOnly: false }).filter(
+    (m) => !m.isDeleted && !m.isArchived
+  );
+  const folders = getStoredFolders(vaultPath);
+  return computeBacklinksAndMentions(target, allActiveMasail, folders);
+}
+
+export async function linkUnlinkedMentionInDb(
+  vaultPath: string,
+  sourceMasalaId: string,
+  targetMasalaId: string
+): Promise<{ changed: boolean; sourceMasala: any } | null> {
+  if (!isValidMasalaId(sourceMasalaId) || !isValidMasalaId(targetMasalaId)) {
+    throw createVaultStatusError('معرّف المسألة غير صالح لربط الإشارة', 400);
+  }
+  if (sourceMasalaId === targetMasalaId) {
+    throw createVaultStatusError('لا يمكن ربط المسألة بنفسها', 400);
+  }
+
+  const targetVault = await ensureVaultSubdirs(vaultPath);
+  const db = openVaultDatabase(targetVault);
+  const source = getMasalaFromDb(targetVault, sourceMasalaId);
+  const target = getMasalaFromDb(targetVault, targetMasalaId);
+
+  if (
+    !source ||
+    !target ||
+    source.isDeleted ||
+    source.isArchived ||
+    target.isDeleted ||
+    target.isArchived
+  ) {
+    return null;
+  }
+
+  const baseDoc =
+    source.content && typeof source.content === 'object'
+      ? source.content
+      : {
+          type: 'doc',
+          content: [
+            {
+              type: 'paragraph',
+              content: source.plainText ? [{ type: 'text', text: source.plainText }] : [],
+            },
+          ],
+        };
+
+  const converted = convertFirstUnlinkedMentionToMasalaLink(baseDoc, target.id, target.title || '');
+  if (!converted.changed) {
+    return { changed: false, sourceMasala: source };
+  }
+
+  const nowIso = new Date().toISOString();
+  const updatedSource = {
+    ...source,
+    content: converted.doc,
+    plainText: extractPlainTextFromDocJson(converted.doc),
+    updatedAt: nowIso,
+    lastEditedAt: nowIso,
+  };
+
+  runInTransaction(db, () => {
+    upsertMasalaInOpenDb(db, updatedSource);
+  });
+
+  return { changed: true, sourceMasala: updatedSource };
+}

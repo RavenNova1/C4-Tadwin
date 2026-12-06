@@ -1,0 +1,759 @@
+import type { Editor } from '@tiptap/react';
+import { TextSelection } from '@tiptap/pm/state';
+import type { Fragment, Node as PmNode, Schema } from '@tiptap/pm/model';
+
+export interface TopLevelBlockRange {
+  index: number;
+  pos: number;
+  end: number;
+  node: PmNode;
+}
+
+export interface VisibleEditorBlock {
+  pos: number;
+  end: number;
+  depth: number;
+  siblingIndex: number;
+  siblingCount: number;
+  parentType: 'doc' | 'toggleBody';
+  parentTogglePos: number | null;
+  containerContentStart: number;
+  node: PmNode;
+}
+
+export function collectVisibleBlocks(doc: PmNode): VisibleEditorBlock[] {
+  const out: VisibleEditorBlock[] = [];
+  const visitContainer = (
+    container: PmNode,
+    contentStart: number,
+    depth: number,
+    parentType: 'doc' | 'toggleBody',
+    parentTogglePos: number | null
+  ) => {
+    let offset = contentStart;
+    for (let i = 0; i < container.childCount; i += 1) {
+      const child = container.child(i);
+      const pos = offset;
+      const end = pos + child.nodeSize;
+      out.push({
+        pos,
+        end,
+        depth,
+        siblingIndex: i,
+        siblingCount: container.childCount,
+        parentType,
+        parentTogglePos,
+        containerContentStart: contentStart,
+        node: child,
+      });
+      if (
+        child.type.name === 'toggle' &&
+        child.attrs?.open !== false &&
+        child.childCount > 1 &&
+        child.firstChild &&
+        child.child(1).type.name === 'toggleBody'
+      ) {
+        const bodyStart = pos + 1 + child.firstChild.nodeSize;
+        const bodyContentStart = bodyStart + 1;
+        visitContainer(child.child(1), bodyContentStart, depth + 1, 'toggleBody', pos);
+      }
+      offset = end;
+    }
+  };
+  visitContainer(doc, 0, 0, 'doc', null);
+  return out;
+}
+
+function getContainerChildRanges(container: PmNode, contentStart: number): TopLevelBlockRange[] {
+  const ranges: TopLevelBlockRange[] = [];
+  let offset = contentStart;
+  for (let i = 0; i < container.childCount; i += 1) {
+    const child = container.child(i);
+    ranges.push({
+      index: i,
+      pos: offset,
+      end: offset + child.nodeSize,
+      node: child,
+    });
+    offset += child.nodeSize;
+  }
+  return ranges;
+}
+
+function resolveBlockContext(doc: PmNode, blockPos: number) {
+  if (blockPos < 0 || blockPos >= doc.content.size) return null;
+  const $pos = doc.resolve(blockPos);
+  const node = $pos.nodeAfter;
+  if (!node) return null;
+  const depth = $pos.depth;
+  const parent = $pos.node(depth);
+  const contentStart = $pos.start(depth);
+  const siblingIndex = $pos.index(depth);
+  const ranges = getContainerChildRanges(parent, contentStart);
+  const target = ranges[siblingIndex];
+  if (!target || target.pos !== blockPos) return null;
+  return {
+    parent,
+    depth,
+    contentStart,
+    siblingIndex,
+    ranges,
+    target,
+    parentTogglePos: depth >= 2 && $pos.node(depth - 1).type.name === 'toggle' ? $pos.before(depth - 1) : null,
+  };
+}
+
+export type BlockTurnTarget =
+  | 'paragraph'
+  | 'heading1'
+  | 'heading2'
+  | 'heading3'
+  | 'bulletList'
+  | 'orderedList'
+  | 'taskList'
+  | 'blockquote'
+  | 'scholarlyQuote'
+  | 'callout_benefit'
+  | 'callout_alert'
+  | 'callout_quote'
+  | 'toggle';
+
+export function getTopLevelBlockRanges(doc: PmNode): TopLevelBlockRange[] {
+  const ranges: TopLevelBlockRange[] = [];
+  let offset = 0;
+  for (let i = 0; i < doc.childCount; i += 1) {
+    const child = doc.child(i);
+    ranges.push({
+      index: i,
+      pos: offset,
+      end: offset + child.nodeSize,
+      node: child,
+    });
+    offset += child.nodeSize;
+  }
+  return ranges;
+}
+
+export function getBlockArabicLabel(nodeTypeName: string, attrs?: Record<string, any>): string {
+  switch (nodeTypeName) {
+    case 'paragraph':
+      return 'فقرة';
+    case 'heading':
+      return `عنوان ${attrs?.level || 1}`;
+    case 'bulletList':
+      return 'قائمة نقطية';
+    case 'orderedList':
+      return 'قائمة مرقمة';
+    case 'taskList':
+      return 'قائمة مهام';
+    case 'blockquote':
+      return 'اقتباس';
+    case 'scholarlyQuote':
+      return 'نقل علمي';
+    case 'callout':
+      return attrs?.type === 'alert' ? 'تنبيه' : attrs?.type === 'quote' ? 'نقل' : 'فائدة';
+    case 'toggle':
+      return 'قائمة مطوية';
+    case 'table':
+      return 'جدول';
+    case 'quranVerse':
+      return 'آية قرآنية';
+    case 'image':
+      return 'صورة';
+    case 'audioBlock':
+      return 'ملف صوتي';
+    case 'videoBlock':
+      return 'فيديو';
+    case 'embedBlock':
+    case 'bookmarkBlock':
+      return 'تضمين / رابط';
+    case 'dividerBlock':
+      return 'فاصل';
+    default:
+      return 'كتلة';
+  }
+}
+
+export function isTextConvertibleBlock(nodeTypeName: string): boolean {
+  return [
+    'paragraph',
+    'heading',
+    'blockquote',
+    'scholarlyQuote',
+    'callout',
+    'bulletList',
+    'orderedList',
+    'taskList',
+    'toggle',
+  ].includes(nodeTypeName);
+}
+
+/**
+ * Computes the destination block index after removing `fromIndex` when dropping at `dropSlotIndex`.
+ * Returns `null` when dropping right back into the same position.
+ */
+export function computeReorderedIndex(
+  childCount: number,
+  fromIndex: number,
+  dropSlotIndex: number
+): number | null {
+  if (fromIndex < 0 || fromIndex >= childCount) return null;
+  const clampedSlot = Math.max(0, Math.min(childCount, dropSlotIndex));
+  if (clampedSlot === fromIndex || clampedSlot === fromIndex + 1) return null;
+  return clampedSlot > fromIndex ? clampedSlot - 1 : clampedSlot;
+}
+
+/**
+ * Atomically moves a block at `fromPos` to `dropSlotIndex` inside its own enclosing container (`doc` or `toggleBody`).
+ */
+export function moveBlockWithinContainerAtPos(
+  editor: Editor | null,
+  fromPos: number,
+  dropSlotIndex: number
+): boolean {
+  if (!editor || editor.isDestroyed) return false;
+  const { state, view } = editor;
+  const ctx = resolveBlockContext(state.doc, fromPos);
+  if (!ctx) return false;
+
+  const targetIdx = computeReorderedIndex(ctx.parent.childCount, ctx.siblingIndex, dropSlotIndex);
+  if (targetIdx === null) return false;
+
+  const items = ctx.ranges.map((r) => r.node);
+  const [moved] = items.splice(ctx.siblingIndex, 1);
+  items.splice(targetIdx, 0, moved);
+
+  const minAffected = Math.min(ctx.siblingIndex, targetIdx);
+  const maxAffected = Math.max(ctx.siblingIndex, targetIdx);
+  const sliceFrom = ctx.ranges[minAffected].pos;
+  const sliceTo = ctx.ranges[maxAffected].end;
+  const replacementNodes = items.slice(minAffected, maxAffected + 1);
+
+  const tr = state.tr.replaceWith(sliceFrom, sliceTo, replacementNodes);
+  let newPos = sliceFrom;
+  for (let i = minAffected; i < targetIdx; i += 1) {
+    newPos += items[i].nodeSize;
+  }
+  try {
+    const resolved = TextSelection.near(tr.doc.resolve(Math.min(newPos + 1, tr.doc.content.size)));
+    tr.setSelection(resolved);
+  } catch {
+    // Non-text atom block fallback
+  }
+  view.dispatch(tr.scrollIntoView());
+  return true;
+}
+
+/**
+ * Atomically moves top-level block `fromIndex` to `dropSlotIndex` inside the ProseMirror document.
+ */
+export function moveTopLevelBlock(
+  editor: Editor | null,
+  fromIndex: number,
+  dropSlotIndex: number
+): boolean {
+  if (!editor || editor.isDestroyed) return false;
+  const ranges = getTopLevelBlockRanges(editor.state.doc);
+  const src = ranges[fromIndex];
+  if (!src) return false;
+  return moveBlockWithinContainerAtPos(editor, src.pos, dropSlotIndex);
+}
+
+/**
+ * Moves ANY block at `fromPos` (top-level or nested) into an existing `toggle` at `targetTogglePos`
+ * (expanding the target toggle, replacing an empty placeholder paragraph, and keeping `block+` valid in the source container).
+ */
+export function moveBlockIntoToggleAtPos(
+  editor: Editor | null,
+  fromPos: number,
+  targetTogglePos: number,
+  childInsertIndex?: number
+): boolean {
+  if (!editor || editor.isDestroyed) return false;
+  const { state, view } = editor;
+  const srcCtx = resolveBlockContext(state.doc, fromPos);
+  if (!srcCtx) return false;
+  const fromRange = srcCtx.target;
+  // Prevent dropping a toggle into itself or one of its own descendants
+  if (targetTogglePos >= fromRange.pos && targetTogglePos < fromRange.end) {
+    return false;
+  }
+
+  const toggleNode = state.doc.nodeAt(targetTogglePos);
+  if (!toggleNode || toggleNode.type.name !== 'toggle') return false;
+  const titleNode = toggleNode.firstChild;
+  const bodyNode = toggleNode.childCount > 1 ? toggleNode.child(1) : null;
+  if (!titleNode || !bodyNode || bodyNode.type.name !== 'toggleBody') {
+    return false;
+  }
+
+  const bodyStart = targetTogglePos + 1 + titleNode.nodeSize;
+  const bodyContentStart = bodyStart + 1;
+
+  // Same toggle container -> reorder siblings directly
+  if (srcCtx.contentStart === bodyContentStart) {
+    const destSlot = childInsertIndex ?? bodyNode.childCount;
+    return moveBlockWithinContainerAtPos(editor, fromPos, destSlot);
+  }
+
+  const cloned = state.schema.nodeFromJSON(fromRange.node.toJSON());
+  const tr = state.tr;
+
+  if (toggleNode.attrs.open === false) {
+    tr.setNodeMarkup(targetTogglePos, undefined, { ...toggleNode.attrs, open: true });
+  }
+
+  const bodyContentEnd = bodyStart + bodyNode.nodeSize - 1;
+  const onlyEmptyPara =
+    bodyNode.childCount === 1 &&
+    bodyNode.firstChild?.type.name === 'paragraph' &&
+    bodyNode.firstChild.content.size === 0;
+
+  let insertedPos = bodyContentStart;
+  if (onlyEmptyPara) {
+    tr.replaceWith(bodyContentStart, bodyContentEnd, cloned);
+  } else {
+    const clampedIdx = Math.max(
+      0,
+      Math.min(bodyNode.childCount, childInsertIndex ?? bodyNode.childCount)
+    );
+    let offset = bodyContentStart;
+    for (let i = 0; i < clampedIdx; i += 1) {
+      offset += bodyNode.child(i).nodeSize;
+    }
+    insertedPos = offset;
+    tr.insert(offset, cloned);
+  }
+
+  const mappedFrom = tr.mapping.map(fromRange.pos, 1);
+  const mappedTo = tr.mapping.map(fromRange.end, -1);
+  if (mappedTo > mappedFrom) {
+    if (srcCtx.ranges.length === 1) {
+      const emptyPara = state.schema.nodes.paragraph?.createAndFill();
+      if (emptyPara) {
+        tr.replaceWith(mappedFrom, mappedTo, emptyPara);
+      } else {
+        tr.delete(mappedFrom, mappedTo);
+      }
+    } else {
+      tr.delete(mappedFrom, mappedTo);
+    }
+  }
+
+  try {
+    const finalInserted = Math.min(tr.mapping.map(insertedPos), tr.doc.content.size);
+    const resolved = TextSelection.near(tr.doc.resolve(finalInserted));
+    tr.setSelection(resolved);
+  } catch {
+    // Non-text atom block fallback
+  }
+
+  view.dispatch(tr.scrollIntoView());
+  editor.commands.focus();
+  return true;
+}
+
+/**
+ * Moves top-level block `fromIndex` inside an existing `toggle` block's `toggleBody`
+ * at `childInsertIndex`, expanding the target toggle and replacing an empty placeholder paragraph.
+ */
+export function moveTopLevelBlockIntoToggle(
+  editor: Editor | null,
+  fromIndex: number,
+  targetToggleIndex: number,
+  childInsertIndex?: number
+): boolean {
+  if (!editor || editor.isDestroyed) return false;
+  if (fromIndex === targetToggleIndex) return false;
+  const ranges = getTopLevelBlockRanges(editor.state.doc);
+  const fromRange = ranges[fromIndex];
+  const toggleRange = ranges[targetToggleIndex];
+  if (!fromRange || !toggleRange) return false;
+  return moveBlockIntoToggleAtPos(editor, fromRange.pos, toggleRange.pos, childInsertIndex);
+}
+
+/**
+ * Moves a block at `fromPos` (typically inside a `toggleBody`) out to top-level `doc` slot `dropSlotIndex`.
+ */
+export function moveBlockToTopLevelSlot(
+  editor: Editor | null,
+  fromPos: number,
+  dropSlotIndex: number
+): boolean {
+  if (!editor || editor.isDestroyed) return false;
+  const { state, view } = editor;
+  const srcCtx = resolveBlockContext(state.doc, fromPos);
+  if (!srcCtx) return false;
+
+  if (srcCtx.depth === 0) {
+    return moveBlockWithinContainerAtPos(editor, fromPos, dropSlotIndex);
+  }
+
+  const topRanges = getTopLevelBlockRanges(state.doc);
+  const clampedSlot = Math.max(0, Math.min(topRanges.length, dropSlotIndex));
+  const insertOffset =
+    clampedSlot < topRanges.length ? topRanges[clampedSlot].pos : state.doc.content.size;
+
+  const cloned = state.schema.nodeFromJSON(srcCtx.target.node.toJSON());
+  const tr = state.tr;
+  tr.insert(insertOffset, cloned);
+
+  const mappedFrom = tr.mapping.map(srcCtx.target.pos, 1);
+  const mappedTo = tr.mapping.map(srcCtx.target.end, -1);
+  if (mappedTo > mappedFrom) {
+    if (srcCtx.ranges.length === 1) {
+      const emptyPara = state.schema.nodes.paragraph?.createAndFill();
+      if (emptyPara) {
+        tr.replaceWith(mappedFrom, mappedTo, emptyPara);
+      } else {
+        tr.delete(mappedFrom, mappedTo);
+      }
+    } else {
+      tr.delete(mappedFrom, mappedTo);
+    }
+  }
+
+  try {
+    const finalPos = Math.min(tr.mapping.map(insertOffset) + 1, tr.doc.content.size);
+    const resolved = TextSelection.near(tr.doc.resolve(finalPos));
+    tr.setSelection(resolved);
+  } catch {
+    // fallback
+  }
+
+  view.dispatch(tr.scrollIntoView());
+  editor.commands.focus();
+  return true;
+}
+
+/**
+ * Lifts a nested block inside `toggleBody` out to immediately after its enclosing `toggle`.
+ */
+export function liftBlockOutOfToggleAtPos(editor: Editor | null, blockPos: number): boolean {
+  if (!editor || editor.isDestroyed) return false;
+  const ctx = resolveBlockContext(editor.state.doc, blockPos);
+  if (!ctx || ctx.parentTogglePos === null) return false;
+  const toggleCtx = resolveBlockContext(editor.state.doc, ctx.parentTogglePos);
+  if (!toggleCtx) return false;
+
+  if (toggleCtx.parentTogglePos !== null) {
+    return moveBlockIntoToggleAtPos(
+      editor,
+      blockPos,
+      toggleCtx.parentTogglePos,
+      toggleCtx.siblingIndex + 1
+    );
+  }
+  return moveBlockToTopLevelSlot(editor, blockPos, toggleCtx.siblingIndex + 1);
+}
+
+/**
+ * Wraps any block at `blockPos` (top-level or inside a toggle) inside a new open `toggle`.
+ */
+export function wrapBlockInToggleAtPos(
+  editor: Editor | null,
+  blockPos: number,
+  title: string = ''
+): boolean {
+  if (!editor || editor.isDestroyed) return false;
+  const { state, view } = editor;
+  const { schema } = state;
+  const ctx = resolveBlockContext(state.doc, blockPos);
+  if (!ctx || ctx.target.node.type.name === 'toggle') return false;
+
+  const toggleType = schema.nodes.toggle;
+  const titleType = schema.nodes.toggleTitle;
+  const bodyType = schema.nodes.toggleBody;
+  if (!toggleType || !titleType || !bodyType) return false;
+
+  const cloned = schema.nodeFromJSON(ctx.target.node.toJSON());
+  const titleNode = title.trim()
+    ? titleType.create(null, schema.text(title.trim()))
+    : titleType.create();
+  const bodyNode = bodyType.create(null, [cloned]);
+  const toggleNode = toggleType.create({ open: true, title: title.trim() }, [titleNode, bodyNode]);
+
+  const tr = state.tr.replaceWith(ctx.target.pos, ctx.target.end, toggleNode);
+  try {
+    tr.setSelection(TextSelection.create(tr.doc, Math.min(ctx.target.pos + 2, tr.doc.content.size)));
+  } catch {
+    // fallback
+  }
+  view.dispatch(tr.scrollIntoView());
+  editor.commands.focus();
+  return true;
+}
+
+export function wrapTopLevelBlockInToggle(
+  editor: Editor | null,
+  blockIndex: number,
+  title: string = ''
+): boolean {
+  if (!editor || editor.isDestroyed) return false;
+  const target = getTopLevelBlockRanges(editor.state.doc)[blockIndex];
+  if (!target) return false;
+  return wrapBlockInToggleAtPos(editor, target.pos, title);
+}
+
+export function duplicateBlockAtPos(editor: Editor | null, blockPos: number): boolean {
+  if (!editor || editor.isDestroyed) return false;
+  const { state, view } = editor;
+  const ctx = resolveBlockContext(state.doc, blockPos);
+  if (!ctx) return false;
+
+  const cloned = state.schema.nodeFromJSON(ctx.target.node.toJSON());
+  const tr = state.tr.insert(ctx.target.end, cloned);
+  try {
+    tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(ctx.target.end + 1, tr.doc.content.size))));
+  } catch {
+    // ignore
+  }
+  view.dispatch(tr.scrollIntoView());
+  return true;
+}
+
+export function duplicateTopLevelBlock(editor: Editor | null, blockIndex: number): boolean {
+  if (!editor || editor.isDestroyed) return false;
+  const target = getTopLevelBlockRanges(editor.state.doc)[blockIndex];
+  if (!target) return false;
+  return duplicateBlockAtPos(editor, target.pos);
+}
+
+export function deleteBlockAtPos(editor: Editor | null, blockPos: number): boolean {
+  if (!editor || editor.isDestroyed) return false;
+  const { state, view } = editor;
+  const ctx = resolveBlockContext(state.doc, blockPos);
+  if (!ctx) return false;
+
+  const tr = state.tr;
+  if (ctx.ranges.length === 1) {
+    const emptyPara = state.schema.nodes.paragraph?.createAndFill();
+    if (!emptyPara) return false;
+    tr.replaceWith(ctx.target.pos, ctx.target.end, emptyPara);
+  } else {
+    tr.delete(ctx.target.pos, ctx.target.end);
+  }
+  view.dispatch(tr);
+  editor.commands.focus();
+  return true;
+}
+
+export function deleteTopLevelBlock(editor: Editor | null, blockIndex: number): boolean {
+  if (!editor || editor.isDestroyed) return false;
+  const target = getTopLevelBlockRanges(editor.state.doc)[blockIndex];
+  if (!target) return false;
+  return deleteBlockAtPos(editor, target.pos);
+}
+
+export function insertParagraphAfterBlockAtPos(
+  editor: Editor | null,
+  blockPos: number,
+  options?: { openSlash?: boolean }
+): boolean {
+  if (!editor || editor.isDestroyed) return false;
+  const { state, view } = editor;
+  const ctx = resolveBlockContext(state.doc, blockPos);
+  const paraType = state.schema.nodes.paragraph;
+  if (!paraType) return false;
+
+  // If inserting after a collapsed toggle's child wouldn't happen since it's hidden;
+  // for an open or closed toggle itself, target.end inserts right after the toggle.
+  // For any child inside toggleBody, target.end inserts a new sibling line right inside toggleBody!
+  const insertPos = ctx ? ctx.target.end : state.doc.content.size;
+  const newPara = paraType.createAndFill();
+  if (!newPara) return false;
+
+  const tr = state.tr.insert(insertPos, newPara);
+  const cursorPos = Math.min(insertPos + 1, tr.doc.content.size);
+  tr.setSelection(TextSelection.create(tr.doc, cursorPos));
+  view.dispatch(tr.scrollIntoView());
+  editor.commands.focus();
+
+  if (options?.openSlash) {
+    setTimeout(() => {
+      if (!editor.isDestroyed) {
+        editor.chain().focus().insertContent('/').run();
+      }
+    }, 10);
+  }
+  return true;
+}
+
+export function insertParagraphAfterBlock(
+  editor: Editor | null,
+  blockIndex: number,
+  options?: { openSlash?: boolean }
+): boolean {
+  if (!editor || editor.isDestroyed) return false;
+  const target = getTopLevelBlockRanges(editor.state.doc)[blockIndex];
+  return insertParagraphAfterBlockAtPos(editor, target ? target.pos : editor.state.doc.content.size, options);
+}
+
+function extractPrimaryInlineOrBlocks(
+  node: PmNode,
+  schema: Schema
+): { inlineContent: Fragment; bodyBlocks: PmNode[] } {
+  const emptyPara = schema.nodes.paragraph.create();
+  if (node.type.name === 'paragraph' || node.type.name === 'heading') {
+    return { inlineContent: node.content, bodyBlocks: [schema.nodes.paragraph.create(null, node.content)] };
+  }
+  if (node.type.name === 'toggle') {
+    const titleNode = node.firstChild;
+    const bodyNode = node.childCount > 1 ? node.child(1) : null;
+    const blocks: PmNode[] = [];
+    if (bodyNode) {
+      bodyNode.forEach((b) => blocks.push(b));
+    }
+    const inline = titleNode ? titleNode.content : emptyPara.content;
+    return {
+      inlineContent: inline,
+      bodyBlocks: blocks.length > 0 ? blocks : [schema.nodes.paragraph.create(null, inline)],
+    };
+  }
+  if (node.type.name === 'bulletList' || node.type.name === 'orderedList' || node.type.name === 'taskList') {
+    const firstItem = node.firstChild;
+    const firstPara = firstItem?.firstChild;
+    const inline = firstPara?.isTextblock ? firstPara.content : emptyPara.content;
+    const blocks: PmNode[] = [];
+    node.forEach((li) => {
+      li.forEach((child) => {
+        if (child.isBlock && child.type.name !== node.type.name) blocks.push(child);
+      });
+    });
+    return { inlineContent: inline, bodyBlocks: blocks.length > 0 ? blocks : [emptyPara] };
+  }
+  // Container blocks: blockquote, scholarlyQuote, callout
+  const firstChild = node.firstChild;
+  const fallbackTxt = node.textContent
+    ? schema.nodes.paragraph.create(null, schema.text(node.textContent)).content
+    : emptyPara.content;
+  const inline = firstChild?.isTextblock ? firstChild.content : fallbackTxt;
+  const blocks: PmNode[] = [];
+  node.forEach((c) => blocks.push(c));
+  return {
+    inlineContent: inline,
+    bodyBlocks: blocks.length > 0 ? blocks : [schema.nodes.paragraph.create(null, inline)],
+  };
+}
+
+/**
+ * Converts ANY block at `blockPos` (top-level or nested inside `toggleBody`) cleanly between
+ * standard & scholarly Notion-like block types while preserving text & inline marks.
+ */
+export function turnBlockIntoAtPos(
+  editor: Editor | null,
+  blockPos: number,
+  target: BlockTurnTarget
+): boolean {
+  if (!editor || editor.isDestroyed) return false;
+  const { state, view } = editor;
+  const { schema } = state;
+  const ctx = resolveBlockContext(state.doc, blockPos);
+  if (!ctx || !isTextConvertibleBlock(ctx.target.node.type.name)) return false;
+  const src = ctx.target;
+
+  const { inlineContent, bodyBlocks } = extractPrimaryInlineOrBlocks(src.node, schema);
+  let replacement: PmNode | null = null;
+
+  switch (target) {
+    case 'paragraph':
+      replacement = schema.nodes.paragraph?.create(null, inlineContent) || null;
+      break;
+    case 'heading1':
+      replacement = schema.nodes.heading?.create({ level: 1 }, inlineContent) || null;
+      break;
+    case 'heading2':
+      replacement = schema.nodes.heading?.create({ level: 2 }, inlineContent) || null;
+      break;
+    case 'heading3':
+      replacement = schema.nodes.heading?.create({ level: 3 }, inlineContent) || null;
+      break;
+    case 'blockquote':
+      replacement =
+        schema.nodes.blockquote?.createAndFill(
+          null,
+          bodyBlocks[0]?.type.name === 'paragraph'
+            ? bodyBlocks
+            : schema.nodes.paragraph.create(null, inlineContent)
+        ) || null;
+      break;
+    case 'scholarlyQuote':
+      replacement =
+        schema.nodes.scholarlyQuote?.createAndFill(
+          { source: '' },
+          schema.nodes.paragraph.create(null, inlineContent)
+        ) || null;
+      break;
+    case 'callout_benefit':
+    case 'callout_alert':
+    case 'callout_quote': {
+      const cType =
+        target === 'callout_alert' ? 'alert' : target === 'callout_quote' ? 'quote' : 'benefit';
+      replacement =
+        schema.nodes.callout?.createAndFill(
+          { type: cType },
+          bodyBlocks.length > 0 ? bodyBlocks : schema.nodes.paragraph.create(null, inlineContent)
+        ) || null;
+      break;
+    }
+    case 'bulletList': {
+      const item = schema.nodes.listItem?.createAndFill(
+        null,
+        schema.nodes.paragraph.create(null, inlineContent)
+      );
+      replacement = item ? schema.nodes.bulletList?.createAndFill(null, item) || null : null;
+      break;
+    }
+    case 'orderedList': {
+      const item = schema.nodes.listItem?.createAndFill(
+        null,
+        schema.nodes.paragraph.create(null, inlineContent)
+      );
+      replacement = item ? schema.nodes.orderedList?.createAndFill(null, item) || null : null;
+      break;
+    }
+    case 'taskList': {
+      const item = schema.nodes.taskItem?.createAndFill(
+        { checked: false },
+        schema.nodes.paragraph.create(null, inlineContent)
+      );
+      replacement = item ? schema.nodes.taskList?.createAndFill(null, item) || null : null;
+      break;
+    }
+    case 'toggle': {
+      const titleNode = schema.nodes.toggleTitle?.create(null, inlineContent);
+      const bodyNode = schema.nodes.toggleBody?.createAndFill(null, schema.nodes.paragraph.create());
+      if (titleNode && bodyNode) {
+        replacement =
+          schema.nodes.toggle?.create(
+            { open: true, title: src.node.textContent || '' },
+            [titleNode, bodyNode]
+          ) || null;
+      }
+      break;
+    }
+  }
+
+  if (!replacement) return false;
+
+  const tr = state.tr.replaceWith(src.pos, src.end, replacement);
+  try {
+    tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(src.pos + 2, tr.doc.content.size))));
+  } catch {
+    // ignore
+  }
+  view.dispatch(tr.scrollIntoView());
+  editor.commands.focus();
+  return true;
+}
+
+export function turnTopLevelBlockInto(
+  editor: Editor | null,
+  blockIndex: number,
+  target: BlockTurnTarget
+): boolean {
+  if (!editor || editor.isDestroyed) return false;
+  const targetRange = getTopLevelBlockRanges(editor.state.doc)[blockIndex];
+  if (!targetRange) return false;
+  return turnBlockIntoAtPos(editor, targetRange.pos, target);
+}

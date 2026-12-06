@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>جامع المسائل - Scholarly Vault & Research Workspace</title>
+    <meta name="description" content="المنصة التوثيقية والبحثية لجامع المسائل وتدوين التحقيقات والفوائد" />
+    <meta property="og:title" content="جامع المسائل - Scholarly Vault & Research Workspace" />
+    <meta property="og:description" content="المنصة التوثيقية والبحثية لجامع المسائل وتدوين التحقيقات والفوائد" />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <!-- 100% Offline-First Fonts: Uses installed system Arabic & monospace font stacks without external CDN calls -->
+    <style>
+      @keyframes aljamiSplashPulse {
+        0%, 100% { transform: scale(1); opacity: 0.95; }
+        50% { transform: scale(1.04); opacity: 1; }
+      }
+      @keyframes aljamiSplashSpin {
+        0% { transform: rotate(0deg); }
+        100% { transform: rotate(360deg); }
+      }
+      @keyframes aljamiProgressSlide {
+        0% { transform: translateX(100%); }
+        50% { transform: translateX(-20%); }
+        100% { transform: translateX(-110%); }
+      }
+    </style>
+  </head>
+  <body class="bg-[#0F172A] text-[#1E2022] antialiased selection:bg-amber-100 selection:text-amber-900 overflow-hidden h-screen w-screen" style="margin:0;padding:0;background-color:#0F172A;">
+    <div id="root" class="h-full w-full">
+      <div
+        dir="rtl"
+        style="height:100vh;width:100vw;display:flex;flex-direction:column;align-items:center;justify-content:center;background:radial-gradient(circle at 50% 35%, #1E293B 0%, #0F172A 70%);color:#F8FAFC;font-family:'Amiri','Traditional Arabic',system-ui,serif;user-select:none;overflow:hidden;"
+      >
+        <div style="display:flex;flex-direction:column;align-items:center;max-width:440px;width:90%;padding:36px 28px;border-radius:24px;background:rgba(15,23,42,0.75);border:1px solid rgba(245,158,11,0.22);box-shadow:0 24px 60px rgba(0,0,0,0.45),0 0 40px rgba(217,119,6,0.08);text-align:center;">
+          <div
+            style="width:68px;height:68px;border-radius:18px;background:linear-gradient(135deg,#F59E0B 0%,#B45309 100%);display:flex;align-items:center;justify-content:center;font-size:34px;font-weight:900;color:#FFFFFF;box-shadow:0 10px 28px rgba(245,158,11,0.35);margin-bottom:18px;animation:aljamiSplashPulse 2.4s ease-in-out infinite;"
+          >
+            ج
+          </div>
+
+          <h1
+            style="margin:0 0 8px 0;font-size:28px;font-weight:700;letter-spacing:0.2px;background:linear-gradient(90deg,#FDE68A 0%,#F59E0B 50%,#FBBF24 100%);-webkit-background-clip:text;-webkit-text-fill-color:transparent;color:#FBBF24;"
+          >
+            جامع المسائل وحافظ الصحابة
+          </h1>
+
+          <p style="margin:0 0 24px 0;font-size:14px;color:#94A3B8;font-family:system-ui,-apple-system,sans-serif;">
+            الخزانة العلمية المحررة والتوثيق المنهجي
+          </p>
+
+          <!-- Glowing Amber Progress Bar -->
+          <div
+            style="width:100%;height:6px;background:rgba(30,41,59,0.95);border-radius:999px;overflow:hidden;border:1px solid rgba(245,158,11,0.2);margin-bottom:16px;position:relative;"
+          >
+            <div
+              style="width:55%;height:100%;border-radius:999px;background:linear-gradient(90deg,#B45309 0%,#F59E0B 50%,#FDE68A 100%);box-shadow:0 0 14px rgba(245,158,11,0.85);animation:aljamiProgressSlide 1.6s cubic-bezier(0.4,0,0.2,1) infinite;"
+            ></div>
+          </div>
+
+          <!-- Animated Indicator & Status Text -->
+          <div style="display:flex;align-items:center;justify-content:center;gap:10px;color:#E2E8F0;font-size:13px;font-family:system-ui,-apple-system,sans-serif;font-weight:600;">
+            <span
+              style="width:14px;height:14px;border-radius:50%;border:2px solid rgba(245,158,11,0.25);border-top-color:#F59E0B;display:inline-block;animation:aljamiSplashSpin 0.85s linear infinite;"
+            ></span>
+            <span>جارٍ تهيئة خزانة المسائل والأبحاث...</span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

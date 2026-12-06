@@ -1,0 +1,225 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { Packer } from 'docx';
+import {
+  canDescendTransclusion,
+  extractBlockContextPreview,
+  extractDocumentFootnotes,
+  extractDocumentSections,
+  extractLinkableBlocks,
+  makeTransclusionCycleKey,
+  sliceSectionNodes,
+} from './sectionTransclusionHelpers';
+import {
+  detectWikiEmbedTrigger,
+  extractMasalaLinksFromDoc,
+  syncMasalaLinkTitlesInDoc,
+} from './crossLinkHelpers';
+import { allMasailToCompendiumHtml, allMasailToCompendiumMarkdown } from './exporter';
+import { buildMultipleMasailDocxDocument } from './docxExport';
+import { Masala, Folder } from '../types';
+
+const sourceMasala: Masala = {
+  id: 'm_src',
+  title: 'أحكام الإجارة',
+  folderId: 'f1',
+  tags: ['فقه'],
+  createdAt: '2026-11-01T10:00:00Z',
+  updatedAt: '2026-11-01T10:00:00Z',
+  isFavorite: false,
+  isArchived: false,
+  isDeleted: false,
+  plainText: 'المبحث الأول تعريف الإجارة المبحث الثاني شروط الصحة',
+  content: {
+    type: 'doc',
+    content: [
+      {
+        type: 'heading',
+        attrs: { level: 1 },
+        content: [{ type: 'text', text: 'المبحث الأول: تعريف الإجارة' }],
+      },
+      {
+        type: 'paragraph',
+        content: [{ type: 'text', text: 'هي عقد على منفعة مقصودة معلومة.' }],
+      },
+      {
+        type: 'heading',
+        attrs: { level: 2 },
+        content: [{ type: 'text', text: 'أركانها' }],
+      },
+      {
+        type: 'paragraph',
+        content: [{ type: 'text', text: 'العاقدان والصيغة والمعقود عليه.' }],
+      },
+      {
+        type: 'heading',
+        attrs: { level: 1 },
+        content: [{ type: 'text', text: 'المبحث الثاني: شروط الصحة' }],
+      },
+      {
+        type: 'paragraph',
+        content: [{ type: 'text', text: 'لا يصح إلا من جائز التصرف.' }],
+      },
+      {
+        type: 'toggle',
+        attrs: { open: true },
+        content: [
+          { type: 'toggleTitle', content: [{ type: 'text', text: 'فروع متفرقة في الإجارة' }] },
+          {
+            type: 'toggleBody',
+            content: [
+              { type: 'paragraph', content: [{ type: 'text', text: 'الفرع الأول في إجارة الدار.' }] },
+            ],
+          },
+        ],
+      },
+    ],
+  },
+};
+
+const hostMasala: Masala = {
+  id: 'm_host',
+  title: 'ملخص المعاملات',
+  folderId: 'f1',
+  tags: [],
+  createdAt: '2026-11-02T10:00:00Z',
+  updatedAt: '2026-11-02T10:00:00Z',
+  isFavorite: false,
+  isArchived: false,
+  isDeleted: false,
+  plainText: 'ملخص مضمن',
+  content: {
+    type: 'doc',
+    content: [
+      {
+        type: 'sectionTransclusion',
+        attrs: {
+          masalaId: 'm_src',
+          masalaTitle: 'أحكام الإجارة',
+          sectionTitle: 'المبحث الأول: تعريف الإجارة',
+        },
+      },
+    ],
+  },
+};
+
+const folders: Folder[] = [
+  { id: 'f1', name: 'الفقه', parentId: null, order: 0, createdAt: '2026-01-01' },
+];
+
+describe('Obsidian-Style Section Transclusion & Wiki # Triggers', () => {
+  it('extractDocumentSections extracts all headings and toggles accurately', () => {
+    const secs = extractDocumentSections(sourceMasala.content);
+    assert.equal(secs.length, 4);
+    assert.equal(secs[0].title, 'المبحث الأول: تعريف الإجارة');
+    assert.equal(secs[0].kind, 'heading');
+    assert.equal(secs[3].title, 'فروع متفرقة في الإجارة');
+    assert.equal(secs[3].kind, 'toggle');
+  });
+
+  it('sliceSectionNodes slices heading hierarchy until next equal/higher heading and matches Arabic loosely', () => {
+    // Query omits hamza/colons nuance via exact spelling without hamza
+    const sliced = sliceSectionNodes(sourceMasala.content, 'المبحث الأول: تعريف الاجاره');
+    assert.equal(sliced.found, true);
+    assert.equal(sliced.kind, 'heading');
+    // Should include H1 + p + H2 ('أركانها') + p, and stop BEFORE H1 ('المبحث الثاني')
+    assert.equal(sliced.nodes.length, 4);
+    assert.ok(sliced.plainText.includes('أركانها'));
+    assert.ok(!sliced.plainText.includes('شروط الصحة'));
+  });
+
+  it('sliceSectionNodes extracts toggle body blocks directly', () => {
+    const sliced = sliceSectionNodes(sourceMasala.content, 'فروع متفرقه في الاجارة');
+    assert.equal(sliced.found, true);
+    assert.equal(sliced.kind, 'toggle');
+    assert.ok(sliced.plainText.includes('إجارة الدار'));
+  });
+
+  it('enforces circular transclusion protection and max depth', () => {
+    const k1 = makeTransclusionCycleKey('m1', 'قسم ١');
+    assert.equal(canDescendTransclusion([k1], 'm1', 'قسم ١'), false);
+    assert.equal(canDescendTransclusion([k1], 'm2', 'قسم ١'), true);
+    assert.equal(canDescendTransclusion(['a::', 'b::', 'c::'], 'd', 's'), false);
+  });
+
+  it('detectWikiEmbedTrigger parses both [[ link and ![[ embed with #section', () => {
+    const normal = detectWikiEmbedTrigger('انظر [[الاجارة#أركان');
+    assert.equal(normal.active, true);
+    assert.equal(normal.isEmbed, false);
+    assert.equal(normal.hasHash, true);
+    assert.equal(normal.masalaQuery, 'الاجارة');
+    assert.equal(normal.sectionQuery, 'أركان');
+
+    const embed = detectWikiEmbedTrigger('![[أحكام');
+    assert.equal(embed.active, true);
+    assert.equal(embed.isEmbed, true);
+    assert.equal(embed.triggerLength, 8);
+  });
+
+  it('tracks sectionTransclusion in backlinks & updates titles on Masala rename', () => {
+    const links = extractMasalaLinksFromDoc(hostMasala.content);
+    assert.equal(links.length, 1);
+    assert.equal(links[0].masalaId, 'm_src');
+
+    const synced = syncMasalaLinkTitlesInDoc(hostMasala.content, 'm_src', 'فقه الإجارة الجديد');
+    assert.equal(synced.changed, true);
+    assert.equal(synced.doc.content[0].attrs.masalaTitle, 'فقه الإجارة الجديد');
+  });
+
+  it('resolves live transclusion content across HTML, Markdown, and DOCX exports', async () => {
+    const md = allMasailToCompendiumMarkdown([hostMasala, sourceMasala], folders);
+    assert.ok(md.includes('> [!quote] 📑 أحكام الإجارة#المبحث الأول: تعريف الإجارة'));
+    assert.ok(md.includes('هي عقد على منفعة مقصودة معلومة.'));
+
+    const html = allMasailToCompendiumHtml([hostMasala, sourceMasala], folders, 'Amiri');
+    assert.ok(html.includes('class="transclusion-export"'));
+    assert.ok(html.includes('هي عقد على منفعة مقصودة معلومة.'));
+
+    const docx = buildMultipleMasailDocxDocument([hostMasala, sourceMasala], folders, 'Amiri');
+    const buf = await Packer.toBuffer(docx);
+    assert.equal(buf[0], 0x50);
+    assert.equal(buf[1], 0x4b);
+  });
+
+  it('extractLinkableBlocks, extractBlockContextPreview, extractDocumentFootnotes, and ^ line trigger work cleanly', () => {
+    const lineTrigger = detectWikiEmbedTrigger('انظر [[الإجارة^العاقدان');
+    assert.equal(lineTrigger.active, true);
+    assert.equal(lineTrigger.hasHash, true);
+    assert.equal(lineTrigger.anchorKind, 'block');
+    assert.equal(lineTrigger.masalaQuery, 'الإجارة');
+    assert.equal(lineTrigger.sectionQuery, 'العاقدان');
+
+    const blocks = extractLinkableBlocks(sourceMasala.content);
+    const bodyBlock = blocks.find((b) => b.text.includes('العاقدان'));
+    assert.ok(bodyBlock, 'Expected paragraph block in extractLinkableBlocks');
+    assert.equal(bodyBlock.sectionContext, 'أركانها');
+
+    const preview = extractBlockContextPreview(sourceMasala.content, {
+      targetKind: 'block',
+      targetBlockIndex: bodyBlock.blockIndex,
+      targetBlockText: bodyBlock.text,
+    });
+    assert.ok(preview);
+    assert.equal(preview.matchedLine, 'العاقدان والصيغة والمعقود عليه.');
+    assert.equal(preview.beforeLine, 'أركانها');
+    assert.equal(preview.afterLine, 'المبحث الثاني: شروط الصحة');
+
+    const fnDoc = {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'text', text: 'نص مسألة' },
+            { type: 'footnote', attrs: { id: 'fn_a', note: 'انظر المغني (4/12)' } },
+            { type: 'footnote', attrs: { id: 'fn_b', note: 'مجموع الفتاوى (20/15)' } },
+          ],
+        },
+      ],
+    };
+    const fns = extractDocumentFootnotes(fnDoc);
+    assert.equal(fns.length, 2);
+    assert.equal(fns[0].index, 1);
+    assert.equal(fns[1].note, 'مجموع الفتاوى (20/15)');
+  });
+});

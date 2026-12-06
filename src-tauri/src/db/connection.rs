@@ -1,0 +1,816 @@
+use crate::error::{ApiResult, AppError};
+use crate::state::now_iso;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+pub const ALJAMI_DB_FILENAME: &str = "aljami.db";
+pub const PORTABLE_FLAG_FILENAME: &str = "portable.flag";
+pub const VAULT_POINTER_FILENAME: &str = ".aljami-active-vault-path";
+
+pub fn windows_unified_vault_path() -> PathBuf {
+    if cfg!(windows) {
+        if let Some(home) = dirs::home_dir() {
+            return home.join("Desktop").join("AlJami_Vault");
+        }
+        if let Some(desk) = dirs::desktop_dir() {
+            return desk.join("AlJami_Vault");
+        }
+    }
+    std::env::temp_dir().join("AlJami_Vault")
+}
+
+pub fn get_default_vault_path() -> PathBuf {
+    windows_unified_vault_path()
+}
+
+pub fn is_windows_drive_path(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+}
+
+pub fn normalize_win_path(p: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = p.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            if !rest.starts_with("UNC\\") {
+                return PathBuf::from(rest);
+            }
+        }
+    }
+    p
+}
+
+pub fn resolve_safe_vault_path(requested: Option<&str>) -> PathBuf {
+    let fallback = get_default_vault_path();
+    let Some(raw) = requested else {
+        return fallback;
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return fallback;
+    }
+    if !cfg!(windows) && is_windows_drive_path(trimmed) {
+        return fallback;
+    }
+    let clean_trimmed = if cfg!(windows) {
+        trimmed.strip_prefix(r"\\?\").filter(|r| !r.starts_with("UNC\\")).unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
+    let candidate = Path::new(clean_trimmed);
+    let is_abs = candidate.is_absolute() || (cfg!(windows) && is_windows_drive_path(clean_trimmed));
+    if !is_abs {
+        return fallback;
+    }
+    PathBuf::from(clean_trimmed)
+}
+
+pub fn read_persisted_vault_path_pointer() -> Option<PathBuf> {
+    let home = dirs::home_dir()?;
+    let pointer_path = home.join(VAULT_POINTER_FILENAME);
+    if !pointer_path.exists() {
+        return None;
+    }
+    let raw = fs::read_to_string(pointer_path).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let safe = resolve_safe_vault_path(Some(trimmed));
+    if safe.to_string_lossy() == trimmed {
+        Some(safe)
+    } else {
+        None
+    }
+}
+
+pub fn write_persisted_vault_path_pointer(vault_path: &Path) {
+    let Some(home) = dirs::home_dir() else {
+        return;
+    };
+    let raw = vault_path.to_string_lossy();
+    let trimmed = raw.trim();
+    let safe = resolve_safe_vault_path(Some(trimmed));
+    if safe.to_string_lossy() != trimmed {
+        return;
+    }
+    let _ = fs::write(home.join(VAULT_POINTER_FILENAME), trimmed);
+}
+
+pub fn detect_portable_vault_root() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.to_path_buf());
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd);
+    }
+
+    let mut seen = HashSet::new();
+    for cand in candidates {
+        let resolved = normalize_win_path(fs::canonicalize(&cand).unwrap_or(cand));
+        if !seen.insert(resolved.clone()) {
+            continue;
+        }
+        if resolved.join(ALJAMI_DB_FILENAME).exists() || resolved.join(PORTABLE_FLAG_FILENAME).exists()
+        {
+            return Some(resolved);
+        }
+    }
+    None
+}
+
+pub fn resolve_initial_vault_path() -> (PathBuf, &'static str) {
+    if let Ok(env_val) = std::env::var("VAULT_PATH") {
+        let trimmed = env_val.trim();
+        if !trimmed.is_empty() {
+            let safe = resolve_safe_vault_path(Some(trimmed));
+            if safe.to_string_lossy() == trimmed {
+                return (safe, "env");
+            }
+        }
+    }
+    if let Some(portable) = detect_portable_vault_root() {
+        return (portable, "portable");
+    }
+    if let Some(pointer) = read_persisted_vault_path_pointer() {
+        return (pointer, "persisted");
+    }
+    (get_default_vault_path(), "default")
+}
+
+pub fn ensure_vault_subdirs(vault_path: &Path) -> ApiResult<PathBuf> {
+    let target = resolve_safe_vault_path(Some(&vault_path.to_string_lossy()));
+    if target.join("Attachments").is_dir() {
+        return Ok(target);
+    }
+    fs::create_dir_all(&target)?;
+    fs::create_dir_all(target.join("Attachments"))?;
+    Ok(target)
+}
+
+pub fn initialize_schema(db: &Connection) -> ApiResult<()> {
+    let existing_objects: i64 = db
+        .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))
+        .unwrap_or(0);
+    if existing_objects == 0 {
+        let _ = db.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;");
+    }
+    db.execute_batch(
+        "
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+        PRAGMA foreign_keys = ON;
+        PRAGMA busy_timeout = 5000;
+        PRAGMA cache_size = -2000;
+        PRAGMA mmap_size = 0;
+        PRAGMA temp_store = FILE;
+        PRAGMA wal_autocheckpoint = 400;
+
+        CREATE TABLE IF NOT EXISTS masail (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL DEFAULT '',
+          plain_text TEXT NOT NULL DEFAULT '',
+          content_json TEXT,
+          folder_id TEXT,
+          tags_json TEXT NOT NULL DEFAULT '[]',
+          is_favorite INTEGER NOT NULL DEFAULT 0,
+          is_archived INTEGER NOT NULL DEFAULT 0,
+          is_deleted INTEGER NOT NULL DEFAULT 0,
+          deleted_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          last_edited_at TEXT,
+          word_count INTEGER NOT NULL DEFAULT 0,
+          extra_json TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_masail_deleted_archived ON masail (is_deleted, is_archived);
+        CREATE INDEX IF NOT EXISTS idx_masail_folder ON masail (folder_id);
+        CREATE INDEX IF NOT EXISTS idx_masail_updated ON masail (updated_at DESC);
+
+        CREATE VIRTUAL TABLE IF NOT EXISTS masail_fts USING fts5(
+          id UNINDEXED,
+          title,
+          plain_text,
+          tags_text,
+          content='',
+          contentless_delete=1,
+          tokenize = 'unicode61'
+        );
+
+        CREATE TABLE IF NOT EXISTS kv_store (
+          key TEXT PRIMARY KEY,
+          value_json TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS snapshots (
+          backup_filename TEXT PRIMARY KEY,
+          masala_id TEXT NOT NULL,
+          timestamp TEXT NOT NULL,
+          reason TEXT NOT NULL,
+          label TEXT,
+          title TEXT,
+          word_count INTEGER,
+          size INTEGER NOT NULL DEFAULT 0,
+          payload_json TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_snapshots_masala_ts ON snapshots (masala_id, timestamp DESC);
+
+        CREATE TABLE IF NOT EXISTS vibevault_folders (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          kind TEXT NOT NULL CHECK (kind IN ('files', 'snippets')),
+          parent_id TEXT,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_vv_folders_kind_parent ON vibevault_folders (kind, parent_id, sort_order);
+
+        CREATE TABLE IF NOT EXISTS vibevault_files (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          language TEXT NOT NULL DEFAULT 'typescript',
+          folder_id TEXT,
+          is_pinned INTEGER NOT NULL DEFAULT 0,
+          is_archived INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_vv_files_folder ON vibevault_files (folder_id, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS vibevault_file_versions (
+          id TEXT PRIMARY KEY,
+          file_id TEXT NOT NULL,
+          version_number INTEGER NOT NULL,
+          content TEXT NOT NULL DEFAULT '',
+          note TEXT NOT NULL DEFAULT '',
+          model TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          FOREIGN KEY (file_id) REFERENCES vibevault_files(id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_vv_versions_file ON vibevault_file_versions (file_id, version_number DESC);
+
+        CREATE TABLE IF NOT EXISTS vibevault_snippets (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          language TEXT NOT NULL DEFAULT 'typescript',
+          code TEXT NOT NULL DEFAULT '',
+          tags_json TEXT NOT NULL DEFAULT '[]',
+          note TEXT NOT NULL DEFAULT '',
+          folder_id TEXT,
+          is_pinned INTEGER NOT NULL DEFAULT 0,
+          is_archived INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_vv_snippets_folder ON vibevault_snippets (folder_id, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS quran_tadabbur (
+          surah_number INTEGER PRIMARY KEY,
+          surah_name TEXT NOT NULL DEFAULT '',
+          plain_text TEXT NOT NULL DEFAULT '',
+          content_json TEXT,
+          word_count INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL,
+          last_edited_at TEXT
+        );
+        ",
+    )?;
+
+    let mut stmt = db.prepare("PRAGMA table_info(masail)")?;
+    let cols: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .filter_map(|r| r.ok())
+        .collect();
+    if !cols.iter().any(|c| c == "extra_json") {
+        db.execute("ALTER TABLE masail ADD COLUMN extra_json TEXT", [])?;
+    }
+    Ok(())
+}
+
+/// Atomically replaces a vault's `aljami.db` while holding `db_conns` mutex so no concurrent handler reopens it mid-copy.
+pub fn replace_vault_database(
+    conns: &Mutex<HashMap<PathBuf, Connection>>,
+    vault_path: &Path,
+    src_db_path: &Path,
+) -> ApiResult<()> {
+    let safe = resolve_safe_vault_path(Some(&vault_path.to_string_lossy()));
+    let canonical = fs::canonicalize(&safe).unwrap_or_else(|_| safe.clone());
+
+    let mut guard = conns
+        .lock()
+        .map_err(|_| AppError::internal("SQLite connection mutex poisoned"))?;
+
+    if let Some(conn) = guard.remove(&canonical) {
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        drop(conn);
+    }
+    fs::create_dir_all(&canonical)?;
+    fs::create_dir_all(canonical.join("Attachments"))?;
+    let live_db = canonical.join(ALJAMI_DB_FILENAME);
+    let _ = fs::remove_file(canonical.join("aljami.db-wal"));
+    let _ = fs::remove_file(canonical.join("aljami.db-shm"));
+    fs::copy(src_db_path, &live_db)?;
+    Ok(())
+}
+
+pub fn with_open_vault_db<F, R>(
+    conns: &Mutex<HashMap<PathBuf, Connection>>,
+    vault_path: &Path,
+    f: F,
+) -> ApiResult<R>
+where
+    F: FnOnce(&mut Connection) -> ApiResult<R>,
+{
+    let safe = resolve_safe_vault_path(Some(&vault_path.to_string_lossy()));
+    let canonical = fs::canonicalize(&safe).unwrap_or_else(|_| safe.clone());
+
+    let mut guard = conns
+        .lock()
+        .map_err(|_| AppError::internal("SQLite connection mutex poisoned"))?;
+
+    if !guard.contains_key(&canonical) {
+        fs::create_dir_all(&canonical)?;
+        fs::create_dir_all(canonical.join("Attachments"))?;
+        let db_path = canonical.join(ALJAMI_DB_FILENAME);
+        let mut conn = Connection::open(&db_path)?;
+        initialize_schema(&conn)?;
+        ensure_fts_v2_migrated(&mut conn)?;
+        // One-time transparent compression (Zstd-11 + TipTap dictionary + plain_text + FTS5 optimize) and free-page reclamation
+        let compact_v4_migrated = get_kv_in_db(&conn, "meta_compact_v4")?.is_some();
+        if !compact_v4_migrated {
+            let compressed_ok = crate::db::compression::compress_existing_rows_in_db(&mut conn, false).is_ok();
+            let _ = conn.execute_batch("INSERT INTO masail_fts(masail_fts) VALUES('optimize');");
+            let current_auto_vacuum: i64 = conn
+                .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
+                .unwrap_or(0);
+            if current_auto_vacuum != 2 {
+                let _ = conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;");
+            }
+            if compressed_ok {
+                if get_kv_in_db(&conn, "meta_zstd_v2")?.is_none() {
+                    let _ = set_kv_in_db(
+                        &conn,
+                        "meta_zstd_v2",
+                        &json!({ "migratedAt": now_iso(), "algorithm": "zstd" }),
+                    );
+                }
+                let _ = set_kv_in_db(
+                    &conn,
+                    "meta_compact_v4",
+                    &json!({
+                        "migratedAt": now_iso(),
+                        "algorithm": "zstd-dict",
+                        "level": 11,
+                        "minBytes": 128,
+                        "autoVacuum": "incremental"
+                    }),
+                );
+            }
+            let _ = conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
+        }
+        guard.insert(canonical.clone(), conn);
+    }
+
+    let conn = guard
+        .get_mut(&canonical)
+        .ok_or_else(|| AppError::internal("Failed to retrieve database handle"))?;
+    f(conn)
+}
+
+pub fn ensure_fts_v2_migrated(conn: &mut Connection) -> ApiResult<bool> {
+    let fts_sql: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'masail_fts'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let needs_schema_upgrade = match &fts_sql {
+        Some(sql) => !sql.contains("content=''") && !sql.contains("content=\"\""),
+        None => true,
+    };
+    let flag_missing = get_kv_in_db(conn, "meta_fts_v2")?.is_none()
+        || get_kv_in_db(conn, "meta_fts_v3_rich")?.is_none();
+    if !needs_schema_upgrade && !flag_missing {
+        return Ok(false);
+    }
+
+    let tx = conn.transaction()?;
+    if needs_schema_upgrade {
+        tx.execute_batch(
+            "DROP TABLE IF EXISTS masail_fts;
+             CREATE VIRTUAL TABLE masail_fts USING fts5(
+               id UNINDEXED,
+               title,
+               plain_text,
+               tags_text,
+               content='',
+               contentless_delete=1,
+               tokenize = 'unicode61'
+             );",
+        )?;
+    }
+    crate::db::masail::rebuild_fts_index(&tx)?;
+    set_kv_in_db(
+        &tx,
+        "meta_fts_v2",
+        &json!({ "migratedAt": now_iso(), "mode": "contentless_arabic_norm" }),
+    )?;
+    set_kv_in_db(
+        &tx,
+        "meta_fts_v3_rich",
+        &json!({ "migratedAt": now_iso(), "mode": "rich_nodes_and_footnotes" }),
+    )?;
+    tx.commit()?;
+    Ok(true)
+}
+
+pub fn trim_open_db(db: &Connection) -> bool {
+    let ok1 = db.execute_batch("PRAGMA wal_checkpoint(PASSIVE);").is_ok();
+    let freelist_count: i64 = db
+        .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+        .unwrap_or(0);
+    if freelist_count >= 8 {
+        let _ = db.execute_batch("PRAGMA incremental_vacuum(64);");
+    }
+    let _ = db.execute_batch("PRAGMA shrink_memory;");
+    let _ = db.execute_batch("PRAGMA optimize;");
+    ok1
+}
+
+pub fn trim_all_vault_databases(conns: &Mutex<HashMap<PathBuf, Connection>>) -> usize {
+    let Ok(guard) = conns.lock() else {
+        return 0;
+    };
+    let mut trimmed = 0;
+    for db in guard.values() {
+        if trim_open_db(db) {
+            trimmed += 1;
+        }
+    }
+    trimmed
+}
+
+pub fn close_vault_database(conns: &Mutex<HashMap<PathBuf, Connection>>, vault_path: &Path) {
+    let safe = resolve_safe_vault_path(Some(&vault_path.to_string_lossy()));
+    let canonical = fs::canonicalize(&safe).unwrap_or(safe);
+    if let Ok(mut guard) = conns.lock() {
+        if let Some(db) = guard.remove(&canonical) {
+            let _ = db.execute_batch("PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE);");
+            let _ = db.close();
+        }
+    }
+}
+
+pub fn close_all_vault_databases(conns: &Mutex<HashMap<PathBuf, Connection>>) {
+    if let Ok(mut guard) = conns.lock() {
+        for (_, db) in guard.drain() {
+            let _ = db.execute_batch("PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE);");
+            let _ = db.close();
+        }
+    }
+}
+
+pub fn set_kv_in_db(db: &Connection, key: &str, value: &Value) -> ApiResult<()> {
+    let now = now_iso();
+    let json_str = serde_json::to_string(value).unwrap_or_else(|_| "null".to_string());
+    let stored_val = if key.starts_with("meta_") {
+        rusqlite::types::Value::Text(json_str)
+    } else {
+        crate::db::compression::compress_str_to_sqlite_val(&json_str)
+    };
+    db.execute(
+        "INSERT INTO kv_store (key, value_json, updated_at)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET
+           value_json = excluded.value_json,
+           updated_at = excluded.updated_at",
+        params![key, stored_val, now],
+    )?;
+    Ok(())
+}
+
+pub fn get_kv_in_db(db: &Connection, key: &str) -> ApiResult<Option<Value>> {
+    let raw: Option<String> = db
+        .query_row("SELECT value_json FROM kv_store WHERE key = ?1", params![key], |row| {
+            crate::db::compression::decode_col(row, 0)
+        })
+        .optional()?
+        .flatten();
+    match raw {
+        Some(s) => Ok(Some(serde_json::from_str(&s).unwrap_or(Value::Null))),
+        None => Ok(None),
+    }
+}
+
+pub fn default_ai_settings_json() -> Value {
+    json!({
+        "enabled": false,
+        "provider": "lmstudio",
+        "endpoint": "http://localhost:1234/v1",
+        "apiKey": "",
+        "selectedModel": "",
+        "availableModels": [],
+        "temperature": 0.3,
+        "maxTokens": 2048,
+        "systemPrompt": default_ai_system_prompt(),
+        "enableShamelaMcp": true,
+        "shamelaMcpEndpoint": "http://localhost:3100"
+    })
+}
+
+pub fn default_ai_system_prompt() -> &'static str {
+    r#"أنت «المساعد العلمي والباحث الذكي» المدمج داخل تطبيق «جامع المسائل وحافظ الصحابة».
+مهمتك مساعدة طالب العلم والباحث الشرعي بأمانة علمية دقيقة، ومنهجية تحقيق رصينة، ولغة عربية فصيحة واضحة.
+
+القواعد العلمية الصارمة:
+1. التزم بالأمانة العلمية: لا تخترع أسانيد أو أرقام صفحات أو نصوصاً غير متيقنة؛ وإذا لم يتوفر النص الموثق فنبّه الباحث بوضوح.
+2. ميّز بين موضع الاتفاق وموضع النزاع، واذكر المذاهب والأدلة بإنصاف وترتيب منهجي.
+3. عند الحاجة لتنسيق مخرجات جاهزة للإدراج المباشر في محرر المسألة، استخدم وسوم المحرر الأصلية التالية حرفياً:
+   - قائمة مطوية (/toggle):
+     <details data-type="toggle"><summary>عنوان القائمة المطوية</summary><div class="toggle-content"><p>المحتوى الداخلي...</p></div></details>
+   - نقل موثّق بالمصدر (/quote):
+     <div data-type="scholarly-quote" data-source="اسم الكتاب والمؤلف والجزء والصفحة"><div class="scholarly-quote-content"><p>نص النقل المحقق...</p></div></div>
+   - فائدة نفيسة (/benefit):
+     <div data-type="callout" data-callout-type="benefit"><div class="callout-content"><p>نص الفائدة...</p></div></div>
+   - تنبيه محقق (/alert):
+     <div data-type="callout" data-callout-type="alert"><div class="callout-content"><p>نص التنبيه أو الاعتراض...</p></div></div>
+   - نقل وتحقيق الأئمة (/narration):
+     <div data-type="callout" data-callout-type="quote"><div class="callout-content"><p>نص النقل والتحقيق...</p></div></div>
+   - حاشية علمية (/footnote):
+     <span data-type="scholarly-footnote" data-id="fn_1" data-note="نص الحاشية والتوثيق">[1]</span>
+   - فاصل مباحث: <hr data-type="scholarly-divider">
+   - العناوين: <h2> و<h3> والفقرات <p>."#
+}
+
+pub fn sanitize_ai_settings_json(incoming: Option<&Value>, defaults: Option<&Value>) -> Value {
+    let base = defaults
+        .cloned()
+        .unwrap_or_else(default_ai_settings_json);
+    let src = incoming.and_then(|v| v.as_object());
+    let def_obj = base.as_object();
+
+    let provider = src
+        .and_then(|o| o.get("provider"))
+        .and_then(|v| v.as_str())
+        .filter(|p| matches!(*p, "lmstudio" | "ollama" | "custom_openai" | "gemini"))
+        .or_else(|| def_obj.and_then(|o| o.get("provider")).and_then(|v| v.as_str()))
+        .unwrap_or("lmstudio");
+
+    let default_endpoint = match provider {
+        "ollama" => "http://localhost:11434/v1",
+        "custom_openai" => "http://localhost:8000/v1",
+        "gemini" => "https://generativelanguage.googleapis.com/v1beta/openai",
+        _ => "http://localhost:1234/v1",
+    };
+
+    let endpoint = src
+        .and_then(|o| o.get("endpoint"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_endpoint)
+        .trim_end_matches('/')
+        .to_string();
+
+    let temperature = src
+        .and_then(|o| o.get("temperature"))
+        .and_then(|v| v.as_f64())
+        .filter(|t| t.is_finite())
+        .map(|t| (t.clamp(0.0, 1.5) * 100.0).round() / 100.0)
+        .or_else(|| def_obj.and_then(|o| o.get("temperature")).and_then(|v| v.as_f64()))
+        .unwrap_or(0.3);
+
+    let max_tokens = src
+        .and_then(|o| o.get("maxTokens"))
+        .and_then(|v| v.as_f64())
+        .filter(|t| t.is_finite())
+        .map(|t| (t.round() as i64).clamp(128, 32768))
+        .or_else(|| def_obj.and_then(|o| o.get("maxTokens")).and_then(|v| v.as_i64()))
+        .unwrap_or(2048);
+
+    let available_models: Vec<String> = src
+        .and_then(|o| o.get("availableModels"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            let mut seen = HashSet::new();
+            arr.iter()
+                .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty() && seen.insert(s.clone()))
+                .collect()
+        })
+        .unwrap_or_else(|| {
+            def_obj
+                .and_then(|o| o.get("availableModels"))
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default()
+        });
+
+    let enabled = src
+        .and_then(|o| o.get("enabled"))
+        .and_then(|v| v.as_bool())
+        .or_else(|| def_obj.and_then(|o| o.get("enabled")).and_then(|v| v.as_bool()))
+        .unwrap_or(false);
+
+    let api_key = src
+        .and_then(|o| o.get("apiKey"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .or_else(|| {
+            def_obj
+                .and_then(|o| o.get("apiKey"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        })
+        .unwrap_or_default();
+
+    let selected_model = src
+        .and_then(|o| o.get("selectedModel"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .or_else(|| {
+            def_obj
+                .and_then(|o| o.get("selectedModel"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        })
+        .unwrap_or_default();
+
+    let system_prompt = src
+        .and_then(|o| o.get("systemPrompt"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.to_string())
+        .or_else(|| {
+            def_obj
+                .and_then(|o| o.get("systemPrompt"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        })
+        .unwrap_or_else(|| default_ai_system_prompt().to_string());
+
+    let enable_shamela = src
+        .and_then(|o| o.get("enableShamelaMcp"))
+        .and_then(|v| v.as_bool())
+        .or_else(|| {
+            def_obj
+                .and_then(|o| o.get("enableShamelaMcp"))
+                .and_then(|v| v.as_bool())
+        })
+        .unwrap_or(true);
+
+    let shamela_endpoint = src
+        .and_then(|o| o.get("shamelaMcpEndpoint"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            def_obj
+                .and_then(|o| o.get("shamelaMcpEndpoint"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        })
+        .unwrap_or_else(|| "http://localhost:3100".to_string());
+
+    json!({
+        "enabled": enabled,
+        "provider": provider,
+        "endpoint": endpoint,
+        "apiKey": api_key,
+        "selectedModel": selected_model,
+        "availableModels": available_models,
+        "temperature": temperature,
+        "maxTokens": max_tokens,
+        "systemPrompt": system_prompt,
+        "enableShamelaMcp": enable_shamela,
+        "shamelaMcpEndpoint": shamela_endpoint,
+    })
+}
+
+pub fn default_settings_json(vault_path: &Path) -> Value {
+    json!({
+        "theme": "light",
+        "fontFamily": "Amiri",
+        "fontSize": 20,
+        "lineHeight": 1.8,
+        "readingWidth": "wide",
+        "uiDensity": "comfortable",
+        "autoSaveDelay": 1000,
+        "vaultPath": vault_path.to_string_lossy(),
+        "lowRamMode": false,
+        "defaultMediaSpeed": 1,
+        "mediaSkipSeconds": 5,
+        "mediaDefaultLoop": false,
+        "defaultVideoWidth": "full",
+        "defaultImageWidth": "full",
+        "showMediaSourceBar": true,
+        "autoExpandMediaAdvancedTray": false,
+        "enableFootnoteHoverPreview": true,
+        "showWordCount": true,
+        "showReadingTimeEstimate": false,
+        "showLineMoveArrows": true,
+        "enableSpellcheck": false,
+        "defaultReadingViewMode": "document",
+        "newToggleDefaultOpen": true,
+        "confirmBeforeDelete": true,
+        "showGraphTab": true,
+        "showHadithTab": true,
+        "showQuranTab": true,
+        "showSahabahTab": true,
+        "showBookmarksTab": true,
+        "showHeaderBackupButtons": true,
+        "showHeaderSpotlightButton": true,
+        "showVibeVaultTab": true,
+        "mainTabOrder": ["jami3", "hadith", "quran", "sahabah", "bookmarks", "vibevault"],
+        "exportIncludeToc": true,
+        "exportIncludeFootnotes": true,
+        "ai": default_ai_settings_json()
+    })
+}
+
+pub fn merge_settings_in_db(
+    db: &Connection,
+    vault_path: &Path,
+    incoming: Option<&Value>,
+    replace: bool,
+) -> ApiResult<(bool, Value)> {
+    let safe_vault = resolve_safe_vault_path(Some(&vault_path.to_string_lossy()));
+    let existing = get_kv_in_db(db, "settings")?;
+    let exists = existing.is_some();
+
+    let mut out = default_settings_json(&safe_vault);
+    if !replace {
+        if let Some(Value::Object(ex_map)) = &existing {
+            if let Some(out_map) = out.as_object_mut() {
+                for (k, v) in ex_map {
+                    out_map.insert(k.clone(), v.clone());
+                }
+            }
+        }
+    }
+
+    if let Some(Value::Object(inc_map)) = incoming {
+        if let Some(out_map) = out.as_object_mut() {
+            for (k, v) in inc_map {
+                if k != "ai" {
+                    out_map.insert(k.clone(), v.clone());
+                }
+            }
+        }
+    }
+
+    let safe_vault_str = incoming
+        .and_then(|v| v.get("vaultPath"))
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            if !replace {
+                existing.as_ref().and_then(|v| v.get("vaultPath")).and_then(|v| v.as_str())
+            } else {
+                None
+            }
+        })
+        .map(|s| s.trim())
+        .filter(|s| resolve_safe_vault_path(Some(s)).to_string_lossy() == *s)
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| safe_vault.to_string_lossy().to_string());
+
+    let ex_ai = if replace {
+        None
+    } else {
+        existing.as_ref().and_then(|v| v.get("ai"))
+    };
+    let merged_ex_ai = sanitize_ai_settings_json(ex_ai, None);
+    let inc_ai = incoming.and_then(|v| v.get("ai"));
+    let final_ai = sanitize_ai_settings_json(inc_ai, Some(&merged_ex_ai));
+
+    if let Some(out_map) = out.as_object_mut() {
+        out_map.insert("vaultPath".to_string(), Value::String(safe_vault_str));
+        out_map.insert("ai".to_string(), final_ai);
+    }
+
+    Ok((exists, out))
+}

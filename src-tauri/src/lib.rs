@@ -1,0 +1,444 @@
+pub mod assets;
+pub mod db;
+pub mod error;
+pub mod http_client;
+pub mod media;
+pub mod routes;
+pub mod state;
+
+use crate::db::connection::{ensure_vault_subdirs, resolve_initial_vault_path};
+use crate::db::snapshots::{ensure_daily_auto_backup, seed_unified_vault_if_fresh};
+use crate::state::{now_millis, AppState};
+use axum::{
+    body::Body,
+    extract::{DefaultBodyLimit, Request, State},
+    http::{header, StatusCode, Uri},
+    middleware::{self, Next},
+    response::Response,
+    Router,
+};
+use std::net::SocketAddr;
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tokio::net::TcpListener;
+use tower_http::cors::{Any, CorsLayer};
+
+pub fn trim_process_working_set() {
+    crate::assets::trim_asset_cache();
+    #[cfg(windows)]
+    unsafe {
+        let h = windows_sys::Win32::System::Threading::GetCurrentProcess();
+        let _ = windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet(h);
+    }
+}
+
+#[tauri::command]
+fn app_trim_memory(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> bool {
+    let trimmed = state.trim_all_dbs();
+    state.mark_trimmed();
+    trim_process_working_set();
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.eval("window.__jamiHostDispatch && window.__jamiHostDispatch('hibernate')");
+    }
+    trimmed > 0
+}
+
+#[tauri::command]
+fn open_folder_in_explorer(path: String) -> Result<bool, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("المسار فارغ".into());
+    }
+    let candidate = std::path::Path::new(trimmed);
+    if !candidate.exists() || !candidate.is_dir() {
+        return Err("المجلد المحدد غير موجود".into());
+    }
+    #[cfg(windows)]
+    {
+        Command::new("explorer.exe")
+            .arg(candidate)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(true)
+}
+
+async fn track_activity_middleware(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if req.uri().path().starts_with("/api/") {
+        state.record_activity();
+    }
+    next.run(req).await
+}
+
+fn mime_for_path(path: &str) -> &'static str {
+    let ext = path
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "js" | "mjs" => "application/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "ico" => "image/x-icon",
+        "woff2" => "font/woff2",
+        "woff" => "font/woff",
+        "ttf" => "font/ttf",
+        "wasm" => "application/wasm",
+        "txt" | "md" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+fn serve_embedded_path(raw_path: &str) -> Response {
+    let trimmed = raw_path.trim_start_matches('/');
+    let rel = if trimmed.is_empty() {
+        "index.html"
+    } else {
+        trimmed
+    };
+
+    if rel == "api" || rel.starts_with("api/") {
+        return Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
+            .body(Body::from(r#"{"success":false,"error":"API endpoint not found"}"#))
+            .unwrap();
+    }
+
+    let (resolved_name, data_bytes) = if let Some(f) = crate::assets::get_dist_bytes(rel) {
+        (rel.to_string(), f)
+    } else if let Some(f) = crate::assets::get_dist_bytes(&format!("{rel}/index.html")) {
+        (format!("{rel}/index.html"), f)
+    } else if !rel.contains('.') {
+        match crate::assets::get_dist_bytes("index.html") {
+            Some(f) => ("index.html".to_string(), f),
+            None => {
+                return Response::builder()
+                    .status(StatusCode::NOT_FOUND)
+                    .body(Body::from("Not Found"))
+                    .unwrap();
+            }
+        }
+    } else {
+        return Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(Body::from("Not Found"))
+            .unwrap();
+    };
+
+    let mime = mime_for_path(&resolved_name);
+
+    let cache_ctrl = if resolved_name.starts_with("assets/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CACHE_CONTROL, cache_ctrl)
+        .body(Body::from(data_bytes))
+        .unwrap()
+}
+
+async fn static_fallback_handler(uri: Uri) -> Response {
+    serve_embedded_path(uri.path())
+}
+
+fn is_trusted_local_origin(origin: &header::HeaderValue, _parts: &axum::http::request::Parts) -> bool {
+    let Ok(s) = origin.to_str() else {
+        return false;
+    };
+    let lower = s.to_ascii_lowercase();
+    if lower == "null" || lower.starts_with("tauri://localhost") {
+        return true;
+    }
+    if let Ok(parsed) = url::Url::parse(&lower) {
+        if let Some(host) = parsed.host_str() {
+            return matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "tauri.localhost");
+        }
+    }
+    false
+}
+
+pub fn build_axum_router(state: AppState) -> Router {
+    let cors = CorsLayer::new()
+        .allow_origin(tower_http::cors::AllowOrigin::predicate(is_trusted_local_origin))
+        .allow_methods(Any)
+        .allow_headers(Any);
+
+    Router::new()
+        .merge(routes::vault::router())
+        .merge(routes::media::router())
+        .merge(routes::quran::router())
+        .merge(routes::hadith::router())
+        .merge(routes::vibevault::router())
+        .merge(routes::hub::router())
+        .merge(routes::ai::router())
+        .fallback(static_fallback_handler)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            track_activity_middleware,
+        ))
+        .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+        .layer(cors)
+        .with_state(state)
+}
+
+async fn bind_server_listener() -> TcpListener {
+    if let Ok(port_str) = std::env::var("PORT") {
+        if let Ok(p) = port_str.trim().parse::<u16>() {
+            if let Ok(listener) = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], p))).await {
+                return listener;
+            }
+        }
+    }
+    if let Ok(listener) = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 3000))).await {
+        return listener;
+    }
+    TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+        .await
+        .expect("Failed to bind local loopback TCP listener")
+}
+
+fn start_runtime_services(
+    rt: &tokio::runtime::Runtime,
+    state: AppState,
+) -> (u16, tokio::sync::oneshot::Sender<()>) {
+    let vault = state.get_vault_path();
+    if let Err(e) = seed_unified_vault_if_fresh(&state, &vault) {
+        eprintln!("[AlJami] seed error: {:?}", e.message);
+    }
+    let _ = ensure_daily_auto_backup(&state, &vault, false);
+
+    rt.block_on(async {
+        let listener = bind_server_listener().await;
+        let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(3000);
+        let router = build_axum_router(state.clone());
+
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router)
+                .with_graceful_shutdown(async {
+                    let _ = rx.await;
+                })
+                .await;
+        });
+
+        // Background 120s idle SQLite & working-set trimmer
+        let idle_state = state.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(20));
+            loop {
+                interval.tick().await;
+                let last = idle_state.last_api_activity_ms.load(Ordering::Relaxed);
+                let already = idle_state
+                    .has_trimmed_since_activity
+                    .load(Ordering::Relaxed);
+                if !already && now_millis().saturating_sub(last) >= 120_000 {
+                    let s_clone = idle_state.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        s_clone.trim_all_dbs();
+                        s_clone.mark_trimmed();
+                        trim_process_working_set();
+                    })
+                    .await;
+                }
+            }
+        });
+
+        // Periodic daily auto-backup check every 6 hours
+        let bak_state = state.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(6 * 3600));
+            interval.tick().await; // skip initial immediate tick
+            loop {
+                interval.tick().await;
+                let s_clone = bak_state.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let vp = s_clone.get_vault_path();
+                    let _ = ensure_daily_auto_backup(&s_clone, &vp, false);
+                })
+                .await;
+            }
+        });
+
+        (bound_port, tx)
+    })
+}
+
+fn create_main_window(
+    app: &tauri::AppHandle,
+    port: u16,
+    state: AppState,
+    hibernate_gen: Arc<AtomicU64>,
+) -> tauri::Result<()> {
+    let url_str = format!("http://127.0.0.1:{port}/");
+    let parsed_url =
+        url::Url::parse(&url_str).map_err(|e| tauri::Error::InvalidUrl(e))?;
+
+    let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(parsed_url))
+        .title("جامع المسائل وحافظ الصحابة")
+        .inner_size(1380.0, 880.0)
+        .min_inner_size(900.0, 620.0)
+        .maximized(true)
+        .visible(true)
+        .focused(true)
+        .center()
+        .disable_drag_drop_handler()
+        .initialization_script("window.__ALJAMI_RUST_DESKTOP__ = true;")
+        .build()?;
+
+    let hgen = hibernate_gen;
+    let hstate = state;
+    let win_clone = win.clone();
+
+    win.on_window_event(move |event| match event {
+        WindowEvent::Focused(false) => {
+            let token = hgen.fetch_add(1, Ordering::SeqCst) + 1;
+            let is_min = win_clone.is_minimized().unwrap_or(false);
+            let delay_ms = if is_min { 2500 } else { 45_000 };
+            let hgen_inner = hgen.clone();
+            let hstate_inner = hstate.clone();
+            let win_inner = win_clone.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                if hgen_inner.load(Ordering::SeqCst) == token {
+                    let still_unfocused = !win_inner.is_focused().unwrap_or(false);
+                    let still_min = win_inner.is_minimized().unwrap_or(false);
+                    if still_unfocused || still_min {
+                        let _ = win_inner.eval(
+                            "window.__jamiHostDispatch && window.__jamiHostDispatch('hibernate')",
+                        );
+                        hstate_inner.trim_all_dbs();
+                        hstate_inner.mark_trimmed();
+                        trim_process_working_set();
+                    }
+                }
+            });
+        }
+        WindowEvent::Focused(true) => {
+            hgen.fetch_add(1, Ordering::SeqCst);
+            let _ = win_clone.eval(
+                "window.__jamiHostDispatch && window.__jamiHostDispatch('resume')",
+            );
+        }
+        WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => {
+            hstate.close_all_dbs();
+            win_clone.app_handle().exit(0);
+        }
+        _ => {}
+    });
+
+    Ok(())
+}
+
+pub fn run() {
+    let (init_vault, _source) = resolve_initial_vault_path();
+    let target_vault = ensure_vault_subdirs(&init_vault).unwrap_or(init_vault);
+    let state = AppState::new(target_vault);
+
+    let rt_raw = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("Failed to build Tokio runtime");
+
+    // Optional headless mode for automated CLI API parity smoke testing
+    if std::env::var("ALJAMI_HEADLESS").as_deref() == Ok("1") {
+        let (port, shutdown_tx) = start_runtime_services(&rt_raw, state.clone());
+        println!("ALJAMI_LISTENING=http://127.0.0.1:{port}");
+        rt_raw.block_on(async {
+            let _ = tokio::signal::ctrl_c().await;
+        });
+        state.close_all_dbs();
+        let _ = shutdown_tx.send(());
+        rt_raw.shutdown_timeout(Duration::from_millis(300));
+        return;
+    }
+
+    let rt_holder: Arc<std::sync::Mutex<Option<tokio::runtime::Runtime>>> =
+        Arc::new(std::sync::Mutex::new(Some(rt_raw)));
+    let rt_for_setup = rt_holder.clone();
+    let rt_for_exit = rt_holder;
+
+    let hibernate_gen = Arc::new(AtomicU64::new(0));
+    let bound_port = Arc::new(std::sync::atomic::AtomicU16::new(3000));
+    let port_for_si = bound_port.clone();
+    let port_for_setup = bound_port;
+
+    let shutdown_holder: Arc<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>> =
+        Arc::new(std::sync::Mutex::new(None));
+    let shutdown_for_setup = shutdown_holder.clone();
+    let shutdown_for_exit = shutdown_holder;
+
+    let app_state_for_exit = state.clone();
+    let app_state_for_setup = state.clone();
+    let app_state_for_si = state.clone();
+    let hgen_for_si = hibernate_gen.clone();
+    let hgen_for_setup = hibernate_gen;
+
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(move |app, _args, _cwd| {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_focus();
+            } else {
+                let p = port_for_si.load(Ordering::Relaxed);
+                let _ = create_main_window(app, p, app_state_for_si.clone(), hgen_for_si.clone());
+            }
+        }))
+        .manage(state)
+        .invoke_handler(tauri::generate_handler![
+            app_trim_memory,
+            open_folder_in_explorer
+        ])
+        .setup(move |app| {
+            // Start Axum + DB seeding ONLY after single-instance lock is confirmed!
+            let (port, shutdown_tx) = {
+                let guard = rt_for_setup.lock().unwrap();
+                let rt_ref = guard.as_ref().expect("Tokio runtime missing during setup");
+                start_runtime_services(rt_ref, app_state_for_setup.clone())
+            };
+            port_for_setup.store(port, Ordering::Relaxed);
+            if let Ok(mut slot) = shutdown_for_setup.lock() {
+                *slot = Some(shutdown_tx);
+            }
+
+            create_main_window(app.handle(), port, app_state_for_setup, hgen_for_setup)?;
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("Failed to build Tauri application");
+
+    app.run(move |_app_handle, event| {
+        if let RunEvent::Exit = event {
+            app_state_for_exit.close_all_dbs();
+            if let Ok(mut slot) = shutdown_for_exit.lock() {
+                if let Some(tx) = slot.take() {
+                    let _ = tx.send(());
+                }
+            }
+            if let Ok(mut rt_slot) = rt_for_exit.lock() {
+                if let Some(rt) = rt_slot.take() {
+                    rt.shutdown_timeout(Duration::from_millis(300));
+                }
+            }
+        }
+    });
+}

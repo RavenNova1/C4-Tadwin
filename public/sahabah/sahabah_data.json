@@ -1,0 +1,1277 @@
+{
+  "groups": [
+    {
+      "id": "seed-asharah-mubashireen",
+      "name": "العشرة المبشرون بالجنة",
+      "members": [
+        {
+          "display": "أبو بكر الصديق",
+          "answers": [
+            "أبو بكر الصديق",
+            "أبو بكر"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عمر بن الخطاب",
+          "answers": [
+            "عمر بن الخطاب",
+            "عمر"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عثمان بن عفان",
+          "answers": [
+            "عثمان بن عفان",
+            "عثمان"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "علي بن أبي طالب",
+          "answers": [
+            "علي بن أبي طالب",
+            "علي"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "طلحة بن عبيد الله",
+          "answers": [
+            "طلحة بن عبيد الله",
+            "طلحة"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "الزبير بن العوام",
+          "answers": [
+            "الزبير بن العوام",
+            "الزبير"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عبد الرحمن بن عوف",
+          "answers": [
+            "عبد الرحمن بن عوف"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "سعد بن أبي وقاص",
+          "answers": [
+            "سعد بن أبي وقاص"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "سعيد بن زيد",
+          "answers": [
+            "سعيد بن زيد"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "أبو عبيدة بن الجراح",
+          "answers": [
+            "أبو عبيدة بن الجراح"
+          ],
+          "isFemale": false
+        }
+      ]
+    },
+    {
+      "id": "g_mrvvb32g_t7hjtu",
+      "name": "أمهات المؤمنين",
+      "members": [
+        {
+          "display": "خديجة بنت خويلد",
+          "answers": [
+            "خديجة بنت خويلد"
+          ],
+          "isFemale": true
+        },
+        {
+          "display": "سودة بنت زمعة",
+          "answers": [
+            "سودة بنت زمعة"
+          ],
+          "isFemale": true
+        },
+        {
+          "display": "عائشة بنت أبي بكر",
+          "answers": [
+            "عائشة بنت أبي بكر",
+            "عائشة"
+          ],
+          "isFemale": true
+        },
+        {
+          "display": "حفصة بنت عمر",
+          "answers": [
+            "حفصة بنت عمر"
+          ],
+          "isFemale": true
+        },
+        {
+          "display": "زينب بنت خزيمة",
+          "answers": [
+            "زينب بنت خزيمة",
+            "أم المساكين"
+          ],
+          "isFemale": true
+        },
+        {
+          "display": "أم سلمة",
+          "answers": [
+            "أم سلمة",
+            "هند بنت أبي أمية"
+          ],
+          "isFemale": true
+        },
+        {
+          "display": "زينب بنت جحش",
+          "answers": [
+            "زينب بنت جحش"
+          ],
+          "isFemale": true
+        },
+        {
+          "display": "جويرية بنت الحارث",
+          "answers": [
+            "جويرية بنت الحارث"
+          ],
+          "isFemale": true
+        },
+        {
+          "display": "أم حبيبة",
+          "answers": [
+            "أم حبيبة",
+            "رملة بنت أبي سفيان"
+          ],
+          "isFemale": true
+        },
+        {
+          "display": "صفية بنت حيي",
+          "answers": [
+            "صفية بنت حيي"
+          ],
+          "isFemale": true
+        },
+        {
+          "display": "ميمونة بنت الحارث",
+          "answers": [
+            "ميمونة بنت الحارث"
+          ],
+          "isFemale": true
+        },
+        {
+          "type": "divider",
+          "display": "بنات الرسول"
+        },
+        {
+          "display": "فاطمة الزهراء",
+          "answers": [
+            "فاطمة الزهراء",
+            "فاطمة بنت محمد"
+          ],
+          "isFemale": true
+        },
+        {
+          "display": "رقية بنت محمد",
+          "answers": [
+            "رقية بنت محمد"
+          ],
+          "isFemale": true
+        },
+        {
+          "display": "أم كلثوم بنت محمد",
+          "answers": [
+            "أم كلثوم بنت محمد"
+          ],
+          "isFemale": true
+        },
+        {
+          "display": "زينب بنت محمد",
+          "answers": [
+            "زينب بنت محمد"
+          ],
+          "isFemale": true
+        }
+      ],
+      "createdAt": 1784711769929
+    },
+    {
+      "id": "g_mrvvi7zg_zig4rs",
+      "name": "السابقون الأولون",
+      "members": [
+        {
+          "display": "بلال بن رباح",
+          "answers": [
+            "بلال بن رباح"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "فاطمة بنت الخطاب",
+          "answers": [
+            "فاطمة بنت الخطاب"
+          ],
+          "isFemale": true
+        },
+        {
+          "display": "زيد بن الخطاب",
+          "answers": [
+            "زيد بن الخطاب"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "اسماء بنت ابو بكر",
+          "answers": [
+            "اسماء بنت ابو بكر"
+          ],
+          "isFemale": true
+        },
+        {
+          "display": "الأرقم بن أبي الأرقم",
+          "answers": [
+            "الأرقم بن أبي الأرقم",
+            "أرقم بن ابي الارقم",
+            "الأرقم بن ابو الارقم",
+            "ارقم بن ابو الارقم"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "خباب بن الأرت",
+          "answers": [
+            "خباب بن الأرت"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عبيدة بن الحارث",
+          "answers": [
+            "عبيدة بن الحارث"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عمار بن ياسر",
+          "answers": [
+            "عمار بن ياسر"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "سمية بنت خياط",
+          "answers": [
+            "سمية بنت خياط",
+            "أم عمار"
+          ],
+          "isFemale": true
+        },
+        {
+          "display": "ياسر بن عامر",
+          "answers": [
+            "ياسر بن عامر"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "صهيب الرومي",
+          "answers": [
+            "صهيب الرومي",
+            "صهيب بن سنان"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "أسماء بنت أبي بكر",
+          "answers": [
+            "أسماء بنت أبي بكر",
+            "ذات النطاقين"
+          ],
+          "isFemale": true
+        },
+        {
+          "display": "قدامة بن مظعون",
+          "answers": [
+            "قدامة بن مظعون"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "زينب بنت مظعون",
+          "answers": [
+            "زينب بنت مظعون"
+          ],
+          "isFemale": true
+        },
+        {
+          "display": "أبو ذر الغفاري",
+          "answers": [
+            "أبو ذر الغفاري",
+            "جندب بن جنادة",
+            "ابو ذر"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "أسماء بنت عميس",
+          "answers": [
+            "أسماء بنت عميس"
+          ],
+          "isFemale": true
+        },
+        {
+          "display": "المقداد بن عمرو",
+          "answers": [
+            "المقداد بن عمرو",
+            "المقداد بن الاسود"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عكاشة بن محصن\"عكاشة",
+          "answers": [
+            "عكاشة بن محصن\"عكاشة"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "دحية الكلبي",
+          "answers": [
+            "دحية الكلبي"
+          ],
+          "isFemale": false
+        },
+        {
+          "type": "divider",
+          "display": "هجرة الحبشة الأولى"
+        },
+        {
+          "display": "جعفر بن أبي طالب",
+          "answers": [
+            "جعفر بن أبي طالب",
+            "جعفر الطيار",
+            "ذو الجناحين"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عبد الله بن مسعود",
+          "answers": [
+            "عبد الله بن مسعود",
+            "ابن مسعود"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "مصعب بن عمير",
+          "answers": [
+            "مصعب بن عمير",
+            "سفير الإسلام"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عثمان بن مظعون",
+          "answers": [
+            "عثمان بن مظعون"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "أبو سلمة",
+          "answers": [
+            "أبو سلمة",
+            "عبد الله بن عبد الأسد"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "أم سلمة",
+          "answers": [
+            "أم سلمة",
+            "هند بنت أبي أمية"
+          ],
+          "isFemale": true
+        },
+        {
+          "display": "أبو حذيفة بن عتبة",
+          "answers": [
+            "أبو حذيفة بن عتبة"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "سهلة بنت سهيل",
+          "answers": [
+            "سهلة بنت سهيل",
+            "سهلة بنت سهيل بن عمرو"
+          ],
+          "isFemale": true
+        }
+      ],
+      "createdAt": 1784712102892
+    },
+    {
+      "id": "g_mrvvn0sw_v1gdti",
+      "name": "العبادلة واضافات",
+      "members": [
+        {
+          "display": "عبد الله بن عباس",
+          "answers": [
+            "عبد الله بن عباس",
+            "ابن عباس"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عبد الله بن عمر",
+          "answers": [
+            "عبد الله بن عمر",
+            "ابن عمر"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عبد الله بن عمرو بن العاص",
+          "answers": [
+            "عبد الله بن عمرو بن العاص"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عبد الله بن الزبير",
+          "answers": [
+            "عبد الله بن الزبير",
+            "ابن الزبير"
+          ],
+          "isFemale": false
+        },
+        {
+          "type": "divider",
+          "display": "أضافات"
+        },
+        {
+          "display": "عبد الله بن مسعود",
+          "answers": [
+            "عبد الله بن مسعود",
+            "ابن مسعود"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عبد الله ذو البجادين",
+          "answers": [
+            "عبد الله ذو البجادين",
+            "عبد الله ذي البجادين"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عبد الله بن أم مكتوم",
+          "answers": [
+            "عبد الله بن أم مكتوم",
+            "ابن أم مكتوم"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عبد الله بن أبي بكر",
+          "answers": [
+            "عبد الله بن أبي بكر"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عبد الله بن عثمان بن عفان",
+          "answers": [
+            "عبد الله بن عثمان بن عفان",
+            "عبد الله بن عفان"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عبد الله بن عبد الله بن ابي بن سلول",
+          "answers": [
+            "عبد الله بن عبد الله بن ابي بن سلول",
+            "عبد الله بن عبد الله بن ابي"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عبد الله بن جعفر",
+          "answers": [
+            "عبد الله بن جعفر",
+            "عبد الله بن جعفر بن أبي طالب"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عبد الله بن سهيل",
+          "answers": [
+            "عبد الله بن سهيل",
+            "عبد الله بن سهيل بن عمرو"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عبد الله بن سعد بن أبي السرح",
+          "answers": [
+            "عبد الله بن سعد بن أبي السرح",
+            "عبد الله بن أبي السرح"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عبد الله بن أنيس",
+          "answers": [
+            "عبد الله بن أنيس"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عبد الله بن سلام",
+          "answers": [
+            "عبد الله بن سلام"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عبد الله بن عوف",
+          "answers": [
+            "عبد الله بن عوف"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عبد الله بن مظعون",
+          "answers": [
+            "عبد الله بن مظعون"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عبد الله بن رواحة",
+          "answers": [
+            "عبد الله بن رواحة"
+          ],
+          "isFemale": false
+        }
+      ],
+      "createdAt": 1784712326864
+    },
+    {
+      "id": "g_ms01xb8m_lnvpph",
+      "name": "ابناء صناديد قريش",
+      "members": [
+        {
+          "display": "أبو حذيفة بن عتبة",
+          "answers": [
+            "أبو حذيفة بن عتبة",
+            "ابو حذيفة بن عتبة بن ربيعة"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "هند بنت عتبة",
+          "answers": [
+            "هند بنت عتبة",
+            "هند بنت عتبة بن ربيعة"
+          ],
+          "isFemale": true
+        },
+        {
+          "display": "عبد الله بن سهيل",
+          "answers": [
+            "عبد الله بن سهيل",
+            "عبد الله بن سهيل بن عمرو"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "سهلة بنت سهيل",
+          "answers": [
+            "سهلة بنت سهيل",
+            "سهلة بنت سهيل بن عمرو"
+          ],
+          "isFemale": true
+        },
+        {
+          "display": "أبو جندل بن سهيل بن عمرو",
+          "answers": [
+            "أبو جندل بن سهيل بن عمرو",
+            "ابو جندل بن سهيل"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "الوليد بن عقبة بن ابي معيط",
+          "answers": [
+            "الوليد بن عقبة بن ابي معيط",
+            "الوليد بن عقبة"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "خالد بن عقبة بن ابي معيط",
+          "answers": [
+            "خالد بن عقبة بن ابي معيط",
+            "خالد بن عقبة"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عكرمة بن أبي جهل",
+          "answers": [
+            "عكرمة بن أبي جهل"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "صفوان بن أمية",
+          "answers": [
+            "صفوان بن أمية"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "خالد بن الوليد",
+          "answers": [
+            "خالد بن الوليد"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "الوليد بن الوليد",
+          "answers": [
+            "الوليد بن الوليد"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "جبير بن مطعم",
+          "answers": [
+            "جبير بن مطعم",
+            "الجبير بن مطعم"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عمرو بن العاص",
+          "answers": [
+            "عمرو بن العاص"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "أم كلثوم بنت عقبة",
+          "answers": [
+            "أم كلثوم بنت عقبة"
+          ],
+          "isFemale": true
+        }
+      ],
+      "createdAt": 1784964749350
+    },
+    {
+      "id": "g_ms17sewh_0t2jvk",
+      "name": "اخر ومتنوع",
+      "members": [
+        {
+          "type": "divider",
+          "display": "مكة"
+        },
+        {
+          "display": "ابو موسى الاشعري",
+          "answers": [
+            "ابو موسى الاشعري"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "ابو عامر الاشعري",
+          "answers": [
+            "ابو عامر الاشعري"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عثمان بن طلحة",
+          "answers": [
+            "عثمان بن طلحة",
+            "عثمان بن طلحة بن ابي طلحة"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "سراقة",
+          "answers": [
+            "سراقة",
+            "سراقة بن مالك"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "حاطب بن ابي بلتعة",
+          "answers": [
+            "حاطب بن ابي بلتعة",
+            "حاطب"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "ابو سعيد الخدري",
+          "answers": [
+            "ابو سعيد الخدري"
+          ],
+          "isFemale": false
+        },
+        {
+          "type": "divider",
+          "display": "فتح مكة"
+        },
+        {
+          "display": "ابو سفيان بن حرب",
+          "answers": [
+            "ابو سفيان بن حرب",
+            "صخر بن حرب",
+            "ابي سفيان",
+            "ابو سفيان"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "معاوية بن ابي سفيان",
+          "answers": [
+            "معاوية بن ابي سفيان",
+            "معاوية بن ابو سفيان"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "يزيد بن ابي سفيان",
+          "answers": [
+            "يزيد بن ابي سفيان",
+            "يزيد بن ابو سفيان"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عكرمة بن أبي جهل",
+          "answers": [
+            "عكرمة بن أبي جهل",
+            "عكرمة ابن ابو جهل"
+          ],
+          "isFemale": false
+        },
+        {
+          "type": "divider",
+          "display": "اخر"
+        },
+        {
+          "display": "عبد الله ذو البجادين",
+          "answers": [
+            "عبد الله ذو البجادين",
+            "عبد الله ذي البجادين"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "ثمامة",
+          "answers": [
+            "ثمامة",
+            "ثمامة بن اثال"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عمير بن وهب",
+          "answers": [
+            "عمير بن وهب"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "الحارث بن ابي ضرار",
+          "answers": [
+            "الحارث بن ابي ضرار",
+            "الحارث بن ابو ضرار"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "ابو هريرة",
+          "answers": [
+            "ابو هريرة",
+            "ابي هريرة"
+          ],
+          "isFemale": false
+        }
+      ],
+      "createdAt": 1785035064689
+    },
+    {
+      "id": "g_ms2dq7dn_mossfz",
+      "name": "بيعة العقبة",
+      "members": [
+        {
+          "type": "divider",
+          "display": "الأولى"
+        },
+        {
+          "display": "اسعد بن زرارة",
+          "answers": [
+            "اسعد بن زرارة"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عبادة بن الصامت",
+          "answers": [
+            "عبادة بن الصامت"
+          ],
+          "isFemale": false
+        },
+        {
+          "type": "divider",
+          "display": "الثانية"
+        },
+        {
+          "display": "عبد الله بن انيس",
+          "answers": [
+            "عبد الله بن انيس"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "سعد بن عبادة",
+          "answers": [
+            "سعد بن عبادة"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "معاذ بن جبل",
+          "answers": [
+            "معاذ بن جبل"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "أسيد بن حضير",
+          "answers": [
+            "أسيد بن حضير"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عبد الله بن رواحة",
+          "answers": [
+            "عبد الله بن رواحة"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "كعب بن مالك",
+          "answers": [
+            "كعب بن مالك"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "هشام بن العاص",
+          "answers": [
+            "هشام بن العاص",
+            "هشام بن العاص بن وائل"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "جابر بن عبد الله بن حرام",
+          "answers": [
+            "جابر بن عبد الله بن حرام",
+            "جابر بن عبد الله"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عبد الله بن حرام",
+          "answers": [
+            "عبد الله بن حرام"
+          ],
+          "isFemale": false
+        }
+      ],
+      "createdAt": 1785105505499
+    },
+    {
+      "id": "g_ms2ey427_e4iuab",
+      "name": "مدينة",
+      "members": [
+        {
+          "display": "سعد بن معاذ",
+          "answers": [
+            "سعد بن معاذ"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "محمد بن مسلمة",
+          "answers": [
+            "محمد بن مسلمة"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "البراء بن مالك",
+          "answers": [
+            "البراء بن مالك"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "انس بن مالك",
+          "answers": [
+            "انس بن مالك"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "زيد بن الارقم",
+          "answers": [
+            "زيد بن الارقم"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "حسان بن ثابت",
+          "answers": [
+            "حسان بن ثابت"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "ابو قتادة",
+          "answers": [
+            "ابو قتادة",
+            "ابو قتادة الانصاري"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "ابو ايوب الانصاري",
+          "answers": [
+            "ابو ايوب الانصاري"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "ابو الدرداء",
+          "answers": [
+            "ابو الدرداء"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "ام الدرداء",
+          "answers": [
+            "ام الدرداء"
+          ],
+          "isFemale": true
+        }
+      ],
+      "createdAt": 1785107554063
+    },
+    {
+      "id": "g_ms2f53x2_ac0tdb",
+      "name": "أقارب",
+      "members": [
+        {
+          "type": "divider",
+          "display": "بنو هاشم"
+        },
+        {
+          "display": "حمزة بن عبد المطلب",
+          "answers": [
+            "حمزة بن عبد المطلب"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "العباس بن عبد المطلب",
+          "answers": [
+            "العباس بن عبد المطلب"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عبيد الله بن العباس",
+          "answers": [
+            "عبيد الله بن العباس"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "أم الفضل",
+          "answers": [
+            "أم الفضل"
+          ],
+          "isFemale": false
+        },
+        {
+          "type": "divider",
+          "display": "اخر"
+        },
+        {
+          "display": "اسامة بن زيد",
+          "answers": [
+            "اسامة بن زيد",
+            "اسامة بن زيد بن حارثة"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "زيد بن حارثة",
+          "answers": [
+            "زيد بن حارثة"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "ام ايمن",
+          "answers": [
+            "ام ايمن"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "أيمن بن أم أيمن",
+          "answers": [
+            "أيمن بن أم أيمن",
+            "ايمن"
+          ],
+          "isFemale": false
+        }
+      ],
+      "createdAt": 1785107880470
+    },
+    {
+      "id": "g_ms8yog1d_8xmqa9",
+      "name": "غزوات ونحوه",
+      "members": [
+        {
+          "type": "divider",
+          "display": "بدر"
+        },
+        {
+          "display": "مرثد بن ابي مرثد",
+          "answers": [
+            "مرثد بن ابي مرثد",
+            "مرثد بن ابو مرثد"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "ابو مرثد",
+          "answers": [
+            "ابو مرثد",
+            "ابي مرثد"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "سواد",
+          "answers": [
+            "سواد",
+            "سواد بن غزية"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "حكيم بن حازم",
+          "answers": [
+            "حكيم بن حازم"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "الحباب بن المنذر",
+          "answers": [
+            "الحباب بن المنذر"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "البراء بن عازب",
+          "answers": [
+            "البراء بن عازب"
+          ],
+          "isFemale": false
+        },
+        {
+          "type": "divider",
+          "display": "أحد"
+        },
+        {
+          "display": "وحشي بن حرب",
+          "answers": [
+            "وحشي بن حرب",
+            "وحشي"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "حنظلة",
+          "answers": [
+            "حنظلة",
+            "حنظلة بن ابي عامر"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "ابو دجانة",
+          "answers": [
+            "ابو دجانة"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عبد الله بن جبير",
+          "answers": [
+            "عبد الله بن جبير"
+          ],
+          "isFemale": false
+        },
+        {
+          "type": "divider",
+          "display": "من ردو من احد"
+        },
+        {
+          "display": "اسامة بن زيد",
+          "answers": [
+            "اسامة بن زيد",
+            "اسامة بن زيد بن حارثة"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عبد الله بن عمر",
+          "answers": [
+            "عبد الله بن عمر"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "ابو سعيد الخدري",
+          "answers": [
+            "ابو سعيد الخدري"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "زيد بن الارقم",
+          "answers": [
+            "زيد بن الارقم"
+          ],
+          "isFemale": false
+        },
+        {
+          "type": "divider",
+          "display": "الخندق"
+        },
+        {
+          "display": "سلمان الفارسي",
+          "answers": [
+            "سلمان الفارسي"
+          ],
+          "isFemale": false
+        },
+        {
+          "type": "divider",
+          "display": "بنو المصطلق"
+        },
+        {
+          "display": "ثابت بن قيس",
+          "answers": [
+            "ثابت بن قيس"
+          ],
+          "isFemale": false
+        },
+        {
+          "type": "divider",
+          "display": "ذي قرد"
+        },
+        {
+          "display": "سلمة بن الأكوع",
+          "answers": [
+            "سلمة بن الأكوع"
+          ],
+          "isFemale": false
+        },
+        {
+          "type": "divider",
+          "display": "خيبر"
+        },
+        {
+          "display": "عامر بن الاكوع",
+          "answers": [
+            "عامر بن الاكوع"
+          ],
+          "isFemale": false
+        },
+        {
+          "type": "divider",
+          "display": "حنين"
+        },
+        {
+          "display": "مالك بن عوف",
+          "answers": [
+            "مالك بن عوف"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "عوف بن مالك",
+          "answers": [
+            "عوف بن مالك"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "شيبة بن عثمان",
+          "answers": [
+            "شيبة بن عثمان"
+          ],
+          "isFemale": false
+        },
+        {
+          "type": "divider",
+          "display": "تبوك"
+        },
+        {
+          "display": "تميم الداري",
+          "answers": [
+            "تميم الداري"
+          ],
+          "isFemale": false
+        },
+        {
+          "display": "تيوم",
+          "answers": [
+            "تيوم"
+          ],
+          "isFemale": false
+        }
+      ],
+      "createdAt": 1785503492401
+    }
+  ],
+  "stats": {}
+}
