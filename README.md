@@ -237,7 +237,7 @@ erDiagram
         TEXT extra_json "Compressed metadata & footnotes"
     }
     masail_fts {
-        TEXT id UNINDEXED "Contentless FTS5 (content='', contentless_delete=1, unicode61)"
+        TEXT id PK "Contentless FTS5 UNINDEXED (content='', contentless_delete=1, unicode61)"
         TEXT title
         TEXT plain_text "Normalized Arabic + Footnotes (BM25 title-weighted)"
         TEXT tags_text
@@ -297,7 +297,7 @@ flowchart LR
     subgraph RustBuild["2. Compile-Time Asset Packing (src-tauri/build.rs)"]
         Dist --> SolidPack["embedded_solid.pack (AJS1 Header + u32 TOC + Single Zstd-22 Stream, 744,702 B)"]
         SeedVault["seed_vault/ Starter Data"] --> SolidPack
-        QuranRaw["public/quran/quran.json (2,497,761 B)"] --> QuranPack["quran.qpk (AJQK: <255-char UTF-8 LUT + 0xFF sep + Zstd-22 = 300,778 B, -88%)"]
+        QuranRaw["public/quran/quran.json (2,497,761 B)"] --> QuranPack["quran.qpk (AJQK: max 255-char UTF-8 LUT + 0xFF sep + Zstd-22 = 300,778 B, -88%)"]
         TrainSeed["seed_vault/ + Synthetic TipTap AST Nodes"] --> DictBin["tiptap_dict.bin (6,144-byte Zstd Dictionary)"]
     end
 
