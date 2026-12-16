@@ -52,8 +52,12 @@ const MasalaLinkView: React.FC<any> = ({ node }) => {
   const targetBlockIndex: number | null =
     typeof node.attrs?.targetBlockIndex === 'number' ? node.attrs.targetBlockIndex : null;
   const targetBlockText: string = node.attrs?.targetBlockText || '';
+  const targetToggleId: string = node.attrs?.targetToggleId || '';
   const hasLineTarget = Boolean(
-    targetLabel || targetBlockText || (typeof targetBlockIndex === 'number' && targetBlockIndex >= 0)
+    targetToggleId ||
+      targetLabel ||
+      targetBlockText ||
+      (typeof targetBlockIndex === 'number' && targetBlockIndex >= 0)
   );
   const targetAnchor: MasalaLinkTargetAnchor | null = hasLineTarget
     ? {
@@ -61,6 +65,7 @@ const MasalaLinkView: React.FC<any> = ({ node }) => {
         targetLabel,
         targetBlockIndex,
         targetBlockText,
+        targetToggleId,
       }
     : null;
 
@@ -153,6 +158,7 @@ const MasalaLinkView: React.FC<any> = ({ node }) => {
           targetLabel,
           targetBlockIndex: targetBlockIndex ?? undefined,
           targetBlockText,
+          targetToggleId,
         })
       : null;
   const excerpt = extractWordsExcerpt(detail?.plainText || detail?.snippet || '', 150);
@@ -183,21 +189,23 @@ const MasalaLinkView: React.FC<any> = ({ node }) => {
         onClick={handleClick}
         onMouseEnter={openHoverCard}
         onMouseLeave={scheduleClose}
-        className={`inline-flex items-center gap-1 px-1.5 py-[1px] mx-[2px] rounded-md text-[0.92em] font-bold cursor-pointer select-none transition-all border align-baseline leading-snug ${
+        className={`inline-flex items-center gap-1 px-2 py-[1px] mx-[2px] rounded-md text-[0.91em] font-semibold cursor-pointer select-none transition-colors border align-baseline leading-snug ${
           isUnavailable
             ? 'bg-stone-100 text-stone-500 border-stone-200 line-through'
-            : 'bg-teal-50/90 text-teal-800 border-teal-200/85 hover:bg-teal-100/90 hover:border-teal-300'
+            : 'bg-[#F4F8F7]/90 text-[#115E59] border-[#CFE3DF] hover:bg-[#E7F3F1] hover:border-[#99C8BF]'
         }`}
       >
-        <Link2 className="w-3 h-3 text-teal-600 shrink-0 inline-block" />
+        <Link2 className="w-3 h-3 text-teal-700/80 shrink-0 inline-block" />
         <span>{displayTitle}</span>
-        {hasLineTarget && (targetLabel || targetBlockText) && (
+        {hasLineTarget && (blockContext?.matchedLine || targetLabel || targetBlockText) && (
           <>
-            <span className="text-teal-500/75 text-[0.85em]" aria-hidden="true">
-              ◂
+            <span className="text-stone-400 text-[0.85em]" aria-hidden="true">
+              ‹
             </span>
-            <span className="text-[0.86em] font-semibold text-amber-800/90 max-w-[155px] truncate">
-              {targetLabel || targetBlockText}
+            <span className="text-[0.87em] font-semibold text-[#6E3B1B] max-w-[170px] truncate">
+              {targetToggleId && blockContext?.matchedLine
+                ? blockContext.matchedLine
+                : targetLabel || targetBlockText}
             </span>
           </>
         )}
@@ -394,6 +402,12 @@ export const MasalaLink = Node.create({
         parseHTML: (el) => el.getAttribute('data-target-block-text') || '',
         renderHTML: (attrs) =>
           attrs.targetBlockText ? { 'data-target-block-text': attrs.targetBlockText } : {},
+      },
+      targetToggleId: {
+        default: '',
+        parseHTML: (el) => el.getAttribute('data-target-toggle-id') || '',
+        renderHTML: (attrs) =>
+          attrs.targetToggleId ? { 'data-target-toggle-id': attrs.targetToggleId } : {},
       },
     };
   },

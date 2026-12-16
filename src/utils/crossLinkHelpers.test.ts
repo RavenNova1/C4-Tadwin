@@ -29,6 +29,17 @@ test('detectWikiLinkTrigger activates on [[ and closes cleanly on ] or newline',
   });
   assert.equal(detectWikiLinkTrigger('راجع [[صلاة الجماعة]] ثم').active, false);
   assert.equal(detectWikiLinkTrigger('راجع [[صلاة\nالجماعة').active, false);
+  // Arabic RTL mirrored brackets ]] activate cleanly at boundary when no open [[ precedes them
+  assert.deepEqual(detectWikiLinkTrigger(']]'), {
+    active: true,
+    query: '',
+    triggerLength: 2,
+  });
+  assert.deepEqual(detectWikiLinkTrigger('راجع ]]التوحيد'), {
+    active: true,
+    query: 'التوحيد',
+    triggerLength: 9,
+  });
 });
 
 test('rankMasalaLinkCandidates strictly excludes deleted and archived masail and matches tashkeel-free', () => {

@@ -6,6 +6,21 @@ export interface SearchMatchHighlight {
   source?: 'title' | 'body';
 }
 
+export type MasalaDraftNoteColor = 'default' | 'amber' | 'emerald' | 'rose' | 'sky';
+
+export interface MasalaDraftNote {
+  id: string;
+  /** Optional short label/heading for quick scanning */
+  title?: string;
+  /** Multi-line draft reminder or pasted snippet */
+  text: string;
+  color?: MasalaDraftNoteColor;
+  pinned?: boolean;
+  done?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Masala {
   id: string;
   title: string;
@@ -16,7 +31,15 @@ export interface Masala {
   matchHighlight?: SearchMatchHighlight;
   isSummary?: boolean;
   folderId?: string | null;
+  secondaryFolderIds?: string[];
   tags: string[];
+  /** Per-Mas'alah rich TipTap draft paper doc */
+  draftContent?: any;
+  draftPlainText?: string;
+  draftWordCount?: number;
+  hasDraft?: boolean;
+  /** Legacy draft cards kept for automatic seamless migration to rich draft paper */
+  draftNotes?: MasalaDraftNote[];
   isFavorite: boolean;
   isArchived: boolean;
   isDeleted: boolean;
@@ -42,9 +65,11 @@ export type MainTabId =
   | 'jami3'
   | 'hadith'
   | 'quran'
+  | 'tilawa'
   | 'sahabah'
   | 'bookmarks'
-  | 'vibevault';
+  | 'vibevault'
+  | 'misc';
 
 export interface AppSettings {
   theme?: 'dark' | 'light' | 'slate' | 'sepia';
@@ -100,6 +125,7 @@ export interface AppSettings {
   showEditorFooterNote?: boolean;
 
   // 5. Paper Surface & Borders
+  compactWorkspaceMode?: boolean;
   paperBackground?: 'pure-white' | 'warm' | 'warm-cream' | 'sepia' | 'soft-gray' | 'soft-stone';
   paperBorderVisible?: boolean;
   paperShadowVisible?: boolean;
@@ -118,6 +144,7 @@ export interface AppSettings {
   mediaDefaultLoop?: boolean;
   defaultVideoWidth?: 'sm' | 'md' | 'full';
   defaultImageWidth?: 'sm' | 'md' | 'full';
+  defaultPdfOpenMode?: 'in-app' | 'external';
   showMediaSourceBar?: boolean;
   autoExpandMediaAdvancedTray?: boolean;
 
@@ -141,8 +168,10 @@ export interface AppSettings {
   showGraphTab?: boolean;
   showHadithTab?: boolean;
   showQuranTab?: boolean;
+  showTilawaTab?: boolean;
   showSahabahTab?: boolean;
   showBookmarksTab?: boolean;
+  showMiscTab?: boolean;
   hadithDbPath?: string;
   hadithDefaultSearchScope?: 'all' | 'matn';
   hadithInsertIncludeTakhreej?: boolean;
@@ -152,6 +181,7 @@ export interface AppSettings {
   showHeaderSpotlightButton?: boolean;
   showVibeVaultTab?: boolean;
   mainTabOrder?: MainTabId[];
+  mainTabOrderVersion?: number;
   exportIncludeToc?: boolean;
   exportIncludeFootnotes?: boolean;
   exportPageSize?: 'a4' | 'b5' | 'letter';

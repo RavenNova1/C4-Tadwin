@@ -72,9 +72,11 @@ export const BulkExportModal: React.FC<BulkExportModalProps> = ({
 
   const masailRef = useRef<Masala[]>(masail);
   masailRef.current = masail;
+  const fullLoadPromiseRef = useRef<Promise<Masala[]> | null>(null);
 
   useEffect(() => {
     if (!isOpen) {
+      fullLoadPromiseRef.current = null;
       setFullMasail(null);
       setShowHtmlPreview(false);
       setSearchFilter('');
@@ -88,8 +90,9 @@ export const BulkExportModal: React.FC<BulkExportModalProps> = ({
 
     let active = true;
     setIsLoadingFull(true);
-    vaultService
-      .listMasail({ summary: false })
+    const loadPromise = vaultService.listMasail({ summary: false });
+    fullLoadPromiseRef.current = loadPromise;
+    loadPromise
       .then((loaded) => {
         if (active && Array.isArray(loaded)) {
           setFullMasail(loaded);
@@ -188,7 +191,7 @@ export const BulkExportModal: React.FC<BulkExportModalProps> = ({
   const resolveFullSelectedMasail = async (): Promise<Masala[]> => {
     if (fullMasail) return selectedMasail;
     try {
-      const loaded = await vaultService.listMasail({ summary: false });
+      const loaded = await (fullLoadPromiseRef.current || vaultService.listMasail({ summary: false }));
       if (Array.isArray(loaded)) {
         setFullMasail(loaded);
         return loaded.filter((m) => !m.isDeleted && !m.isArchived && selectedIds.has(m.id));

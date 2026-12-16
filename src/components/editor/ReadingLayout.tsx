@@ -317,7 +317,7 @@ export const ReadingLayout: React.FC<ReadingLayoutProps> = ({
       className={`reading-layout-root flex-1 overflow-y-auto custom-scrollbar overscroll-contain panel-enter transition-colors duration-200 ${
         isFocusMode
           ? 'bg-[#F3ECE0] px-4 sm:px-8 py-6 md:py-10'
-          : 'bg-[#FBFBF9] px-4 py-8'
+          : 'bg-[#FBFBF9] px-4 pt-2 pb-6'
       }`}
     >
       {/* Minimal Printed-Book Bar (only visible when القراءة المريحة is active) */}

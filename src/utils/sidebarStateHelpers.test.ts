@@ -18,6 +18,9 @@ import {
   computeDocumentContentFingerprint,
   groupMasailByEditBucket,
   formatExactArabicDateTime,
+  getMasalaAllFolderIds,
+  doesMasalaBelongToFolder,
+  toggleMasalaSecondaryFolder,
 } from './sidebarStateHelpers';
 import { Folder, Masala } from '../types';
 
@@ -482,6 +485,59 @@ test('filterAndSortMasail completely isolates archived Masail into archive view 
     archiveSearch.map((m) => m.id),
     ['arch1']
   );
+});
+
+test('multi-folder shared Masail helpers resolve, toggle, and filter secondaryFolderIds', () => {
+  const folders: Folder[] = [
+    { id: 'f_tawhid', name: 'التوحيد', parentId: null, color: 'emerald', order: 0, createdAt: '2026-01-01' },
+    { id: 'f_prophecy', name: 'النبوات', parentId: null, color: 'amber', order: 1, createdAt: '2026-01-01' },
+    { id: 'f_fiqh', name: 'الفقه', parentId: null, color: 'blue', order: 2, createdAt: '2026-01-01' },
+  ];
+  const sharedMasala: Masala = {
+    id: 'm_shared',
+    title: 'دلائل النبوة',
+    content: {},
+    plainText: 'مبحث مشترك بين التوحيد والنبوات',
+    folderId: 'f_tawhid',
+    secondaryFolderIds: ['f_prophecy', 'f_tawhid'],
+    tags: [],
+    isFavorite: false,
+    isArchived: false,
+    isDeleted: false,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-11-24T00:00:00Z',
+  };
+
+  assert.deepEqual(getMasalaAllFolderIds(sharedMasala), ['f_tawhid', 'f_prophecy']);
+  assert.equal(doesMasalaBelongToFolder(sharedMasala, new Set(['f_prophecy'])), true);
+  assert.equal(doesMasalaBelongToFolder(sharedMasala, new Set(['f_fiqh'])), false);
+
+  assert.deepEqual(toggleMasalaSecondaryFolder(sharedMasala, 'f_fiqh'), ['f_prophecy', 'f_fiqh']);
+  assert.deepEqual(toggleMasalaSecondaryFolder(sharedMasala, 'f_prophecy'), []);
+  // Primary folder cannot be added as a duplicate secondary folder
+  assert.deepEqual(toggleMasalaSecondaryFolder(sharedMasala, 'f_tawhid'), ['f_prophecy']);
+
+  const inSecondary = filterAndSortMasail({
+    masail: [sharedMasala],
+    folders,
+    activeView: 'folder',
+    selectedFolderId: 'f_prophecy',
+    selectedTag: null,
+    searchQuery: '',
+    sortBy: 'updated',
+  });
+  assert.deepEqual(inSecondary.map((m) => m.id), ['m_shared']);
+
+  const inUnassigned = filterAndSortMasail({
+    masail: [sharedMasala],
+    folders,
+    activeView: 'folder',
+    selectedFolderId: 'f_fiqh',
+    selectedTag: null,
+    searchQuery: '',
+    sortBy: 'updated',
+  });
+  assert.deepEqual(inUnassigned, []);
 });
 
 

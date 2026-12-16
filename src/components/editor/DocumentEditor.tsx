@@ -26,6 +26,17 @@ import {
   SearchJumpFlashExtension,
 } from './extensions';
 import { AudioBlock, VideoBlock, ScholarlyImage } from './MediaNodes';
+import { ExternalFileBlock } from './FilePointerNode';
+import type { PdfReaderState } from './PdfReaderPanel';
+const PdfReaderPanel = lazy(() =>
+  import('./PdfReaderPanel').then((m) => ({ default: m.PdfReaderPanel }))
+);
+import { fileApi } from '../../services/fileApi';
+import {
+  getFileDisplayName,
+  normalizeExternalFileBookmarks,
+  type ExternalFileMeta,
+} from '../../utils/externalFileHelpers';
 import { EmbedBlock, BookmarkBlock, LinkMention } from './EmbedNodes';
 import { MasalaLink, MediaTimestamp } from './CrossLinkAndTimestampNodes';
 import { SectionTransclusion } from './SectionTransclusionNode';
@@ -39,6 +50,7 @@ const QuranVersePopover = lazy(() =>
 import { QuranVerseInsertionPayload, toArabicIndicDigits } from '../../utils/quranHelpers';
 import {
   EditorWorkspaceContext,
+  PdfReaderLaunchRequest,
   masalaQuickPeekCache,
   getActiveEditorPaneId,
   isShortcutTargetedToPane,
@@ -46,7 +58,9 @@ import {
 } from './EditorWorkspaceContext';
 import {
   DocumentSectionSummary,
+  DocMatchFingerprints,
   LinkableBlockItem,
+  collectDocMatchFingerprints,
   extractDocumentFootnotes,
   extractDocumentSections,
   extractLinkableBlocks,
@@ -79,6 +93,10 @@ import { SlashCommandMenu } from './SlashCommandMenu';
 import { NotionBlockOverlay } from './NotionBlockOverlay';
 import { ChaptersRoadmap } from './ChaptersRoadmap';
 import { FootnotesPanel } from './FootnotesPanel';
+const MasalaDraftPaper = lazy(() =>
+  import('./MasalaDraftPaper').then((m) => ({ default: m.MasalaDraftPaper }))
+);
+import { computeDraftWordCount } from '../../utils/masalaDraftHelpers';
 const FindReplaceBar = lazy(() =>
   import('./FindReplaceBar').then((m) => ({ default: m.FindReplaceBar }))
 );
@@ -117,6 +135,7 @@ import {
   isDraftFolder,
   computeDocumentContentFingerprint,
   getEffectiveEditTimestamp,
+  toggleMasalaSecondaryFolder,
 } from '../../utils/sidebarStateHelpers';
 import { WORKBENCH_COLORS } from '../../utils/workbenchHelpers';
 import { WorkbenchColorKey } from '../../types';
@@ -137,6 +156,8 @@ import {
   Zap,
   Wand2,
   Layers,
+  Link2,
+  Paperclip,
 } from 'lucide-react';
 import { ExportMenu } from '../export/ExportMenu';
 
@@ -281,6 +302,19 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
 
   // Find & Replace Bar State
   const [isFindOpen, setIsFindOpen] = useState(false);
+  const [isSharedFolderPickerOpen, setIsSharedFolderPickerOpen] = useState(false);
+  const sharedFolderPickerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isSharedFolderPickerOpen) return;
+    const close = (e: MouseEvent) => {
+      if (sharedFolderPickerRef.current && !sharedFolderPickerRef.current.contains(e.target as Node)) {
+        setIsSharedFolderPickerOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', close);
+    return () => window.removeEventListener('mousedown', close);
+  }, [isSharedFolderPickerOpen]);
 
   // Link Preview Popover when clicking existing hyperlink inside document
   const [activeLinkCard, setActiveLinkCard] = useState<{
@@ -312,7 +346,42 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
   const [isFootnotesOpen, setIsFootnotesOpen] = useState(false);
   const [isFootnotesPinned, setIsFootnotesPinned] = useState(false);
   const [footnoteCount, setFootnoteCount] = useState(0);
+  const [isDraftOpen, setIsDraftOpen] = useState(false);
+  const [isDraftPinned, setIsDraftPinned] = useState(true);
+  const [snapshotCount, setSnapshotCount] = useState(0);
+  const guardBaselineLenRef = useRef<number>(0);
+  const hasSessionPreEditGuardRef = useRef<boolean>(false);
+  const lastAutoGuardAtRef = useRef<number>(0);
+
+  const draftBadgeWordCount = useMemo(() => {
+    if (typeof masala.draftWordCount === 'number' && masala.draftWordCount > 0) {
+      return masala.draftWordCount;
+    }
+    if (typeof masala.draftPlainText === 'string' && masala.draftPlainText.trim()) {
+      return computeDraftWordCount(masala.draftPlainText);
+    }
+    return Array.isArray(masala.draftNotes) ? masala.draftNotes.length : 0;
+  }, [masala.draftWordCount, masala.draftPlainText, masala.draftNotes]);
+
+  const refreshSnapshotCount = useCallback(async (targetId: string) => {
+    if (!targetId) return;
+    try {
+      const list = await vaultService.listMasalaBackups(targetId);
+      if (isMountedRef.current && loadedMasalaIdRef.current === targetId) {
+        setSnapshotCount(list.length);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshSnapshotCount(masala.id);
+  }, [masala.id, refreshSnapshotCount]);
   const [imageNotice, setImageNotice] = useState<string | null>(null);
+  const [pdfReaderState, setPdfReaderState] = useState<PdfReaderState | null>(null);
+  const [isExternalFileDragging, setIsExternalFileDragging] = useState(false);
+  const externalFileDragCounterRef = useRef(0);
   const [internalFocusMode, setInternalFocusMode] = useState(false);
   const [readingViewMode, setReadingViewMode] = useState<ReadingViewMode>(
     () => settings.defaultReadingViewMode || 'document'
@@ -430,6 +499,38 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
     const wasSubstantive = flaggedSubstantive && contentActuallyChanged;
     if (wasSubstantive) {
       baselineFingerprintRef.current = currentFingerprint;
+
+      // Auto-Guard Snapshot Protection: capture the previous intact DB state BEFORE overwriting
+      // if this edit deleted >= 140 chars, is the first substantive edit on a non-trivial Masala,
+      // or >= 8 minutes passed with a >= 300-char delta.
+      const prevLen = guardBaselineLenRef.current;
+      const newLen = plain.trim().length;
+      const charsRemoved = prevLen - newLen;
+      const elapsedMs = Date.now() - lastAutoGuardAtRef.current;
+      const shouldAutoGuard =
+        !overrideMasalaId &&
+        prevLen >= 60 &&
+        (charsRemoved >= 140 ||
+          !hasSessionPreEditGuardRef.current ||
+          (elapsedMs >= 8 * 60_000 && Math.abs(newLen - prevLen) >= 300));
+
+      if (shouldAutoGuard) {
+        try {
+          await vaultService.createMasalaBackup(
+            targetId,
+            'auto_guard',
+            charsRemoved >= 140
+              ? 'حماية تلقائية قبل حذف نص'
+              : 'نقطة حفظ تلقائية أثناء التحرير'
+          );
+          hasSessionPreEditGuardRef.current = true;
+          lastAutoGuardAtRef.current = Date.now();
+          void refreshSnapshotCount(targetId);
+        } catch {
+          // Non-fatal: never block user save if auto-guard fails
+        }
+      }
+      guardBaselineLenRef.current = newLen;
     }
 
     const nowIso = new Date().toISOString();
@@ -502,6 +603,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
     });
     window.addEventListener('pagehide', onPageHide);
     window.addEventListener('beforeunload', onPageHide);
+    window.addEventListener('jami-flush-before-close', onPageHide);
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       isMountedRef.current = false;
@@ -511,6 +613,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
       }
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('beforeunload', onPageHide);
+      window.removeEventListener('jami-flush-before-close', onPageHide);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       offHibernate();
       void flushPendingSave();
@@ -683,6 +786,128 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
     [insertMediaNode]
   );
 
+  const insertExternalFileNodesFromMetas = useCallback(
+    (metas: ExternalFileMeta[], targetEditor: any) => {
+      if (!targetEditor || targetEditor.isDestroyed || metas.length === 0) return;
+      const nodes: any[] = [];
+      for (const m of metas) {
+        nodes.push({
+          type: 'externalFile',
+          attrs: {
+            filePath: m.path || '',
+            fileName: m.name || 'ملف',
+            displayName: getFileDisplayName(m.name || m.path || 'ملف'),
+            extension: m.extension || '',
+            fileSize: m.size || 0,
+            pdfPageCount: m.pdfPageCount ?? null,
+            targetPage: m.isPdf ? 1 : null,
+            note: '',
+            openMode: 'default',
+            cardStyle: 'rich',
+            accentTheme: 'auto',
+            bookmarks: '[]',
+          },
+        });
+      }
+      nodes.push({ type: 'paragraph' });
+      targetEditor.chain().focus().insertContent(nodes).run();
+    },
+    []
+  );
+
+  const insertDroppedExternalFiles = useCallback(
+    async (files: File[], targetEditor: any) => {
+      if (!targetEditor || targetEditor.isDestroyed || files.length === 0) return;
+      setImageNotice(
+        files.length === 1
+          ? `جاري ربط الملف "${files[0].name}" مباشرة دون نسخه...`
+          : `جاري ربط ${files.length} ملفات مباشرة دون نسخها...`
+      );
+      const metas: ExternalFileMeta[] = [];
+      let unresolvedCount = 0;
+
+      for (const f of files) {
+        const directPath = (f as any).path;
+        if (typeof directPath === 'string' && directPath.trim()) {
+          try {
+            const inspected = await fileApi.inspect(directPath.trim());
+            metas.push(inspected);
+            continue;
+          } catch {
+            // Fall through
+          }
+        }
+        try {
+          const res = await fileApi.resolveDropped({
+            fileName: f.name,
+            fileSize: f.size || 0,
+            lastModifiedMs: typeof f.lastModified === 'number' ? f.lastModified : undefined,
+          });
+          if (res.resolved && res.file) {
+            metas.push(res.file);
+            continue;
+          }
+        } catch {
+          // Fall through to unresolved pointer card with 1-click path confirmation
+        }
+        unresolvedCount += 1;
+        const ext = f.name.includes('.') ? f.name.split('.').pop()?.toLowerCase() || '' : '';
+        metas.push({
+          exists: false,
+          isFile: false,
+          path: '',
+          name: f.name,
+          extension: ext,
+          parentDir: '',
+          size: f.size || 0,
+          modifiedAt: '',
+          isPdf: ext === 'pdf',
+          pdfPageCount: null,
+        });
+      }
+
+      insertExternalFileNodesFromMetas(metas, targetEditor);
+      if (isMountedRef.current) {
+        setImageNotice(
+          unresolvedCount > 0
+            ? 'تم إدراج زر الملف. اضغط "تأكيد مسار الملف" على البطاقة مرة واحدة لتحديد مجلده دون نسخه.'
+            : files.length === 1
+            ? `تم ربط "${files[0].name}" كإشارة مباشرة دون أخذ نسخة.`
+            : `تم ربط ${files.length} ملفات مباشرة دون نسخها.`
+        );
+        setTimeout(() => {
+          if (isMountedRef.current) setImageNotice(null);
+        }, 4200);
+      }
+    },
+    [insertExternalFileNodesFromMetas]
+  );
+
+  const insertDroppedExternalFilesRef = useRef(insertDroppedExternalFiles);
+  insertDroppedExternalFilesRef.current = insertDroppedExternalFiles;
+
+  const handleTriggerExternalFilePick = useCallback(async () => {
+    const ed = editorRef.current;
+    if (!ed || ed.isDestroyed || readOnlyRef.current) return;
+    try {
+      const res = await fileApi.browse({
+        title: 'اختيار أي ملف أو كتاب PDF لربطه في المسألة (دون نسخ)',
+        multiple: true,
+        filterPreset: 'all',
+      });
+      if (!res.cancelled && res.files.length > 0) {
+        insertExternalFileNodesFromMetas(res.files, ed);
+      }
+    } catch (err: any) {
+      if (isMountedRef.current) {
+        setImageNotice(err?.message || 'تعذر فتح نافذة اختيار الملفات');
+        setTimeout(() => {
+          if (isMountedRef.current) setImageNotice(null);
+        }, 3500);
+      }
+    }
+  }, [insertExternalFileNodesFromMetas]);
+
   const onOpenLightboxRef = useRef(onOpenLightbox);
   onOpenLightboxRef.current = onOpenLightbox;
 
@@ -789,6 +1014,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
       DividerBlock,
       AudioBlock,
       VideoBlock,
+      ExternalFileBlock,
       EmbedBlock,
       BookmarkBlock,
       LinkMention,
@@ -945,9 +1171,25 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
         return false;
       },
       handleDrop: (_view: any, event: DragEvent) => {
+        setIsExternalFileDragging(false);
+        externalFileDragCounterRef.current = 0;
         const files = event.dataTransfer?.files;
         if (files && files.length > 0) {
           const fileList = Array.from(files);
+          // Hold Shift to link even images/MP3/MP4 as zero-copy external pointers;
+          // PDFs, Office docs, archives, and all other files always link as zero-copy pointers.
+          const forcePointer = Boolean(event.shiftKey);
+          const pointerFiles = forcePointer
+            ? fileList
+            : fileList.filter(
+                (f) => !f.type.startsWith('image/') && classifyMediaFile(f.name, f.type) === null
+              );
+          if (pointerFiles.length > 0) {
+            event.preventDefault();
+            event.stopPropagation();
+            void insertDroppedExternalFilesRef.current(pointerFiles, editorRef.current);
+            return true;
+          }
           const mediaFile = fileList.find((f) => classifyMediaFile(f.name, f.type) !== null);
           if (mediaFile) {
             event.preventDefault();
@@ -1176,6 +1418,8 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
           editor.getJSON(),
           editor.getText()
         );
+        guardBaselineLenRef.current = editor.getText().trim().length;
+        hasSessionPreEditGuardRef.current = false;
       } finally {
         isSyncingContentRef.current = false;
       }
@@ -1345,6 +1589,15 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
     [masail, masala.id, masala.content]
   );
 
+  const currentDocFingerprints = useMemo<DocMatchFingerprints | undefined>(() => {
+    if (!wikiMenuOpen || !wikiActiveSectionMasala) return undefined;
+    const liveDoc =
+      editorRef.current && !editorRef.current.isDestroyed
+        ? editorRef.current.getJSON()
+        : masala.content;
+    return collectDocMatchFingerprints(liveDoc);
+  }, [wikiMenuOpen, wikiActiveSectionMasala, masala.content]);
+
   const insertWikiMasalaLinkNode = useCallback(
     (
       candidate: MasalaLinkCandidate,
@@ -1353,6 +1606,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
         targetLabel?: string;
         targetBlockIndex?: number | null;
         targetBlockText?: string;
+        targetToggleId?: string;
       }
     ) => {
       const ed = editorRef.current;
@@ -1369,6 +1623,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
         attrs.targetBlockIndex = anchor.targetBlockIndex;
       }
       if (anchor?.targetBlockText) attrs.targetBlockText = anchor.targetBlockText;
+      if (anchor?.targetToggleId) attrs.targetToggleId = anchor.targetToggleId;
 
       ed.chain()
         .focus()
@@ -1391,15 +1646,16 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
   );
 
   const handleSelectSectionTransclusion = useCallback(
-    (candidate: MasalaLinkCandidate, sectionTitle: string) => {
+    (candidate: MasalaLinkCandidate, sectionTitle: string, toggleId?: string) => {
       if (!wikiIsEmbed) {
         insertWikiMasalaLinkNode(
           candidate,
-          sectionTitle
+          sectionTitle || toggleId
             ? {
                 targetKind: 'section',
                 targetLabel: sectionTitle,
                 targetBlockText: sectionTitle,
+                ...(toggleId ? { targetToggleId: toggleId } : {}),
               }
             : undefined
         );
@@ -1407,8 +1663,41 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
       }
       const ed = editorRef.current;
       if (!ed || ed.isDestroyed || readOnlyRef.current) return;
-      const { from } = ed.state.selection;
+      const { $from, from } = ed.state.selection;
       const deleteFrom = Math.max(0, from - wikiTriggerLength);
+
+      // If triggered inside toggleTitle, place block transclusion safely inside toggleBody instead of inline title
+      if ($from.parent.type.name === 'toggleTitle' && $from.depth >= 1) {
+        const togglePos = $from.before($from.depth);
+        const toggleNode = ed.state.doc.nodeAt(togglePos);
+        if (toggleNode && toggleNode.type.name === 'toggle' && toggleNode.childCount >= 2) {
+          const titleNode = toggleNode.firstChild!;
+          const bodyNode = toggleNode.child(1);
+          const bodyEndPos = togglePos + 1 + titleNode.nodeSize + bodyNode.nodeSize - 1;
+          ed.chain()
+            .focus()
+            .deleteRange({ from: deleteFrom, to: from })
+            .insertContentAt(bodyEndPos, {
+              type: 'sectionTransclusion',
+              attrs: {
+                masalaId: candidate.id,
+                masalaTitle: candidate.title,
+                sectionTitle,
+                targetToggleId: toggleId || '',
+                collapsed: false,
+              },
+            })
+            .run();
+          wikiMenuOpenRef.current = false;
+          wikiManualSectionPickRef.current = false;
+          setWikiMenuOpen(false);
+          setWikiActiveSectionMasala(null);
+          setWikiSectionQuery('');
+          setWikiIsEmbed(false);
+          return;
+        }
+      }
+
       ed.chain()
         .focus()
         .deleteRange({ from: deleteFrom, to: from })
@@ -1419,6 +1708,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
               masalaId: candidate.id,
               masalaTitle: candidate.title,
               sectionTitle,
+              targetToggleId: toggleId || '',
               collapsed: false,
             },
           },
@@ -1442,6 +1732,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
         targetLabel: blk.shortLabel,
         targetBlockIndex: blk.blockIndex,
         targetBlockText: blk.text,
+        ...(blk.toggleId ? { targetToggleId: blk.toggleId } : {}),
       });
     },
     [insertWikiMasalaLinkNode]
@@ -1497,7 +1788,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
           const secEnd = 1 + shownPickerSections.length;
           if (wikiSectionSelectedIndex < secEnd) {
             const sec = shownPickerSections[wikiSectionSelectedIndex - 1];
-            if (sec) handleSelectSectionTransclusion(wikiActiveSectionMasala, sec.title);
+            if (sec) handleSelectSectionTransclusion(wikiActiveSectionMasala, sec.title, sec.toggleId);
             return true;
           }
           const blk = shownPickerBlocks[wikiSectionSelectedIndex - secEnd];
@@ -1731,6 +2022,53 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
     };
   }, [paneId]);
 
+  const editorContextValue = useMemo(
+    () => ({
+      ...settings,
+      __isReadingMode: Boolean(readOnly || effectiveFocusMode),
+    }),
+    [settings, readOnly, effectiveFocusMode]
+  );
+
+  const handleOpenPdfReader = useCallback((req: PdfReaderLaunchRequest) => {
+    if (!req?.filePath) return;
+    setPdfReaderState({
+      filePath: req.filePath,
+      displayName: req.displayName || 'مستند PDF',
+      page: req.page && req.page >= 1 ? req.page : 1,
+      pdfPageCount: req.pdfPageCount ?? null,
+      mode: req.mode === 'modal' ? 'modal' : 'split',
+      nodePos: req.nodePos,
+      bookmarks: req.bookmarks || [],
+    });
+  }, []);
+
+  const handleSaveBookmarkFromPdfReader = useCallback((page: number, label: string) => {
+    const ed = editorRef.current;
+    if (!ed || ed.isDestroyed || !pdfReaderState || typeof pdfReaderState.nodePos !== 'number') {
+      return;
+    }
+    const targetNode = ed.state.doc.nodeAt(pdfReaderState.nodePos);
+    if (!targetNode || targetNode.type.name !== 'externalFile') return;
+    const existing = normalizeExternalFileBookmarks(targetNode.attrs.bookmarks);
+    const updated = [
+      ...existing,
+      { id: `bm_${Date.now().toString(36)}`, page, label },
+    ];
+    const tr = ed.state.tr.setNodeMarkup(pdfReaderState.nodePos, undefined, {
+      ...targetNode.attrs,
+      bookmarks: JSON.stringify(updated),
+    });
+    ed.view.dispatch(tr);
+    setPdfReaderState((prev) => (prev ? { ...prev, bookmarks: updated } : null));
+  }, [pdfReaderState]);
+
+  const handleInsertCitationFromPdfReader = useCallback((citationText: string) => {
+    const ed = editorRef.current;
+    if (!ed || ed.isDestroyed || readOnlyRef.current) return;
+    ed.chain().focus().insertContent(`${citationText} `).run();
+  }, []);
+
   const workspaceContextValue = useMemo(
     () => ({
       paneId,
@@ -1741,6 +2079,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
       onOpenInNewTab,
       onOpenInSplitView,
       onEditDateChip: handleEditDateChip,
+      onOpenPdfReader: handleOpenPdfReader,
     }),
     [
       paneId,
@@ -1751,6 +2090,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
       onOpenInNewTab,
       onOpenInSplitView,
       handleEditDateChip,
+      handleOpenPdfReader,
     ]
   );
 
@@ -1796,17 +2136,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
       }
 
       const { $from } = selection;
-      if ($from.parent.type.name === 'toggleTitle') {
-        if (slashMenuOpenRef.current) {
-          slashMenuOpenRef.current = false;
-          setSlashMenuOpen(false);
-        }
-        if (wikiMenuOpenRef.current) {
-          wikiMenuOpenRef.current = false;
-          setWikiMenuOpen(false);
-        }
-        return;
-      }
+      const isInToggleTitle = $from.parent.type.name === 'toggleTitle';
       const textBefore = $from.parent.textBetween(0, $from.parentOffset, '\uFFFC');
 
       // 1. Check [[ Masala cross-link or ![[ Section transclusion trigger first
@@ -1870,7 +2200,14 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
         setWikiIsEmbed(false);
       }
 
-      // 2. Check / slash command trigger
+      // 2. Check / slash command trigger (only outside toggleTitle headings)
+      if (isInToggleTitle) {
+        if (slashMenuOpenRef.current) {
+          slashMenuOpenRef.current = false;
+          setSlashMenuOpen(false);
+        }
+        return;
+      }
       const detected = detectSlashTrigger(textBefore);
       if (detected.active) {
         try {
@@ -2462,6 +2799,48 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
         return;
       }
 
+      // Ctrl+Alt+S -> Quick Save Snapshot into Vault
+      const isSKey = e.code === 'KeyS' || e.key.toLowerCase() === 's' || e.key === 'س';
+      if (mod && e.altKey && !e.shiftKey && isSKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (readOnlyRef.current) return;
+        void (async () => {
+          try {
+            if (isBodyDirtyRef.current && loadedMasalaIdRef.current === masala.id) {
+              await flushPendingSave(masala.id);
+            }
+            const created = await vaultService.createMasalaBackup(
+              masala.id,
+              'manual',
+              'لقطة سريعة (اختصار)'
+            );
+            void refreshSnapshotCount(masala.id);
+            showDiscreetBackupBadge(created.backupFilename);
+          } catch {
+            // ignore
+          }
+        })();
+        return;
+      }
+
+      // Ctrl+Shift+D -> Toggle Draft Workspace Drawer
+      const isDKey = e.code === 'KeyD' || e.key.toLowerCase() === 'd' || e.key === 'ي';
+      if (mod && e.shiftKey && !e.altKey && isDKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (readOnlyRef.current) return;
+        setIsDraftOpen((prev) => {
+          const next = !prev;
+          if (next && !isDraftPinned) {
+            if (!isFootnotesPinned) setIsFootnotesOpen(false);
+            if (!isRoadmapPinned) setIsRoadmapOpen(false);
+          }
+          return next;
+        });
+        return;
+      }
+
       // Ctrl+F -> In-Document Find & Replace
       if (mod && !e.altKey && !e.shiftKey && (e.code === 'KeyF' || e.key.toLowerCase() === 'f')) {
         e.preventDefault();
@@ -2505,6 +2884,12 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
     paneId,
     quickInkColor,
     quickInkShortcut,
+    isDraftPinned,
+    isFootnotesPinned,
+    isRoadmapPinned,
+    masala.id,
+    refreshSnapshotCount,
+    showDiscreetBackupBadge,
   ]);
 
   const handleJumpToSection = useCallback(
@@ -2697,9 +3082,11 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
       targetLabel?: string;
       targetBlockIndex?: number;
       targetBlockText?: string;
+      targetToggleId?: string;
     }) => {
       const liveEd = editorRef.current || editor;
       if (!liveEd || liveEd.isDestroyed || masala.isSummary) return false;
+      const cleanToggleId = (anchor.targetToggleId || '').trim();
       const targetNorm = normalizeArabicForLink(anchor.targetBlockText || anchor.targetLabel || '');
       const labelNorm = normalizeArabicForLink(anchor.targetLabel || '');
       const idxHint =
@@ -2707,7 +3094,12 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
           ? anchor.targetBlockIndex
           : -1;
 
-      const candidates: Array<{ pos: number; normText: string; isHeadingOrToggle: boolean }> = [];
+      const candidates: Array<{
+        pos: number;
+        normText: string;
+        isHeadingOrToggle: boolean;
+        toggleId?: string;
+      }> = [];
       liveEd.state.doc.descendants((node, pos) => {
         if (node.type.name === 'toggle' || node.type.name === 'toggleBlock') {
           const firstChild = node.firstChild;
@@ -2716,7 +3108,15 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
               ? firstChild.textContent
               : String(node.attrs?.title || '');
           const nt = normalizeArabicForLink(titleTxt || '');
-          if (nt) candidates.push({ pos, normText: nt, isHeadingOrToggle: true });
+          const tid = typeof node.attrs?.toggleId === 'string' ? node.attrs.toggleId.trim() : undefined;
+          if (nt || tid) {
+            candidates.push({
+              pos,
+              normText: nt,
+              isHeadingOrToggle: true,
+              toggleId: tid,
+            });
+          }
           return;
         }
         if (node.type.name === 'toggleTitle') return false;
@@ -2743,7 +3143,11 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
       if (candidates.length === 0) return false;
       let chosenPos: number | null = null;
 
-      if (idxHint >= 0 && idxHint < candidates.length && targetNorm) {
+      if (cleanToggleId) {
+        const idHit = candidates.find((c) => c.toggleId === cleanToggleId);
+        if (idHit) chosenPos = idHit.pos;
+      }
+      if (chosenPos === null && idxHint >= 0 && idxHint < candidates.length && targetNorm) {
         const atIdx = candidates[idxHint];
         if (atIdx.normText === targetNorm || atIdx.normText.includes(targetNorm)) {
           chosenPos = atIdx.pos;
@@ -3196,8 +3600,57 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
       data-editor-pane-id={paneId}
       onFocusCapture={() => setActiveEditorPaneId(paneId)}
       onMouseDownCapture={() => setActiveEditorPaneId(paneId)}
+      onDragEnter={(e) => {
+        if (readOnly || !e.dataTransfer?.types?.includes('Files')) return;
+        externalFileDragCounterRef.current += 1;
+        setIsExternalFileDragging(true);
+      }}
+      onDragOver={(e) => {
+        if (readOnly || !e.dataTransfer?.types?.includes('Files')) return;
+        e.preventDefault();
+      }}
+      onDragLeave={(e) => {
+        if (!e.dataTransfer?.types?.includes('Files')) return;
+        externalFileDragCounterRef.current = Math.max(0, externalFileDragCounterRef.current - 1);
+        if (externalFileDragCounterRef.current === 0) {
+          setIsExternalFileDragging(false);
+        }
+      }}
+      onDrop={(e) => {
+        setIsExternalFileDragging(false);
+        externalFileDragCounterRef.current = 0;
+        if (readOnly) return;
+        const files = e.dataTransfer?.files;
+        if (!files || files.length === 0) return;
+        const fileList = Array.from(files);
+        const pointerFiles = e.shiftKey
+          ? fileList
+          : fileList.filter(
+              (f) => !f.type.startsWith('image/') && classifyMediaFile(f.name, f.type) === null
+            );
+        if (pointerFiles.length > 0 && editor) {
+          e.preventDefault();
+          void insertDroppedExternalFiles(pointerFiles, editor);
+        }
+      }}
       className="flex-1 h-full flex flex-col bg-[#FBFBF9] overflow-hidden relative"
     >
+      {isExternalFileDragging && !readOnly && (
+        <div
+          dir="rtl"
+          className="pointer-events-none fixed md:absolute inset-4 z-[90] rounded-2xl border-2 border-dashed border-rose-400 bg-rose-50/85 backdrop-blur-[2px] flex flex-col items-center justify-center gap-2 text-center shadow-lg"
+        >
+          <div className="w-12 h-12 rounded-2xl bg-rose-700 text-white flex items-center justify-center shadow-sm">
+            <Paperclip size={22} />
+          </div>
+          <div className="text-sm font-extrabold text-stone-900">
+            أفلت أي ملف أو مستند PDF هنا لإنشاء زر إشارة مباشرة
+          </div>
+          <div className="text-xs text-stone-600">
+            لا يتم نسخ الملف — يُحفظ كمسار مرتبط مع خيارات القراءة المدمجة (اضغط Shift لربط الصور والوسائط كروابط أيضاً)
+          </div>
+        </div>
+      )}
       {/* Hidden file inputs for image, MP3 audio, and MP4 video uploads */}
       <input
         ref={fileInputRef}
@@ -3236,8 +3689,9 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
           onToggleRoadmap={() => {
             setIsRoadmapOpen((prev) => {
               const next = !prev;
-              if (next && !isRoadmapPinned && !isFootnotesPinned) {
-                setIsFootnotesOpen(false);
+              if (next && !isRoadmapPinned) {
+                if (!isFootnotesPinned) setIsFootnotesOpen(false);
+                if (!isDraftPinned) setIsDraftOpen(false);
               }
               return next;
             });
@@ -3247,18 +3701,32 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
           onToggleFootnotes={() => {
             setIsFootnotesOpen((prev) => {
               const next = !prev;
-              if (next && !isFootnotesPinned && !isRoadmapPinned) {
-                setIsRoadmapOpen(false);
+              if (next && !isFootnotesPinned) {
+                if (!isRoadmapPinned) setIsRoadmapOpen(false);
+                if (!isDraftPinned) setIsDraftOpen(false);
               }
               return next;
             });
           }}
           footnoteCount={footnoteCount}
+          isDraftOpen={isDraftOpen}
+          onToggleDraft={() => {
+            setIsDraftOpen((prev) => {
+              const next = !prev;
+              if (next && !isDraftPinned) {
+                if (!isFootnotesPinned) setIsFootnotesOpen(false);
+                if (!isRoadmapPinned) setIsRoadmapOpen(false);
+              }
+              return next;
+            });
+          }}
+          draftCount={draftBadgeWordCount}
           isFindOpen={isFindOpen}
           onToggleFind={() => setIsFindOpen((prev) => !prev)}
           onTriggerImageUpload={handleTriggerImageUpload}
           onTriggerAudioUpload={handleTriggerAudioUpload}
           onTriggerVideoUpload={handleTriggerVideoUpload}
+          onTriggerExternalFileInsert={() => void handleTriggerExternalFilePick()}
           onInsertExistingMedia={(item) => insertMediaNode(item, editor)}
           onManualSave={() => void flushPendingSave()}
           isSidebarOpen={isSidebarOpen}
@@ -3275,6 +3743,26 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
           showLineMoveArrows={settings.showLineMoveArrows !== false}
           newToggleDefaultOpen={settings.newToggleDefaultOpen !== false}
           onOpenBackupHistory={() => setIsBackupHistoryOpen(true)}
+          snapshotCount={snapshotCount}
+          onQuickSaveSnapshot={() => {
+            if (readOnlyRef.current) return;
+            void (async () => {
+              try {
+                if (isBodyDirtyRef.current && loadedMasalaIdRef.current === masala.id) {
+                  await flushPendingSave(masala.id);
+                }
+                const created = await vaultService.createMasalaBackup(
+                  masala.id,
+                  'manual',
+                  'لقطة يدوية سريعة'
+                );
+                void refreshSnapshotCount(masala.id);
+                showDiscreetBackupBadge(created.backupFilename);
+              } catch {
+                // ignore
+              }
+            })();
+          }}
           isAiDrawerOpen={isAiDrawerOpen}
           onToggleAiDrawer={
             settings.ai?.enabled === true ? () => setIsAiDrawerOpen((p) => !p) : undefined
@@ -3289,6 +3777,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
           onUpdateQuickInkShortcut={(shortcut) =>
             onUpdateSettings?.({ quickInkShortcut: shortcut })
           }
+          compactMode={Boolean(settings.compactWorkspaceMode)}
         />
       )}
 
@@ -3352,6 +3841,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
         onTriggerImageUpload={handleTriggerImageUpload}
         onTriggerAudioUpload={handleTriggerAudioUpload}
         onTriggerVideoUpload={handleTriggerVideoUpload}
+        onTriggerExternalFileInsert={() => void handleTriggerExternalFilePick()}
         onTriggerLinkInsert={() => setExternalLinkTrigger((n) => n + 1)}
         onTriggerEmbedInsert={() => setEmbedDialogMode('embed')}
         onTriggerBookmarkInsert={() => setEmbedDialogMode('bookmark')}
@@ -3403,6 +3893,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
             activeSectionMasala={wikiActiveSectionMasala}
             sections={filteredWikiSections}
             blocks={filteredWikiBlocks}
+            currentDocFingerprints={currentDocFingerprints}
             targetTab={wikiTargetTab}
             onChangeTargetTab={setWikiTargetTab}
             loadingSections={wikiLoadingSections}
@@ -3598,7 +4089,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
         >
           <div ref={paperTransitionRef} className="will-change-transform">
           {/* Document Header & Metadata Ribbon (streamlined without borders/action chrome in Focus Mode) */}
-          <div className="document-meta-header mb-5 pb-3.5 border-b border-stone-200/75 space-y-2.5">
+          <div className="document-meta-header mb-2.5 pb-1.5 border-b border-stone-200/65 space-y-1">
             {/* Special Draft Folder Auto-Paste & Quick Tools Ribbon */}
             {!isTadabburMode && !effectiveFocusMode && isCurrentMasalaDraft && (
               <div
@@ -3712,7 +4203,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
                 </div>
               ) : (
               <div className="document-meta-actions flex items-center justify-between flex-wrap gap-2 text-xs">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center flex-wrap gap-2">
                   <div className="relative flex items-center">
                     <FolderIcon
                       size={13.5}
@@ -3720,13 +4211,20 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
                     />
                     <select
                       value={masala.folderId || ''}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const nextPrimary = e.target.value || null;
+                        const cleanedSecondary = Array.isArray(masala.secondaryFolderIds)
+                          ? masala.secondaryFolderIds.filter((id) => id && id !== nextPrimary)
+                          : undefined;
                         onUpdateMasala(
-                          { folderId: e.target.value || null },
+                          {
+                            folderId: nextPrimary,
+                            ...(cleanedSecondary !== undefined ? { secondaryFolderIds: cleanedSecondary } : {}),
+                          },
                           masala.id,
                           { preserveUpdatedAt: true }
-                        )
-                      }
+                        );
+                      }}
                       className={`border font-semibold rounded-lg px-2.5 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-amber-600/40 transition-colors cursor-pointer ${
                         currentFolderColor
                           ? `${currentFolderColor.bg} ${currentFolderColor.border} ${currentFolderColor.text} hover:brightness-[0.98]`
@@ -3744,6 +4242,98 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
                       })}
                     </select>
                   </div>
+
+                  {/* Shared Secondary Folders Chips & Quick Picker */}
+                  {Array.isArray(masala.secondaryFolderIds) &&
+                    masala.secondaryFolderIds.map((secId) => {
+                      const secFolder = folders.find((f) => f.id === secId);
+                      if (!secFolder) return null;
+                      return (
+                        <span
+                          key={secId}
+                          data-testid={`doc-shared-folder-chip-${secId}`}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-teal-50/80 border border-teal-200/80 text-teal-900 text-[11px] font-semibold"
+                        >
+                          <Link2 size={10.5} className="text-teal-700 shrink-0" />
+                          <span className="max-w-[110px] truncate">{secFolder.name}</span>
+                          <button
+                            type="button"
+                            title={`إزالة المشاركة من «${secFolder.name}»`}
+                            aria-label={`إزالة من ${secFolder.name}`}
+                            onClick={() =>
+                              onUpdateMasala(
+                                {
+                                  secondaryFolderIds: toggleMasalaSecondaryFolder(masala, secId),
+                                },
+                                masala.id,
+                                { preserveUpdatedAt: true }
+                              )
+                            }
+                            className="p-0.5 text-teal-600 hover:text-rose-700 cursor-pointer"
+                          >
+                            <X size={10.5} />
+                          </button>
+                        </span>
+                      );
+                    })}
+
+                  {folders.length > 1 && (
+                    <div ref={sharedFolderPickerRef} className="relative">
+                      <button
+                        type="button"
+                        data-testid="doc-share-folder-btn"
+                        onClick={() => setIsSharedFolderPickerOpen((p) => !p)}
+                        title="مشاركة هذه المسألة في مجلد آخر أيضاً (أي تعديل يظهر في الموضعين)"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-dashed border-stone-300/90 text-[11px] font-semibold text-stone-500 hover:text-teal-800 hover:border-teal-400 hover:bg-teal-50/40 transition-colors cursor-pointer"
+                      >
+                        <Plus size={11} />
+                        <span>مجلد مشترك</span>
+                      </button>
+
+                      {isSharedFolderPickerOpen && (
+                        <div
+                          data-testid="doc-share-folder-menu"
+                          className="absolute top-full right-0 mt-1.5 w-52 max-h-60 overflow-y-auto bg-white border border-stone-200 rounded-xl shadow-xl p-1.5 z-40 space-y-0.5"
+                        >
+                          <div className="px-2 py-1 text-[10.5px] font-bold text-stone-400 border-b border-stone-100">
+                            إظهار المسألة في مجلدات إضافية
+                          </div>
+                          {folders
+                            .filter((f) => f.id !== masala.folderId)
+                            .map((f) => {
+                              const isShared =
+                                Array.isArray(masala.secondaryFolderIds) &&
+                                masala.secondaryFolderIds.includes(f.id);
+                              return (
+                                <button
+                                  key={f.id}
+                                  type="button"
+                                  onClick={() => {
+                                    const nextSec = toggleMasalaSecondaryFolder(masala, f.id);
+                                    onUpdateMasala(
+                                      { secondaryFolderIds: nextSec },
+                                      masala.id,
+                                      { preserveUpdatedAt: true }
+                                    );
+                                  }}
+                                  className={`w-full text-right px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                                    isShared
+                                      ? 'bg-teal-50 text-teal-900'
+                                      : 'text-stone-700 hover:bg-stone-50'
+                                  }`}
+                                >
+                                  <span className="truncate">
+                                    {f.parentId ? '↳ ' : ''}
+                                    {f.name}
+                                  </span>
+                                  {isShared && <span className="text-teal-700 font-bold">✓</span>}
+                                </button>
+                              );
+                            })}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   <span className="text-stone-300">•</span>
 
@@ -3896,30 +4486,102 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
                   {masala.title}
                 </h2>
               ) : (
-                <input
-                  type="text"
-                  value={masala.title}
-                  readOnly={readOnly}
-                  onChange={(e) => {
-                    if (readOnly) return;
-                    if (e.target.value !== masala.title) {
-                      onUpdateMasala({ title: e.target.value }, masala.id);
-                    }
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !readOnly) {
-                      e.preventDefault();
-                      editor?.chain().focus('start').run();
-                    }
-                  }}
-                  style={{ fontSize: `${titleFontPx}px` }}
-                  placeholder="عنوان المسألة أو المبحث المحرر..."
-                  className="w-full font-bold text-gray-900 bg-transparent border-0 focus:outline-none focus:ring-0 placeholder:text-gray-300 font-serif leading-tight py-1"
-                />
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <input
+                    type="text"
+                    value={masala.title}
+                    readOnly={readOnly}
+                    onChange={(e) => {
+                      if (readOnly) return;
+                      if (e.target.value !== masala.title) {
+                        onUpdateMasala({ title: e.target.value }, masala.id);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !readOnly) {
+                        e.preventDefault();
+                        editor?.chain().focus('start').run();
+                      }
+                    }}
+                    style={{ fontSize: `${titleFontPx}px` }}
+                    placeholder="عنوان المسألة أو المبحث المحرر..."
+                    className="flex-1 min-w-[200px] font-bold text-gray-900 bg-transparent border-0 focus:outline-none focus:ring-0 placeholder:text-gray-300 font-serif leading-snug py-0"
+                  />
+
+                  {/* Inline Tags Ribbon beside Title */}
+                  {showTagsRibbon && (
+                    <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                      {masala.tags &&
+                        masala.tags.map((tag) => (
+                          <span
+                            key={tag}
+                            className="inline-flex items-center gap-1 bg-teal-50/75 hover:bg-teal-100/75 border border-teal-200/75 text-teal-900 text-[11.5px] px-2 py-0.5 rounded-md font-medium transition-colors"
+                          >
+                            <TagIcon size={10} className="text-teal-600/85" />
+                            <span>#{tag}</span>
+                            {!readOnly && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveTag(tag)}
+                                aria-label={`إزالة الوسم ${tag}`}
+                                className="text-teal-500 hover:text-rose-600 p-0.5 rounded transition-colors cursor-pointer"
+                              >
+                                <X size={10} />
+                              </button>
+                            )}
+                          </span>
+                        ))}
+
+                      {!readOnly && (showTagInput ? (
+                        <div className="inline-flex items-center gap-1 bg-white border border-teal-300 rounded-md px-2 py-0.5 shadow-2xs">
+                          <input
+                            type="text"
+                            value={tagInput}
+                            onChange={(e) => setTagInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleAddTag();
+                              } else if (e.key === 'Escape') {
+                                setShowTagInput(false);
+                              }
+                            }}
+                            placeholder="اسم الوسم..."
+                            autoFocus
+                            className="w-24 px-1 py-0.5 text-xs bg-transparent border-0 text-stone-900 placeholder:text-stone-400 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleAddTag}
+                            className="p-0.5 bg-teal-700 text-white rounded hover:bg-teal-800 text-xs cursor-pointer"
+                          >
+                            <Plus size={10} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowTagInput(false)}
+                            className="p-0.5 text-stone-400 hover:text-stone-700 text-xs cursor-pointer"
+                          >
+                            <X size={10} />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setShowTagInput(true)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs text-stone-400 hover:text-teal-800 hover:bg-teal-50/70 transition-colors cursor-pointer"
+                        >
+                          <Plus size={12} />
+                          <span>إضافة وسم</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
               )}
 
-              {/* Tags Ribbon (hidden cleanly in Printed Book Mode) */}
-              {!isTadabburMode && !effectiveFocusMode && showTagsRibbon && (
+              {/* Tags Ribbon when in Tadabbur non-focus mode */}
+              {isTadabburMode && !effectiveFocusMode && showTagsRibbon && (
                 <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
                   {masala.tags &&
                     masala.tags.map((tag) => (
@@ -3990,7 +4652,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
             </div>
 
             {/* TipTap Document Writing Surface */}
-            <EditorSettingsContext.Provider value={settings}>
+            <EditorSettingsContext.Provider value={editorContextValue}>
               <EditorWorkspaceContext.Provider value={workspaceContextValue}>
                 <div
                   ref={documentSurfaceRef}
@@ -4126,6 +4788,52 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
             )}
         </ReadingLayout>
 
+        {/* Built-in In-App PDF Reader (Lazy-loaded Split View alongside Masala OR Fullscreen Modal) */}
+        {pdfReaderState && (
+          <Suspense fallback={null}>
+            <PdfReaderPanel
+              reader={pdfReaderState}
+              onClose={() => setPdfReaderState(null)}
+              onChangeMode={(nextMode) =>
+                setPdfReaderState((prev) => (prev ? { ...prev, mode: nextMode } : null))
+              }
+              onChangePage={(nextPage) =>
+                setPdfReaderState((prev) => (prev ? { ...prev, page: nextPage } : null))
+              }
+              onSaveBookmark={
+                typeof pdfReaderState.nodePos === 'number' && !readOnly
+                  ? handleSaveBookmarkFromPdfReader
+                  : undefined
+              }
+              onInsertCitation={!readOnly ? handleInsertCitationFromPdfReader : undefined}
+            />
+          </Suspense>
+        )}
+
+        {/* Pinned Rich Draft Paper on the side (Lazy-loaded on first open) */}
+        {!effectiveFocusMode && !readOnly && isDraftPinned && isDraftOpen && (
+          <Suspense fallback={null}>
+            <MasalaDraftPaper
+              mainEditor={editor}
+              masalaId={masala.id}
+              masalaTitle={masala.title}
+              isMasalaSummary={Boolean(masala.isSummary)}
+              draftContent={masala.draftContent}
+              draftPlainText={masala.draftPlainText}
+              legacyDraftNotes={masala.draftNotes}
+              onSaveMasalaDraft={(targetId, payload) =>
+                void onUpdateMasala(payload, targetId, { preserveUpdatedAt: true })
+              }
+              settings={settings}
+              readOnly={readOnly}
+              isOpen={isDraftOpen}
+              onClose={() => setIsDraftOpen(false)}
+              isPinned={true}
+              onTogglePinned={() => setIsDraftPinned(false)}
+            />
+          </Suspense>
+        )}
+
         {/* Pinned Chapters Roadmap Drawer on the side */}
         {isRoadmapPinned && (
           <ChaptersRoadmap
@@ -4188,6 +4896,30 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
             onTogglePinned={() => setIsRoadmapPinned(true)}
           />
         )}
+
+        {/* Floating Masala Draft Paper */}
+        {!effectiveFocusMode && !readOnly && !isDraftPinned && isDraftOpen && (
+          <Suspense fallback={null}>
+            <MasalaDraftPaper
+              mainEditor={editor}
+              masalaId={masala.id}
+              masalaTitle={masala.title}
+              isMasalaSummary={Boolean(masala.isSummary)}
+              draftContent={masala.draftContent}
+              draftPlainText={masala.draftPlainText}
+              legacyDraftNotes={masala.draftNotes}
+              onSaveMasalaDraft={(targetId, payload) =>
+                void onUpdateMasala(payload, targetId, { preserveUpdatedAt: true })
+              }
+              settings={settings}
+              readOnly={readOnly}
+              isOpen={isDraftOpen}
+              onClose={() => setIsDraftOpen(false)}
+              isPinned={false}
+              onTogglePinned={() => setIsDraftPinned(true)}
+            />
+          </Suspense>
+        )}
       </div>
 
       {/* Floating Zero-Data-Loss AI / Bulk Edit Safety Bar */}
@@ -4216,14 +4948,43 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
             isOpen={isBackupHistoryOpen}
             masalaId={masala.id}
             masalaTitle={masala.title}
-            onClose={() => setIsBackupHistoryOpen(false)}
+            currentText={editor?.getText() || masala.plainText || ''}
+            currentWordCount={wordCount}
+            onClose={() => {
+              setIsBackupHistoryOpen(false);
+              void refreshSnapshotCount(masala.id);
+            }}
             onBeforeManualBackup={async () => {
               if (isBodyDirtyRef.current && loadedMasalaIdRef.current === masala.id) {
                 await flushPendingSave(masala.id);
               }
             }}
-            onRestoredFromDisk={handleRestoredFromDisk}
-            onBackupCreated={(snap) => showDiscreetBackupBadge(snap.backupFilename)}
+            onRestoredFromDisk={(restored, filename) => {
+              handleRestoredFromDisk(restored, filename);
+              void refreshSnapshotCount(masala.id);
+            }}
+            onBackupCreated={(snap) => {
+              showDiscreetBackupBadge(snap.backupFilename);
+              void refreshSnapshotCount(masala.id);
+            }}
+            onInsertFragment={({ text, tipTapNode }) => {
+              const ed = editorRef.current;
+              if (!ed || ed.isDestroyed || readOnlyRef.current) return;
+              if (tipTapNode) {
+                ed.chain().focus().insertContent(tipTapNode).run();
+                return;
+              }
+              const paragraphs = text
+                .replace(/\r\n/g, '\n')
+                .split('\n')
+                .map((line) =>
+                  line.trim()
+                    ? { type: 'paragraph', content: [{ type: 'text', text: line }] }
+                    : { type: 'paragraph' }
+                );
+              ed.chain().focus().insertContent(paragraphs).run();
+            }}
+            onJumpToMasala={onSelectMasala}
           />
         </Suspense>
       )}

@@ -18,6 +18,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/sahabah/data", get(get_sahabah_data).post(save_sahabah_data))
         .route("/api/sahabah/trees", get(get_sahabah_trees).post(save_sahabah_trees))
         .route("/api/bookmarks/data", get(get_bookmarks_data).post(save_bookmarks_data))
+        .route("/api/misc/data", get(get_misc_data).post(save_misc_data))
         .route("/api/bookmarks/config", get(get_bookmarks_config).post(save_bookmarks_config))
         .route("/api/bookmarks/browse-pdf", post(browse_bookmark_pdf))
         .route("/api/bookmarks/open-pdf", post(open_bookmark_pdf))
@@ -200,6 +201,41 @@ async fn save_bookmarks_data(
 ) -> ApiResult<Json<Value>> {
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     state.with_db(&target, |db| set_kv_in_db(db, "bookmarks", &body))?;
+    Ok(Json(json!({ "success": true })))
+}
+
+async fn get_misc_data(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let target = ensure_vault_subdirs(&state.get_vault_path())?;
+    let (mut stored, drawings) = state.with_db(&target, |db| {
+        let base = get_kv_in_db(db, "misc_data")?.unwrap_or_else(|| json!({ "version": 1 }));
+        let draw = get_kv_in_db(db, "misc_drawings")?;
+        Ok((base, draw))
+    })?;
+    if let Some(draw_arr) = drawings.filter(|v| v.is_array()) {
+        if let Some(obj) = stored.as_object_mut() {
+            obj.insert("drawings".to_string(), draw_arr);
+        }
+    }
+    Ok(Json(stored))
+}
+
+async fn save_misc_data(
+    State(state): State<AppState>,
+    Json(mut body): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    let target = ensure_vault_subdirs(&state.get_vault_path())?;
+    let drawings_opt = body.as_object_mut().and_then(|o| o.remove("drawings"));
+    state.with_db(&target, |db| {
+        if let Some(ref drawings_val) = drawings_opt {
+            let unchanged = get_kv_in_db(db, "misc_drawings")?
+                .as_ref()
+                .is_some_and(|cur| cur == drawings_val);
+            if !unchanged {
+                set_kv_in_db(db, "misc_drawings", drawings_val)?;
+            }
+        }
+        set_kv_in_db(db, "misc_data", &body)
+    })?;
     Ok(Json(json!({ "success": true })))
 }
 

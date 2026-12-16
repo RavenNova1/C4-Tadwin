@@ -188,9 +188,11 @@ const APP_BASE_TITLE = 'جامع المسائل';
 const WORKSPACE_TAB_TITLES: Record<string, string> = {
   jami3: APP_BASE_TITLE,
   quran: `تدبر القرآن — ${APP_BASE_TITLE}`,
+  tilawa: `تلاوة — ${APP_BASE_TITLE}`,
   sahabah: `حافظ الصحابة والتابعين — ${APP_BASE_TITLE}`,
   bookmarks: `المكتبة والفواصل — ${APP_BASE_TITLE}`,
   vibevault: `VibeVault — ${APP_BASE_TITLE}`,
+  misc: `Misc — ${APP_BASE_TITLE}`,
   settings: `الإعدادات — ${APP_BASE_TITLE}`,
 };
 
@@ -232,7 +234,17 @@ export function toMasalaSummary(masala: Masala): Masala {
     snippet,
     isSummary: true,
     folderId: masala.folderId ?? null,
+    ...(Array.isArray(masala.secondaryFolderIds) && masala.secondaryFolderIds.length > 0
+      ? { secondaryFolderIds: masala.secondaryFolderIds }
+      : {}),
     tags: Array.isArray(masala.tags) ? masala.tags : [],
+    ...(masala.hasDraft ? { hasDraft: true } : {}),
+    ...(typeof masala.draftWordCount === 'number' && masala.draftWordCount > 0
+      ? { draftWordCount: masala.draftWordCount }
+      : {}),
+    ...(Array.isArray(masala.draftNotes) && masala.draftNotes.length > 0
+      ? { draftNotes: masala.draftNotes }
+      : {}),
     isFavorite: Boolean(masala.isFavorite),
     isArchived: Boolean(masala.isArchived),
     isDeleted: Boolean(masala.isDeleted),

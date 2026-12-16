@@ -116,6 +116,26 @@ pub fn compress_str_to_sqlite_val(raw: &str) -> SqlValue {
     SqlValue::Text(raw.to_string())
 }
 
+/// Compresses UTF-8 strings >= 128 bytes at an explicit Zstd level (clamped to 1..=19),
+/// using `AJZS1\0` only when strictly smaller than raw text. Ideal for vector/structured KV blobs.
+pub fn compress_str_to_sqlite_val_level(raw: &str, level: i32) -> SqlValue {
+    let bytes = raw.as_bytes();
+    if bytes.len() < MIN_COMPRESS_BYTES {
+        return SqlValue::Text(raw.to_string());
+    }
+    let clamped = level.clamp(1, 19);
+    if clamped == ZSTD_LEVEL {
+        return compress_str_to_sqlite_val(raw);
+    }
+    if let Ok(comp) = zstd::bulk::compress(bytes, clamped) {
+        let wrapped = wrap_magic(ZSTD_BLOB_MAGIC, &comp);
+        if wrapped.len() < bytes.len() {
+            return SqlValue::Blob(wrapped);
+        }
+    }
+    SqlValue::Text(raw.to_string())
+}
+
 /// Transparently decodes legacy UTF-8 `TEXT` or Zstd-compressed `BLOB` (`AJZS1\0` / `AJZD2\0`).
 /// Returns `None` if decompression fails on a corrupt payload instead of leaking binary bytes.
 pub fn decode_sqlite_text_ref(val: ValueRef<'_>) -> Option<String> {
@@ -205,9 +225,19 @@ pub fn compress_existing_rows_in_db(db: &mut Connection, run_vacuum: bool) -> Ap
     {
         let tx = db.transaction()?;
 
-        // 1. Masail (content_json, extra_json, plain_text)
-        let masail_updates: Vec<(String, Option<SqlValue>, Option<SqlValue>, Option<SqlValue>, usize)> = {
-            let mut stmt = tx.prepare("SELECT id, content_json, extra_json, plain_text FROM masail")?;
+        // 1. Masail (content_json, extra_json, plain_text, summary_json, tags_json)
+        let masail_updates: Vec<(
+            String,
+            Option<SqlValue>,
+            Option<SqlValue>,
+            Option<SqlValue>,
+            Option<SqlValue>,
+            Option<SqlValue>,
+            usize,
+        )> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, content_json, extra_json, plain_text, summary_json, tags_json FROM masail",
+            )?;
             let rows = stmt.query_map([], |r| {
                 let id: String = r.get(0)?;
                 let mut saved = 0usize;
@@ -226,14 +256,26 @@ pub fn compress_existing_rows_in_db(db: &mut Connection, run_vacuum: bool) -> Ap
                         saved += s;
                         v
                     });
-                Ok((id, new_c, new_e, new_p, saved))
+                let new_s = recompress_cell_if_smaller(&mut plain_comp, &mut dict_comp, r.get_ref(4)?)
+                    .map(|(v, s)| {
+                        saved += s;
+                        v
+                    });
+                let new_t = recompress_cell_if_smaller(&mut plain_comp, &mut dict_comp, r.get_ref(5)?)
+                    .map(|(v, s)| {
+                        saved += s;
+                        v
+                    });
+                Ok((id, new_c, new_e, new_p, new_s, new_t, saved))
             })?;
             rows.filter_map(|r| r.ok())
-                .filter(|(_, nc, ne, np, _)| nc.is_some() || ne.is_some() || np.is_some())
+                .filter(|(_, nc, ne, np, ns, nt, _)| {
+                    nc.is_some() || ne.is_some() || np.is_some() || ns.is_some() || nt.is_some()
+                })
                 .collect()
         };
 
-        for (id, new_c, new_e, new_p, saved) in masail_updates {
+        for (id, new_c, new_e, new_p, new_s, new_t, saved) in masail_updates {
             if let Some(c_val) = new_c {
                 tx.execute("UPDATE masail SET content_json = ?1 WHERE id = ?2", params![c_val, id])?;
             }
@@ -242,6 +284,12 @@ pub fn compress_existing_rows_in_db(db: &mut Connection, run_vacuum: bool) -> Ap
             }
             if let Some(p_val) = new_p {
                 tx.execute("UPDATE masail SET plain_text = ?1 WHERE id = ?2", params![p_val, id])?;
+            }
+            if let Some(s_val) = new_s {
+                tx.execute("UPDATE masail SET summary_json = ?1 WHERE id = ?2", params![s_val, id])?;
+            }
+            if let Some(t_val) = new_t {
+                tx.execute("UPDATE masail SET tags_json = ?1 WHERE id = ?2", params![t_val, id])?;
             }
             rows_compressed += 1;
             bytes_saved = bytes_saved.saturating_add(saved);
@@ -253,7 +301,10 @@ pub fn compress_existing_rows_in_db(db: &mut Connection, run_vacuum: bool) -> Ap
             ("quran_tadabbur", "surah_number", "plain_text", None),
             ("quran_tadabbur", "surah_number", "content_json", None),
             ("vibevault_file_versions", "id", "content", None),
+            ("vibevault_file_versions", "id", "note", None),
             ("vibevault_snippets", "id", "code", None),
+            ("vibevault_snippets", "id", "note", None),
+            ("vibevault_snippets", "id", "tags_json", None),
             ("kv_store", "key", "value_json", Some("key NOT LIKE 'meta\\_%' ESCAPE '\\'")),
         ];
 
@@ -295,22 +346,69 @@ pub fn compress_existing_rows_in_db(db: &mut Connection, run_vacuum: bool) -> Ap
         if auto_vac != 2 {
             let _ = db.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;");
         }
-        let _ = db.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
+        // Migrate legacy misc_data.drawings into split Zstd-15 misc_drawings if needed
+        if let Ok(Some(mut misc_val)) = crate::db::connection::get_kv_in_db(db, "misc_data") {
+            if let Some(draw_val) = misc_val.as_object_mut().and_then(|o| o.remove("drawings")) {
+                if crate::db::connection::set_kv_in_db(db, "misc_drawings", &draw_val).is_ok()
+                    && crate::db::connection::set_kv_in_db(db, "misc_data", &misc_val).is_ok()
+                {
+                    rows_compressed += 1;
+                }
+            }
+        }
+        // Upgrade high-value structured KV blobs (misc_data, misc_drawings, tilawa_data) to Zstd-15 if smaller
+        for kv_key in ["misc_data", "misc_drawings", "tilawa_data"] {
+            if let Ok((cur_len, raw_str)) = db.query_row(
+                "SELECT length(value_json), value_json FROM kv_store WHERE key = ?1",
+                params![kv_key],
+                |r| {
+                    let stored_len: usize = r.get::<_, i64>(0).unwrap_or(0).max(0) as usize;
+                    let text = decode_sqlite_text_ref(r.get_ref(1)?).unwrap_or_default();
+                    Ok((stored_len, text))
+                },
+            ) {
+                if !raw_str.is_empty() {
+                    if let SqlValue::Blob(new_blob) = compress_str_to_sqlite_val_level(&raw_str, 15) {
+                        if new_blob.len() < cur_len {
+                            let saved = cur_len.saturating_sub(new_blob.len());
+                            if db
+                                .execute(
+                                    "UPDATE kv_store SET value_json = ?1 WHERE key = ?2",
+                                    params![SqlValue::Blob(new_blob), kv_key],
+                                )
+                                .is_ok()
+                            {
+                                rows_compressed += 1;
+                                bytes_saved = bytes_saved.saturating_add(saved);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let _ = db.execute_batch("VACUUM; PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE);");
     }
 
     Ok((rows_compressed, bytes_saved))
 }
 
 pub fn get_db_compression_stats(db: &Connection, vault_path: &Path) -> ApiResult<Value> {
+    let _ = db.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
     let db_path = vault_path.join(ALJAMI_DB_FILENAME);
+    let wal_path = vault_path.join("aljami.db-wal");
     let db_size_bytes = fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+    let wal_size_bytes = fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
     let page_size: u64 = db
         .query_row("PRAGMA page_size", [], |r| r.get(0))
         .unwrap_or(4096);
+    let page_count: u64 = db
+        .query_row("PRAGMA page_count", [], |r| r.get(0))
+        .unwrap_or(0);
     let freelist_count: u64 = db
         .query_row("PRAGMA freelist_count", [], |r| r.get(0))
         .unwrap_or(0);
     let freelist_bytes = page_size.saturating_mul(freelist_count);
+    let active_data_bytes = page_size.saturating_mul(page_count.saturating_sub(freelist_count));
 
     let mut total_blobs = 0usize;
     let mut compressed_blobs = 0usize;
@@ -328,18 +426,22 @@ pub fn get_db_compression_stats(db: &Connection, vault_path: &Path) -> ApiResult
         }
     };
 
-    if let Ok(mut stmt) = db.prepare("SELECT content_json, extra_json, plain_text FROM masail") {
+    if let Ok(mut stmt) = db.prepare(
+        "SELECT content_json, extra_json, plain_text, summary_json, tags_json FROM masail",
+    ) {
         if let Ok(rows) = stmt.query_map([], |r| {
-            Ok((
+            Ok([
                 measure_value_ref(r.get_ref(0)?),
                 measure_value_ref(r.get_ref(1)?),
                 measure_value_ref(r.get_ref(2)?),
-            ))
+                measure_value_ref(r.get_ref(3)?),
+                measure_value_ref(r.get_ref(4)?),
+            ])
         }) {
-            for (a, b, c) in rows.flatten() {
-                record(a);
-                record(b);
-                record(c);
+            for cols in rows.flatten() {
+                for m in cols {
+                    record(m);
+                }
             }
         }
     }
@@ -349,7 +451,10 @@ pub fn get_db_compression_stats(db: &Connection, vault_path: &Path) -> ApiResult
         "SELECT plain_text FROM quran_tadabbur",
         "SELECT content_json FROM quran_tadabbur",
         "SELECT content FROM vibevault_file_versions",
+        "SELECT note FROM vibevault_file_versions",
         "SELECT code FROM vibevault_snippets",
+        "SELECT note FROM vibevault_snippets",
+        "SELECT tags_json FROM vibevault_snippets",
         "SELECT value_json FROM kv_store WHERE key NOT LIKE 'meta\\_%' ESCAPE '\\'",
     ] {
         if let Ok(mut stmt) = db.prepare(sql) {
@@ -372,6 +477,8 @@ pub fn get_db_compression_stats(db: &Connection, vault_path: &Path) -> ApiResult
         "success": true,
         "algorithm": "zstd-dict",
         "dbSizeBytes": db_size_bytes,
+        "walSizeBytes": wal_size_bytes,
+        "activeDataBytes": active_data_bytes,
         "freelistBytes": freelist_bytes,
         "totalBlobs": total_blobs,
         "compressedBlobs": compressed_blobs,
@@ -433,6 +540,18 @@ mod tests {
         let legacy_blob = wrap_magic(ZSTD_BLOB_MAGIC, &legacy_comp);
         let legacy_decoded = decode_sqlite_text_ref(ValueRef::Blob(&legacy_blob)).unwrap();
         assert_eq!(legacy_decoded, tiptap_sample);
+
+        // Explicit Zstd level 15 compresses structured drawing vectors strictly smaller & roundtrips cleanly
+        let vector_sample = r#"{"id":"b1","elements":[{"id":"e1","type":"pen","color":"\#1c1917","strokeWidth":3,"dp":[100,100,2,1,3,2,2,1,1,2,3,1,2,2,3,1,2,2,4,1,2,2,3,2,2,1,1,2,3,1,2,2]}]}"#.repeat(3);
+        let vec_blob = compress_str_to_sqlite_val_level(&vector_sample, 15);
+        match &vec_blob {
+            SqlValue::Blob(bytes) => {
+                assert!(bytes.len() < vector_sample.len());
+                let decoded = decode_sqlite_text_ref(ValueRef::Blob(bytes)).unwrap();
+                assert_eq!(decoded, vector_sample);
+            }
+            _ => panic!("expected level-15 compressed Blob for drawing vectors"),
+        }
     }
 
     #[test]
@@ -535,5 +654,51 @@ mod tests {
                 .unwrap()["plainText"],
             long_s2
         );
+    }
+
+    #[test]
+    fn compresses_summary_json_tags_and_vibevault_notes_losslessly() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::db::connection::initialize_schema(&conn).unwrap();
+
+        let long_text = "تحرير محل النزاع في مسألة المسح على الخفين وضوابط أهل العلم فيها.".repeat(3);
+        let masala = json!({
+            "id": "m_comp_test",
+            "title": "مسألة المسح على الخفين",
+            "plainText": long_text,
+            "tags": ["الفقه", "الطهارة", "المسح على الخفين", "تحرير النزاع"],
+            "content": { "type": "doc", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": long_text }] }] },
+            "updatedAt": "2026-12-15T10:00:00Z"
+        });
+        crate::db::masail::upsert_masala_in_open_db(&conn, &masala).unwrap();
+
+        let summary_type: String = conn
+            .query_row("SELECT typeof(summary_json) FROM masail WHERE id = 'm_comp_test'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(summary_type, "blob");
+
+        let summaries = crate::db::masail::list_masail_in_db(&conn, true).unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0]["id"], "m_comp_test");
+
+        let snippet_note = "ملاحظة تفصيلية طويلة حول استخدام هذه الشيفرة في مشاريع البحث العلمي والتوثيق.".repeat(3);
+        let saved_snip = crate::db::vibevault::save_snippet(
+            &conn,
+            &json!({
+                "title": "Test snippet",
+                "language": "rust",
+                "code": "fn main() { println!(\"hello world\"); }".repeat(5),
+                "tags": ["rust", "compression", "testing", "benchmarking", "zstd-dict"],
+                "note": snippet_note
+            }),
+        )
+        .unwrap();
+        assert_eq!(saved_snip["note"], snippet_note);
+
+        let (_rows, _saved) = compress_existing_rows_in_db(&mut conn, false).unwrap();
+        let note_type: String = conn
+            .query_row("SELECT typeof(note) FROM vibevault_snippets WHERE id = ?1", params![saved_snip["id"].as_str().unwrap()], |r| r.get(0))
+            .unwrap();
+        assert_eq!(note_type, "blob");
     }
 }

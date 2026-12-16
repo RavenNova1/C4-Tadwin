@@ -21,6 +21,7 @@ import {
   StickyNote,
   Square,
   Filter,
+  FolderArchive,
 } from 'lucide-react';
 import {
   Folder,
@@ -68,6 +69,7 @@ import { WorkbenchCard } from './WorkbenchCard';
 import { WorkbenchSidePanel } from './WorkbenchSidePanel';
 import { WorkbenchOptionsMenu } from './WorkbenchOptionsMenu';
 import { WorkbenchPickerModal } from './WorkbenchPickerModal';
+import { WorkbenchFilesLibrary } from './WorkbenchFilesLibrary';
 
 interface WorkbenchViewProps {
   config: WorkbenchConfig;
@@ -109,6 +111,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const [newGroupColor, setNewGroupColor] = useState<WorkbenchColorKey>('amber');
   const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
   const [peekMasalaId, setPeekMasalaId] = useState<string | null>(null);
+  const [showFilesLibrary, setShowFilesLibrary] = useState(false);
+  const [filesLibraryCount, setFilesLibraryCount] = useState<number | null>(null);
 
   // Bulk selection state
   const [bulkSelectMode, setBulkSelectMode] = useState(false);
@@ -455,6 +459,27 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             </button>
 
             <button
+              id="workbench-files-library-btn"
+              type="button"
+              onClick={() => setShowFilesLibrary((v) => !v)}
+              aria-pressed={showFilesLibrary}
+              title="مستودع الكتب والملفات (غير الصور والفيديو) داخل طاولة العمل"
+              className={`h-8 flex items-center gap-1.5 px-2.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                showFilesLibrary
+                  ? 'bg-rose-50/90 border-rose-200 text-rose-900'
+                  : 'bg-white border-stone-200 text-stone-600 hover:text-stone-900 hover:bg-stone-50'
+              }`}
+            >
+              <FolderArchive size={14} className={showFilesLibrary ? 'text-rose-700' : 'text-stone-500'} />
+              <span>ملفات ومراجع</span>
+              {filesLibraryCount !== null && (
+                <span className="font-mono text-[11px] tabular-nums text-stone-500">
+                  {filesLibraryCount}
+                </span>
+              )}
+            </button>
+
+            <button
               id="workbench-toggle-side-panel-btn"
               type="button"
               onClick={() =>
@@ -523,7 +548,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       </div>
 
       {/* Tier 2: Organized View Switcher & Compact Tools Bar */}
-      {(metrics.totalEntries > 0 || isCreatingGroup || bulkSelectMode) && (
+      {!showFilesLibrary && (metrics.totalEntries > 0 || isCreatingGroup || bulkSelectMode) && (
         <div className="bg-[#FAF9F6] border-b border-stone-200/80 px-5 sm:px-6 py-2 space-y-2 shrink-0">
           {metrics.totalEntries > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -942,7 +967,17 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         </div>
       )}
 
-      {/* Multi-Zone Workspace Split: Main Square (Right/Center in RTL) + Moving Left Side Projects Panel */}
+      {/* Multi-Zone Workspace Split OR Workbench Files & PDFs Shelf */}
+      {showFilesLibrary ? (
+        <WorkbenchFilesLibrary
+          onOpenMasala={(masalaId) => {
+            setShowFilesLibrary(false);
+            onOpenMasala(masalaId);
+          }}
+          onPrefetchMasala={onPrefetchMasala}
+          onCountChange={setFilesLibraryCount}
+        />
+      ) : (
       <div
         ref={workspaceCanvasRef}
         className="relative flex-1 flex overflow-hidden min-h-0 min-w-0"
@@ -1474,6 +1509,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           onCardDrop={handleCardDrop}
         />
       </div>
+      )}
 
       {/* Multi-Zone Add Masail Picker Modal */}
       {pickerState.open && (

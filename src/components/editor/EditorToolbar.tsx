@@ -52,6 +52,8 @@ import {
   Table2,
   Trash2,
   Pin,
+  Paperclip,
+  StickyNote,
 } from 'lucide-react';
 import {
   DEFAULT_QUICK_INK_COLOR,
@@ -105,11 +107,15 @@ interface EditorToolbarProps {
   isFootnotesOpen?: boolean;
   onToggleFootnotes?: () => void;
   footnoteCount?: number;
+  isDraftOpen?: boolean;
+  onToggleDraft?: () => void;
+  draftCount?: number;
   isFindOpen?: boolean;
   onToggleFind?: () => void;
   onTriggerImageUpload?: () => void;
   onTriggerAudioUpload?: () => void;
   onTriggerVideoUpload?: () => void;
+  onTriggerExternalFileInsert?: () => void;
   onInsertExistingMedia?: (item: {
     kind: 'audio' | 'video';
     url: string;
@@ -131,6 +137,8 @@ interface EditorToolbarProps {
   showLineMoveArrows?: boolean;
   newToggleDefaultOpen?: boolean;
   onOpenBackupHistory?: () => void;
+  snapshotCount?: number;
+  onQuickSaveSnapshot?: () => void;
   isAiDrawerOpen?: boolean;
   onToggleAiDrawer?: () => void;
   isSplitViewOpen?: boolean;
@@ -141,69 +149,45 @@ interface EditorToolbarProps {
   quickInkShortcut?: string;
   onUpdateQuickInkColor?: (color: string) => void;
   onUpdateQuickInkShortcut?: (shortcut: string) => void;
+  compactMode?: boolean;
 }
 
-// Chromatically organized scholarly ink palette (4 balanced rows × 5 swatches = 20 curated inks)
+// Chromatically organized scholarly ink palette anchored with exact MS Word primary colors
 export const SCHOLARLY_COLOR_GROUPS = [
   {
-    title: 'أحبار المتن والتراث',
+    title: 'الألوان الأساسية',
     colors: [
+      { name: 'أحمر وورد', color: '#C00000' },
+      { name: 'بنفسجي وورد', color: '#7030A0' },
+      { name: 'برتقالي وورد', color: '#ED7D31' },
       { name: 'فحمي أساسي', color: '#1E2022' },
-      { name: 'حبر حديدي داكن', color: '#334155' },
-      { name: 'رمادي حجري وقور', color: '#57534E' },
-      { name: 'بني جوزي دافئ', color: '#6E3B1B' },
-      { name: 'سيبيا تراثي', color: '#8C4A14' },
+      { name: 'أزرق حبري', color: '#1E4E8C' },
     ],
   },
   {
-    title: 'أحبار الحمرة والتنبيه',
+    title: 'ألوان إضافية',
     colors: [
-      { name: 'أحمر كبدي غامق', color: '#640E0E' },
-      { name: 'أحمر داكن (دم الغزال)', color: '#841313' },
-      { name: 'أحمر حمرة (مخطوطات)', color: '#B52222' },
-      { name: 'قرميدي محروق', color: '#9A3412' },
-      { name: 'ذهبي عتيق', color: '#A16207' },
-    ],
-  },
-  {
-    title: 'أحبار الفوائد والضوابط',
-    colors: [
-      { name: 'زيتوني وقور', color: '#4A6B11' },
-      { name: 'أخضر صنوبري', color: '#1E5631' },
-      { name: 'أخضر زمردي هادئ', color: '#157347' },
-      { name: 'فيروزي عميق', color: '#0F766E' },
-      { name: 'بترولي داكن', color: '#164E63' },
-    ],
-  },
-  {
-    title: 'أحبار الشواهد والحواشي',
-    colors: [
-      { name: 'سماوي حبري', color: '#0369A1' },
-      { name: 'أزرق حبري (شاهد)', color: '#1E4E8C' },
+      { name: 'أخضر زمردي', color: '#157347' },
+      { name: 'بني جوزي', color: '#6E3B1B' },
+      { name: 'رمادي وقور', color: '#57534E' },
       { name: 'كحلي ملكي', color: '#1B365D' },
-      { name: 'نيلي وقور', color: '#3730A3' },
-      { name: 'أرجواني حبري', color: '#582C6D' },
+      { name: 'سماوي حبري', color: '#0369A1' },
     ],
   },
 ];
 
-// Curated 3 × 5 ink palette for the quick selection bubble menu (subset of SCHOLARLY_COLOR_GROUPS)
+// Curated 2 × 5 ink palette for the quick selection bubble menu
 export const SCHOLARLY_BUBBLE_INK_COLORS = [
+  { name: 'أحمر وورد', color: '#C00000' },
+  { name: 'بنفسجي وورد', color: '#7030A0' },
+  { name: 'برتقالي وورد', color: '#ED7D31' },
   { name: 'فحمي أساسي', color: '#1E2022' },
-  { name: 'رمادي حجري وقور', color: '#57534E' },
-  { name: 'بني جوزي دافئ', color: '#6E3B1B' },
-  { name: 'أحمر كبدي غامق', color: '#640E0E' },
-  { name: 'أحمر داكن (دم الغزال)', color: '#841313' },
-  { name: 'أحمر حمرة (مخطوطات)', color: '#B52222' },
-  { name: 'قرميدي محروق', color: '#9A3412' },
-  { name: 'ذهبي عتيق', color: '#A16207' },
-  { name: 'زيتوني وقور', color: '#4A6B11' },
-  { name: 'أخضر صنوبري', color: '#1E5631' },
-  { name: 'فيروزي عميق', color: '#0F766E' },
-  { name: 'سماوي حبري', color: '#0369A1' },
-  { name: 'أزرق حبري (شاهد)', color: '#1E4E8C' },
+  { name: 'أزرق حبري', color: '#1E4E8C' },
+  { name: 'أخضر زمردي', color: '#157347' },
+  { name: 'بني جوزي', color: '#6E3B1B' },
+  { name: 'رمادي وقور', color: '#57534E' },
   { name: 'كحلي ملكي', color: '#1B365D' },
-  { name: 'أرجواني حبري', color: '#582C6D' },
+  { name: 'سماوي حبري', color: '#0369A1' },
 ];
 
 // Balanced 3 × 3 scholarly highlight swatch palette
@@ -345,11 +329,15 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
   isFootnotesOpen = false,
   onToggleFootnotes,
   footnoteCount = 0,
+  isDraftOpen = false,
+  onToggleDraft,
+  draftCount = 0,
   isFindOpen = false,
   onToggleFind,
   onTriggerImageUpload,
   onTriggerAudioUpload,
   onTriggerVideoUpload,
+  onTriggerExternalFileInsert,
   onInsertExistingMedia,
   onManualSave,
   isSidebarOpen = true,
@@ -364,6 +352,8 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
   showLineMoveArrows = true,
   newToggleDefaultOpen = true,
   onOpenBackupHistory,
+  snapshotCount = 0,
+  onQuickSaveSnapshot,
   isAiDrawerOpen = false,
   onToggleAiDrawer,
   isSplitViewOpen = false,
@@ -374,6 +364,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
   quickInkShortcut = DEFAULT_QUICK_INK_SHORTCUT,
   onUpdateQuickInkColor,
   onUpdateQuickInkShortcut,
+  compactMode = false,
 }) => {
   const safeQuickInkColor = sanitizeHexColor(quickInkColor, DEFAULT_QUICK_INK_COLOR);
   const safeQuickInkShortcut = normalizeShortcutSpec(
@@ -397,6 +388,8 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
   const [showAlignMenu, setShowAlignMenu] = useState(false);
   const [showLinkPopover, setShowLinkPopover] = useState(false);
   const [showMediaMenu, setShowMediaMenu] = useState(false);
+  const [showMoreFormatMenu, setShowMoreFormatMenu] = useState(false);
+  const [showCompactInsertMenu, setShowCompactInsertMenu] = useState(false);
   const [popoverAligns, setPopoverAligns] = useState<Record<string, PopoverAlign>>({});
   const [hoveredColorName, setHoveredColorName] = useState<string | null>(null);
   const [hoveredHighlightName, setHoveredHighlightName] = useState<string | null>(null);
@@ -414,7 +407,37 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
   const [loadingVaultMedia, setLoadingVaultMedia] = useState(false);
   const [linkUrlInput, setLinkUrlInput] = useState('');
   const [linkError, setLinkError] = useState('');
-  const [customColor, setCustomColor] = useState('#841313');
+  const [customColor, setCustomColor] = useState('#C00000');
+  const [lastTextColor, setLastTextColor] = useState<string>(() => {
+    try {
+      return localStorage.getItem('aljami_last_text_color') || '#C00000';
+    } catch {
+      return '#C00000';
+    }
+  });
+  const [lastHighlightColor, setLastHighlightColor] = useState<string>(() => {
+    try {
+      return localStorage.getItem('aljami_last_highlight_color') || '#FEF08A';
+    } catch {
+      return '#FEF08A';
+    }
+  });
+  const rememberTextColor = (color: string) => {
+    setLastTextColor(color);
+    try {
+      localStorage.setItem('aljami_last_text_color', color);
+    } catch {
+      // ignore
+    }
+  };
+  const rememberHighlightColor = (color: string) => {
+    setLastHighlightColor(color);
+    try {
+      localStorage.setItem('aljami_last_highlight_color', color);
+    } catch {
+      // ignore
+    }
+  };
   const [isPinningQuickInk, setIsPinningQuickInk] = useState(false);
   const [isRecordingQuickShortcut, setIsRecordingQuickShortcut] = useState(false);
 
@@ -426,6 +449,8 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
   const alignRef = useRef<HTMLDivElement>(null);
   const linkRef = useRef<HTMLDivElement>(null);
   const mediaRef = useRef<HTMLDivElement>(null);
+  const moreFormatRef = useRef<HTMLDivElement>(null);
+  const compactInsertRef = useRef<HTMLDivElement>(null);
 
   const closeAllMenus = (except?: string) => {
     if (except !== 'style') setShowStyleMenu(false);
@@ -448,6 +473,8 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
     if (except !== 'align') setShowAlignMenu(false);
     if (except !== 'link') setShowLinkPopover(false);
     if (except !== 'media') setShowMediaMenu(false);
+    if (except !== 'moreFormat') setShowMoreFormatMenu(false);
+    if (except !== 'compactInsert') setShowCompactInsertMenu(false);
   };
 
   const updatePopoverAlign = (
@@ -485,16 +512,24 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
   useEffect(() => {
     if (!editor) return;
     let rafId: number | null = null;
+    let docTickTimer: number | null = null;
     let isPointerSelecting = false;
     let pendingAfterDrag = false;
 
     const flushTick = (docChanged: boolean) => {
-      if (rafId !== null) return;
-      rafId = requestAnimationFrame(() => {
-        rafId = null;
-        setSelectionTick((n) => (n + 1) % 1000000);
-        if (docChanged) setDocTick((n) => (n + 1) % 1000000);
-      });
+      if (rafId === null) {
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          setSelectionTick((n) => (n + 1) % 1000000);
+        });
+      }
+      if (docChanged) {
+        if (docTickTimer !== null) window.clearTimeout(docTickTimer);
+        docTickTimer = window.setTimeout(() => {
+          docTickTimer = null;
+          setDocTick((n) => (n + 1) % 1000000);
+        }, 180);
+      }
     };
 
     const sync = (evt?: { transaction?: { docChanged?: boolean; selectionSet?: boolean } }) => {
@@ -531,6 +566,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
     editor.on('transaction', sync);
     return () => {
       if (rafId !== null) cancelAnimationFrame(rafId);
+      if (docTickTimer !== null) window.clearTimeout(docTickTimer);
       window.removeEventListener('mousedown', onMouseDown, true);
       window.removeEventListener('mouseup', onMouseUp, true);
       editor.off('selectionUpdate', sync);
@@ -566,6 +602,8 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
       if (alignRef.current && !alignRef.current.contains(target)) setShowAlignMenu(false);
       if (linkRef.current && !linkRef.current.contains(target)) setShowLinkPopover(false);
       if (mediaRef.current && !mediaRef.current.contains(target)) setShowMediaMenu(false);
+      if (moreFormatRef.current && !moreFormatRef.current.contains(target)) setShowMoreFormatMenu(false);
+      if (compactInsertRef.current && !compactInsertRef.current.contains(target)) setShowCompactInsertMenu(false);
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -787,8 +825,8 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
     >
       {/* ─── ROW 1: Document Context, Panels, Reading View & Status ─── */}
       <div
-        className={`bg-[#FAF9F6] border-b border-stone-200/70 px-3 md:px-4 py-1 flex items-center justify-between gap-2 ${
-          isSplitViewOpen ? 'h-9 flex-nowrap overflow-x-auto no-scrollbar' : 'min-h-9 flex-wrap'
+        className={`bg-[#FAF9F6] border-b border-stone-200/70 px-3 md:px-4 py-0.5 flex items-center justify-between gap-2 ${
+          isSplitViewOpen ? 'h-8 flex-nowrap overflow-x-auto no-scrollbar' : 'min-h-7.5 flex-wrap'
         }`}
       >
         {/* Right (RTL Start): Sidebar restore + Document Panels + View Modes */}
@@ -854,6 +892,23 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
                   {footnoteCount}
                 </span>
               )}
+            </button>
+          )}
+
+          {onToggleDraft && (
+            <button
+              type="button"
+              onClick={onToggleDraft}
+              aria-pressed={isDraftOpen}
+              data-testid="toolbar-draft-btn"
+              title="فتح ورقة المسودة الحرة بجانب المسألة (Ctrl+Shift+D)"
+              className={`${TOP_BTN_BASE} ${isDraftOpen ? TOP_BTN_ACTIVE : TOP_BTN_IDLE}`}
+            >
+              <StickyNote
+                size={13.5}
+                className={isDraftOpen ? 'text-amber-300' : 'text-amber-700'}
+              />
+              <span>مسودة</span>
             </button>
           )}
 
@@ -1009,13 +1064,13 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
                 onClick={onToggleAiDrawer}
                 aria-pressed={isAiDrawerOpen}
                 title="فتح أو إغلاق المساعد العلمي والباحث الذكي (محلي + الشاملة)"
-                className={`h-6.5 inline-flex items-center gap-1.5 px-2.5 rounded-md text-[11.5px] font-bold transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`h-6.5 inline-flex items-center gap-1.5 px-2.5 rounded-md text-[11.5px] font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer border ${
                   isAiDrawerOpen
-                    ? 'bg-stone-900 text-amber-300 ring-1 ring-amber-400/50'
-                    : 'bg-stone-800 hover:bg-stone-900 text-amber-200'
+                    ? 'bg-stone-200/90 text-stone-950 border-stone-400 shadow-2xs'
+                    : 'bg-stone-100/85 hover:bg-stone-200/75 text-stone-800 border-stone-300/80'
                 }`}
               >
-                <Sparkles size={12.5} className="text-amber-300 shrink-0" />
+                <Sparkles size={12.5} className="text-stone-600 shrink-0" />
                 <span>المساعد العلمي</span>
               </button>
             </>
@@ -1024,16 +1079,36 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
           <span className={DIVIDER} aria-hidden="true" />
 
           {onOpenBackupHistory && (
-            <button
-              id="toolbar-backups-btn"
-              type="button"
-              onClick={onOpenBackupHistory}
-              title="النسخ الاحتياطية السابقة في مجلد Backups"
-              aria-label="النسخ الاحتياطية السابقة"
-              className="h-6.5 w-7 inline-flex items-center justify-center rounded-md text-stone-500 hover:text-stone-900 hover:bg-stone-200/65 transition-colors cursor-pointer shrink-0"
-            >
-              <History size={13.5} />
-            </button>
+            <div className="inline-flex items-center gap-0.5 shrink-0">
+              {onQuickSaveSnapshot && (
+                <button
+                  id="toolbar-quick-snapshot-btn"
+                  type="button"
+                  onClick={onQuickSaveSnapshot}
+                  title="حفظ لقطة فورية للمسألة في خزنة اللقطات (Ctrl+Alt+S)"
+                  aria-label="حفظ لقطة فورية"
+                  className="h-6.5 w-6.5 inline-flex items-center justify-center rounded-md text-emerald-700 hover:text-emerald-900 hover:bg-emerald-50 border border-transparent hover:border-emerald-200/80 transition-colors cursor-pointer shrink-0"
+                >
+                  <Plus size={13} />
+                </button>
+              )}
+              <button
+                id="toolbar-backups-btn"
+                type="button"
+                onClick={onOpenBackupHistory}
+                title="فتح خزنة اللقطات والمقارنة والاستعادة لهذه المسألة"
+                aria-label="خزنة اللقطات والنسخ التاريخية"
+                className={`${TOP_BTN_BASE} ${TOP_BTN_IDLE}`}
+              >
+                <History size={13} className="text-emerald-700" />
+                <span>لقطات</span>
+                {snapshotCount > 0 && (
+                  <span className="text-[10px] font-mono font-bold tabular-nums px-1 py-px rounded bg-emerald-50 text-emerald-800 border border-emerald-200/70">
+                    {snapshotCount}
+                  </span>
+                )}
+              </button>
+            </div>
           )}
 
           {/* Quiet Clickable Auto-Save Indicator (Ctrl+S) */}
@@ -1072,7 +1147,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
       </div>
 
       {/* ─── ROW 2: Primary Writing & Formatting Ribbon (6 Logical Groups) ─── */}
-      <div className="px-3 md:px-4 min-h-10 py-1.5 flex items-center gap-y-1.5 flex-wrap bg-white">
+      <div className="px-3 md:px-4 min-h-8 py-0.5 flex items-center gap-y-1 flex-wrap bg-white">
         {/* 1. History & Line Order */}
         <div className={GROUP_CLS}>
           <button
@@ -1313,60 +1388,166 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
           >
             <Bold size={15} />
           </button>
-          <button
-            type="button"
-            title="مائل (Ctrl+I)"
-            aria-label="مائل"
-            aria-pressed={editor.isActive('italic')}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => editor.chain().focus().toggleItalic().run()}
-            className={`${ICON_BTN_BASE} ${editor.isActive('italic') ? ICON_BTN_ACTIVE : ICON_BTN_IDLE}`}
-          >
-            <Italic size={15} />
-          </button>
-          <button
-            type="button"
-            title="تسطير تحتي (Ctrl+U)"
-            aria-label="تسطير تحتي"
-            aria-pressed={editor.isActive('underline')}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => editor.chain().focus().toggleUnderline().run()}
-            className={`${ICON_BTN_BASE} ${editor.isActive('underline') ? ICON_BTN_ACTIVE : ICON_BTN_IDLE}`}
-          >
-            <UnderlineIcon size={15} />
-          </button>
-          <button
-            type="button"
-            title="يتوسطه خط"
-            aria-label="يتوسطه خط"
-            aria-pressed={editor.isActive('strike')}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => editor.chain().focus().toggleStrike().run()}
-            className={`${ICON_BTN_BASE} ${editor.isActive('strike') ? ICON_BTN_ACTIVE : ICON_BTN_IDLE}`}
-          >
-            <Strikethrough size={15} />
-          </button>
-          <button
-            type="button"
-            title="كود مضمّن"
-            aria-label="كود مضمّن"
-            aria-pressed={editor.isActive('code')}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => editor.chain().focus().toggleCode().run()}
-            className={`${ICON_BTN_BASE} ${editor.isActive('code') ? ICON_BTN_ACTIVE : ICON_BTN_IDLE}`}
-          >
-            <Code size={15} />
-          </button>
-          <button
-            type="button"
-            title="مسح كافة التنسيقات من المحدد"
-            aria-label="مسح التنسيق"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={handleClearFormatting}
-            className={`${ICON_BTN_BASE} text-stone-500 hover:text-rose-700 hover:bg-rose-50`}
-          >
-            <RemoveFormatting size={14.5} />
-          </button>
+          {compactMode ? (
+            <div ref={moreFormatRef} className="relative">
+              <button
+                type="button"
+                data-testid="toolbar-more-format-btn"
+                title="تنسيقات إضافية (مائل، تسطير، شطب، كود، مسح)"
+                aria-expanded={showMoreFormatMenu}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  closeAllMenus('moreFormat');
+                  updatePopoverAlign('moreFormat', moreFormatRef, 192, 'right');
+                  setShowMoreFormatMenu((p) => !p);
+                }}
+                className={`h-7 inline-flex items-center gap-0.5 px-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                  showMoreFormatMenu ||
+                  editor.isActive('italic') ||
+                  editor.isActive('underline') ||
+                  editor.isActive('strike') ||
+                  editor.isActive('code')
+                    ? ICON_BTN_ACTIVE
+                    : ICON_BTN_IDLE
+                }`}
+              >
+                <Italic size={13.5} />
+                <ChevronDown size={11} className="text-stone-400" />
+              </button>
+
+              {showMoreFormatMenu && (
+                <div
+                  data-testid="toolbar-more-format-popover"
+                  className={`${POPOVER_CARD} ${getAlignClass('moreFormat', 'right')} w-48 p-1.5 space-y-0.5`}
+                >
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      editor.chain().focus().toggleItalic().run();
+                      setShowMoreFormatMenu(false);
+                    }}
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+                      editor.isActive('italic') ? 'bg-stone-100 text-stone-900 font-semibold' : 'text-stone-700 hover:bg-stone-100'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2"><Italic size={14} /><span>مائل</span></span>
+                    <span className="text-[10px] font-mono text-stone-400">Ctrl+I</span>
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      editor.chain().focus().toggleUnderline().run();
+                      setShowMoreFormatMenu(false);
+                    }}
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+                      editor.isActive('underline') ? 'bg-stone-100 text-stone-900 font-semibold' : 'text-stone-700 hover:bg-stone-100'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2"><UnderlineIcon size={14} /><span>تسطير تحتي</span></span>
+                    <span className="text-[10px] font-mono text-stone-400">Ctrl+U</span>
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      editor.chain().focus().toggleStrike().run();
+                      setShowMoreFormatMenu(false);
+                    }}
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+                      editor.isActive('strike') ? 'bg-stone-100 text-stone-900 font-semibold' : 'text-stone-700 hover:bg-stone-100'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2"><Strikethrough size={14} /><span>يتوسطه خط</span></span>
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      editor.chain().focus().toggleCode().run();
+                      setShowMoreFormatMenu(false);
+                    }}
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+                      editor.isActive('code') ? 'bg-stone-100 text-stone-900 font-semibold' : 'text-stone-700 hover:bg-stone-100'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2"><Code size={14} /><span>كود مضمّن</span></span>
+                  </button>
+                  <div className="my-1 border-t border-stone-100" />
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      handleClearFormatting();
+                      setShowMoreFormatMenu(false);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-rose-700 hover:bg-rose-50 cursor-pointer"
+                  >
+                    <RemoveFormatting size={14} />
+                    <span>مسح التنسيق</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <>
+              <button
+                type="button"
+                title="مائل (Ctrl+I)"
+                aria-label="مائل"
+                aria-pressed={editor.isActive('italic')}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => editor.chain().focus().toggleItalic().run()}
+                className={`${ICON_BTN_BASE} ${editor.isActive('italic') ? ICON_BTN_ACTIVE : ICON_BTN_IDLE}`}
+              >
+                <Italic size={15} />
+              </button>
+              <button
+                type="button"
+                title="تسطير تحتي (Ctrl+U)"
+                aria-label="تسطير تحتي"
+                aria-pressed={editor.isActive('underline')}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => editor.chain().focus().toggleUnderline().run()}
+                className={`${ICON_BTN_BASE} ${editor.isActive('underline') ? ICON_BTN_ACTIVE : ICON_BTN_IDLE}`}
+              >
+                <UnderlineIcon size={15} />
+              </button>
+              <button
+                type="button"
+                title="يتوسطه خط"
+                aria-label="يتوسطه خط"
+                aria-pressed={editor.isActive('strike')}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => editor.chain().focus().toggleStrike().run()}
+                className={`${ICON_BTN_BASE} ${editor.isActive('strike') ? ICON_BTN_ACTIVE : ICON_BTN_IDLE}`}
+              >
+                <Strikethrough size={15} />
+              </button>
+              <button
+                type="button"
+                title="كود مضمّن"
+                aria-label="كود مضمّن"
+                aria-pressed={editor.isActive('code')}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => editor.chain().focus().toggleCode().run()}
+                className={`${ICON_BTN_BASE} ${editor.isActive('code') ? ICON_BTN_ACTIVE : ICON_BTN_IDLE}`}
+              >
+                <Code size={15} />
+              </button>
+              <button
+                type="button"
+                title="مسح كافة التنسيقات من المحدد"
+                aria-label="مسح التنسيق"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={handleClearFormatting}
+                className={`${ICON_BTN_BASE} text-stone-500 hover:text-rose-700 hover:bg-rose-50`}
+              >
+                <RemoveFormatting size={14.5} />
+              </button>
+            </>
+          )}
         </div>
 
         {/* 4. Scholarly Colors: Quick Ink, Text Ink & Highlighter (Live Color Indicator Bars) */}
@@ -1391,12 +1572,33 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
             />
           </button>
 
-          {/* Text Ink Color Picker */}
-          <div ref={colorRef} className="relative">
+          {/* Text Ink Color Picker (MS Word Split Button: A on left, arrow on right) */}
+          <div ref={colorRef} dir="ltr" className="relative inline-flex items-center">
             <button
               type="button"
-              title={`لون حبر النص — ${activeInkName}`}
-              aria-label="لون الحبر"
+              title={`تطبيق لون الخط (${lastTextColor})`}
+              aria-label="تطبيق لون الحبر"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                closeAllMenus();
+                editor.chain().focus().setColor(lastTextColor).run();
+              }}
+              className={`h-7 inline-flex flex-col items-center justify-center px-1.5 rounded-l-md transition-colors cursor-pointer ${
+                activeInkColor?.toLowerCase() === lastTextColor.toLowerCase() ? ICON_BTN_ACTIVE : ICON_BTN_IDLE
+              }`}
+            >
+              <span className="text-[13px] font-extrabold leading-[14px] text-stone-800 tracking-tight">
+                A
+              </span>
+              <span
+                className="w-4 h-[3px] rounded-full mt-[2px]"
+                style={{ backgroundColor: lastTextColor }}
+              />
+            </button>
+            <button
+              type="button"
+              title={`اختر لون حبر النص — ${activeInkName}`}
+              aria-label="قائمة ألوان الحبر"
               aria-expanded={showColorPicker}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => {
@@ -1410,19 +1612,10 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
                   return !p;
                 });
               }}
-              className={`h-7 inline-flex items-center gap-0.5 px-1.5 rounded-md transition-colors cursor-pointer ${
-                showColorPicker || activeInkColor ? ICON_BTN_ACTIVE : ICON_BTN_IDLE
+              className={`h-7 inline-flex items-center justify-center px-0.5 rounded-r-md transition-colors cursor-pointer ${
+                showColorPicker ? ICON_BTN_ACTIVE : ICON_BTN_IDLE
               }`}
             >
-              <span className="flex flex-col items-center justify-center">
-                <span className="text-[13px] font-extrabold leading-[14px] text-stone-800 tracking-tight">
-                  A
-                </span>
-                <span
-                  className="w-4 h-[3px] rounded-full mt-[2px]"
-                  style={{ backgroundColor: activeInkColor || '#1E2022' }}
-                />
-              </span>
               <ChevronDown size={10.5} className="text-stone-400 shrink-0" />
             </button>
 
@@ -1467,6 +1660,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
                                   onUpdateQuickInkColor(c.color);
                                   setIsPinningQuickInk(false);
                                 }
+                                rememberTextColor(c.color);
                                 editor.chain().focus().setColor(c.color).run();
                                 setShowColorPicker(false);
                                 setHoveredColorName(null);
@@ -1526,6 +1720,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
                       type="button"
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => {
+                        rememberTextColor(customColor);
                         editor.chain().focus().setColor(customColor).run();
                         setShowColorPicker(false);
                       }}
@@ -1617,12 +1812,31 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
             )}
           </div>
 
-          {/* Text Highlighter Picker */}
-          <div ref={highlightRef} className="relative">
+          {/* Text Highlighter Picker (MS Word Split Button: icon on left, arrow on right) */}
+          <div ref={highlightRef} dir="ltr" className="relative inline-flex items-center">
             <button
               type="button"
-              title={`تظليل النص — ${activeHighlightName}`}
-              aria-label="تظليل النص"
+              title="تظليل النص باللون المحدد"
+              aria-label="تظليل سريع"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                closeAllMenus();
+                editor.chain().focus().toggleHighlight({ color: lastHighlightColor }).run();
+              }}
+              className={`h-7 inline-flex flex-col items-center justify-center px-1.5 rounded-l-md transition-colors cursor-pointer ${
+                editor.isActive('highlight') ? ICON_BTN_ACTIVE : ICON_BTN_IDLE
+              }`}
+            >
+              <Highlighter size={13.5} className="text-stone-700" />
+              <span
+                className="w-4 h-[3px] rounded-full mt-[2px] border border-black/10"
+                style={{ backgroundColor: lastHighlightColor }}
+              />
+            </button>
+            <button
+              type="button"
+              title={`اختر لون التظليل — ${activeHighlightName}`}
+              aria-label="قائمة ألوان التظليل"
               aria-expanded={showHighlightPicker}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => {
@@ -1630,17 +1844,10 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
                 updatePopoverAlign('highlight', highlightRef, 248, 'right');
                 setShowHighlightPicker((p) => !p);
               }}
-              className={`h-7 inline-flex items-center gap-0.5 px-1.5 rounded-md transition-colors cursor-pointer ${
-                showHighlightPicker || editor.isActive('highlight') ? ICON_BTN_ACTIVE : ICON_BTN_IDLE
+              className={`h-7 inline-flex items-center justify-center px-0.5 rounded-r-md transition-colors cursor-pointer ${
+                showHighlightPicker ? ICON_BTN_ACTIVE : ICON_BTN_IDLE
               }`}
             >
-              <span className="flex flex-col items-center justify-center">
-                <Highlighter size={13.5} className="text-stone-700" />
-                <span
-                  className="w-4 h-[3px] rounded-full mt-[2px] border border-black/10"
-                  style={{ backgroundColor: activeHighlightColor || '#FEF08A' }}
-                />
-              </span>
               <ChevronDown size={10.5} className="text-stone-400 shrink-0" />
             </button>
 
@@ -1668,6 +1875,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
                         onMouseLeave={() => setHoveredHighlightName(null)}
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={() => {
+                          rememberHighlightColor(c.color);
                           editor.chain().focus().setHighlight({ color: c.color }).run();
                           setShowHighlightPicker(false);
                           setHoveredHighlightName(null);
@@ -1811,50 +2019,169 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
             )}
           </div>
 
-          <button
-            type="button"
-            title="قائمة نقطية"
-            aria-label="قائمة نقطية"
-            aria-pressed={editor.isActive('bulletList')}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => editor.chain().focus().toggleBulletList().run()}
-            className={`${ICON_BTN_BASE} ${
-              editor.isActive('bulletList') ? ICON_BTN_ACTIVE : ICON_BTN_IDLE
-            }`}
-          >
-            <List size={15} />
-          </button>
-          <button
-            type="button"
-            title="قائمة رقمية"
-            aria-label="قائمة رقمية"
-            aria-pressed={editor.isActive('orderedList')}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => editor.chain().focus().toggleOrderedList().run()}
-            className={`${ICON_BTN_BASE} ${
-              editor.isActive('orderedList') ? ICON_BTN_ACTIVE : ICON_BTN_IDLE
-            }`}
-          >
-            <ListOrdered size={15} />
-          </button>
+          {!compactMode && (
+            <>
+              <button
+                type="button"
+                title="قائمة نقطية"
+                aria-label="قائمة نقطية"
+                aria-pressed={editor.isActive('bulletList')}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => editor.chain().focus().toggleBulletList().run()}
+                className={`${ICON_BTN_BASE} ${
+                  editor.isActive('bulletList') ? ICON_BTN_ACTIVE : ICON_BTN_IDLE
+                }`}
+              >
+                <List size={15} />
+              </button>
+              <button
+                type="button"
+                title="قائمة رقمية"
+                aria-label="قائمة رقمية"
+                aria-pressed={editor.isActive('orderedList')}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => editor.chain().focus().toggleOrderedList().run()}
+                className={`${ICON_BTN_BASE} ${
+                  editor.isActive('orderedList') ? ICON_BTN_ACTIVE : ICON_BTN_IDLE
+                }`}
+              >
+                <ListOrdered size={15} />
+              </button>
+            </>
+          )}
         </div>
 
         {/* 6. Insert Tools (Links, Media, Scholarly Blocks, Toggle, Footnote) & Find */}
         <div className="flex items-center gap-0.5 shrink-0">
+          {compactMode && (
+            <div ref={compactInsertRef} className="relative">
+              <button
+                type="button"
+                data-testid="toolbar-compact-insert-btn"
+                title="قوائم، روابط، صور، وسائط، ومرفقات"
+                aria-expanded={showCompactInsertMenu}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  closeAllMenus('compactInsert');
+                  updatePopoverAlign('compactInsert', compactInsertRef, 224, 'right');
+                  setShowCompactInsertMenu((p) => !p);
+                }}
+                className={`h-7 inline-flex items-center gap-1 px-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
+                  showCompactInsertMenu
+                    ? 'bg-stone-200/80 text-stone-950 border-stone-300'
+                    : 'bg-stone-100/80 hover:bg-stone-200/70 text-stone-700 border-stone-200/90'
+                }`}
+              >
+                <Plus size={13.5} className="text-stone-600 shrink-0" />
+                <span>إدراج</span>
+                <ChevronDown size={11} className="text-stone-400 shrink-0" />
+              </button>
+
+              {showCompactInsertMenu && (
+                <div
+                  data-testid="toolbar-compact-insert-popover"
+                  className={`${POPOVER_CARD} ${getAlignClass('compactInsert', 'right')} w-56 p-1.5 space-y-0.5`}
+                >
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      editor.chain().focus().toggleBulletList().run();
+                      setShowCompactInsertMenu(false);
+                    }}
+                    className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+                      editor.isActive('bulletList') ? 'bg-stone-100 text-stone-900 font-semibold' : 'text-stone-700 hover:bg-stone-100'
+                    }`}
+                  >
+                    <List size={14} />
+                    <span>قائمة نقطية</span>
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      editor.chain().focus().toggleOrderedList().run();
+                      setShowCompactInsertMenu(false);
+                    }}
+                    className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+                      editor.isActive('orderedList') ? 'bg-stone-100 text-stone-900 font-semibold' : 'text-stone-700 hover:bg-stone-100'
+                    }`}
+                  >
+                    <ListOrdered size={14} />
+                    <span>قائمة رقمية</span>
+                  </button>
+                  <div className="my-1 border-t border-stone-100" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowCompactInsertMenu(false);
+                      handleOpenLinkPopover();
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-stone-700 hover:bg-stone-100 cursor-pointer"
+                  >
+                    <Link2 size={14} />
+                    <span>إدراج رابط تشعبي</span>
+                  </button>
+                  {onTriggerImageUpload && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowCompactInsertMenu(false);
+                        onTriggerImageUpload();
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-stone-700 hover:bg-stone-100 cursor-pointer"
+                    >
+                      <ImageIcon size={14} />
+                      <span>إدراج صورة أو مخطوطة</span>
+                    </button>
+                  )}
+                  {(onTriggerAudioUpload || onTriggerVideoUpload) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowCompactInsertMenu(false);
+                        void handleToggleMediaMenu();
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-stone-700 hover:bg-stone-100 cursor-pointer"
+                    >
+                      <Film size={14} />
+                      <span>وسائط (صوت / فيديو)</span>
+                    </button>
+                  )}
+                  {onTriggerExternalFileInsert && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowCompactInsertMenu(false);
+                        onTriggerExternalFileInsert();
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-stone-700 hover:bg-stone-100 cursor-pointer"
+                    >
+                      <Paperclip size={14} />
+                      <span>ربط ملف أو PDF</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Hyperlink */}
           <div ref={linkRef} className="relative">
-            <button
-              type="button"
-              title="إدراج أو تعديل رابط تشعبي"
-              aria-label="إدراج رابط"
-              aria-expanded={showLinkPopover}
-              onClick={handleOpenLinkPopover}
-              className={`${ICON_BTN_BASE} ${
-                showLinkPopover || isLinkActive ? ICON_BTN_ACTIVE : ICON_BTN_IDLE
-              }`}
-            >
-              <Link2 size={15} />
-            </button>
+            {!compactMode && (
+              <button
+                type="button"
+                title="إدراج أو تعديل رابط تشعبي"
+                aria-label="إدراج رابط"
+                aria-expanded={showLinkPopover}
+                onClick={handleOpenLinkPopover}
+                className={`${ICON_BTN_BASE} ${
+                  showLinkPopover || isLinkActive ? ICON_BTN_ACTIVE : ICON_BTN_IDLE
+                }`}
+              >
+                <Link2 size={15} />
+              </button>
+            )}
 
             {showLinkPopover && (
               <form
@@ -1908,7 +2235,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
           </div>
 
           {/* Image Upload */}
-          {onTriggerImageUpload && (
+          {!compactMode && onTriggerImageUpload && (
             <button
               type="button"
               title="إدراج صورة أو مخطوطة (أو لصق Ctrl+V)"
@@ -1923,16 +2250,18 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
           {/* Audio / Video Media */}
           {(onTriggerAudioUpload || onTriggerVideoUpload) && (
             <div ref={mediaRef} className="relative">
-              <button
-                type="button"
-                title="إدراج صوت (MP3) أو فيديو (MP4)"
-                aria-label="إدراج صوت أو فيديو"
-                aria-expanded={showMediaMenu}
-                onClick={() => void handleToggleMediaMenu()}
-                className={`${ICON_BTN_BASE} ${showMediaMenu ? ICON_BTN_ACTIVE : ICON_BTN_IDLE}`}
-              >
-                <Film size={15} />
-              </button>
+              {!compactMode && (
+                <button
+                  type="button"
+                  title="إدراج صوت (MP3) أو فيديو (MP4)"
+                  aria-label="إدراج صوت أو فيديو"
+                  aria-expanded={showMediaMenu}
+                  onClick={() => void handleToggleMediaMenu()}
+                  className={`${ICON_BTN_BASE} ${showMediaMenu ? ICON_BTN_ACTIVE : ICON_BTN_IDLE}`}
+                >
+                  <Film size={15} />
+                </button>
+              )}
 
               {showMediaMenu && (
                 <div className={`${POPOVER_CARD} ${getAlignClass('media', 'left')} w-72 p-2.5 space-y-2`}>
@@ -2028,8 +2357,22 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
             </div>
           )}
 
+          {/* External File / PDF Pointer (Zero-Copy) */}
+          {!compactMode && onTriggerExternalFileInsert && (
+            <button
+              type="button"
+              data-testid="toolbar-insert-file-pointer-btn"
+              title="ربط ملف أو كتاب PDF كزر وصول مباشر دون نسخ (/file · \ملف)"
+              aria-label="ربط ملف خارجي أو PDF"
+              onClick={onTriggerExternalFileInsert}
+              className={`${ICON_BTN_BASE} ${ICON_BTN_IDLE}`}
+            >
+              <Paperclip size={15} />
+            </button>
+          )}
+
           {/* Direct 1-Click Quran Ayah Picker Button (shared across Masala & Tadabbur editors) */}
-          {onTriggerQuranVerseInsert && (
+          {!compactMode && onTriggerQuranVerseInsert && (
             <button
               type="button"
               data-testid="toolbar-insert-quran-btn"
@@ -2061,14 +2404,18 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
                 setShowBlocksMenu((p) => !p);
               }}
               className={`h-7 inline-flex items-center gap-1 px-2 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
-                showBlocksMenu
-                  ? 'bg-amber-100/85 text-amber-950 border-amber-300'
-                  : 'bg-amber-50/55 hover:bg-amber-50 text-amber-950 border-amber-200/80'
+                compactMode
+                  ? showBlocksMenu
+                    ? 'bg-stone-200/85 text-stone-900 border-stone-400'
+                    : 'bg-stone-100/85 hover:bg-stone-200/70 text-stone-800 border-stone-300/80'
+                  : showBlocksMenu
+                    ? 'bg-amber-100/85 text-amber-950 border-amber-300'
+                    : 'bg-amber-50/55 hover:bg-amber-50 text-amber-950 border-amber-200/80'
               }`}
             >
-              <Quote size={13} className="text-amber-700 shrink-0" />
+              <Quote size={13} className={`${compactMode ? 'text-stone-600' : 'text-amber-700'} shrink-0`} />
               <span>كتل علمية</span>
-              <ChevronDown size={11} className="text-amber-600/75 shrink-0" />
+              <ChevronDown size={11} className={`${compactMode ? 'text-stone-500' : 'text-amber-600/75'} shrink-0`} />
             </button>
 
             {showBlocksMenu && (
@@ -2093,6 +2440,35 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
                     <BookOpen size={14} className="text-emerald-700 shrink-0" />
                     <span>آية قرآنية (سورة وآية)</span>
                   </button>
+                )}
+
+                {compactMode && (
+                  <>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setShowBlocksMenu(false);
+                        handleInsertToggle();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-2 text-right text-xs font-medium text-stone-700 hover:bg-stone-100 rounded-lg transition-colors cursor-pointer"
+                    >
+                      <ChevronDownSquare size={14} className="text-stone-600 shrink-0" />
+                      <span>قائمة مطوية (/toggle)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setShowBlocksMenu(false);
+                        handleInsertFootnote();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-2 text-right text-xs font-medium text-stone-700 hover:bg-stone-100 rounded-lg transition-colors cursor-pointer"
+                    >
+                      <span className="text-xs font-mono font-bold text-stone-700 shrink-0">[¹]</span>
+                      <span>حاشية وهامش علمي</span>
+                    </button>
+                  </>
                 )}
 
                 <button
@@ -2366,29 +2742,33 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
           </div>
 
           {/* Insert Toggle Block */}
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={handleInsertToggle}
-            title="إدراج قائمة مطوية (/toggle)"
-            aria-label="قائمة مطوية"
-            className="h-7 inline-flex items-center gap-1 px-2 rounded-md text-xs font-medium text-stone-600 hover:text-stone-950 hover:bg-stone-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <ChevronDownSquare size={14.5} className="text-stone-600 shrink-0" />
-            <span className="hidden 2xl:inline">مطوية</span>
-          </button>
+          {!compactMode && (
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={handleInsertToggle}
+              title="إدراج قائمة مطوية (/toggle)"
+              aria-label="قائمة مطوية"
+              className="h-7 inline-flex items-center gap-1 px-2 rounded-md text-xs font-medium text-stone-600 hover:text-stone-950 hover:bg-stone-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <ChevronDownSquare size={14.5} className="text-stone-600 shrink-0" />
+              <span className="hidden 2xl:inline">مطوية</span>
+            </button>
+          )}
 
           {/* Insert Footnote Marker [¹] */}
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={handleInsertFootnote}
-            title="إدراج حاشية وهامش علمي [1] عند موضع المؤشر (Ctrl+Alt+F)"
-            aria-label="إدراج حاشية"
-            className="h-7 inline-flex items-center gap-0.5 px-2 rounded-md text-xs font-mono font-bold text-indigo-700 hover:text-indigo-900 hover:bg-indigo-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <span>[¹]</span>
-          </button>
+          {!compactMode && (
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={handleInsertFootnote}
+              title="إدراج حاشية وهامش علمي [1] عند موضع المؤشر (Ctrl+Alt+F)"
+              aria-label="إدراج حاشية"
+              className="h-7 inline-flex items-center gap-0.5 px-2 rounded-md text-xs font-mono font-bold text-indigo-700 hover:text-indigo-900 hover:bg-indigo-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <span>[¹]</span>
+            </button>
+          )}
 
           {/* In-Document Find & Replace */}
           {onToggleFind && (

@@ -65,15 +65,17 @@ pub fn list_summaries_in_db(db: &Connection) -> ApiResult<Vec<Value>> {
     let rows = stmt.query_map([], |row| {
         let surah_number: i64 = row.get(0)?;
         let surah_name: String = row.get::<_, Option<String>>(1)?.unwrap_or_default();
-        let plain_text: String = decode_col(row, 2)?.unwrap_or_default();
         let wc_opt: Option<i64> = row.get(3)?;
         let updated_at: String = row.get::<_, Option<String>>(4)?.unwrap_or_default();
         let last_edited_opt: Option<String> = row.get(5)?;
-        let wc = wc_opt
-            .filter(|w| *w >= 0)
-            .unwrap_or_else(|| count_words(&plain_text));
+        let (wc, has_notes) = if let Some(valid_wc) = wc_opt.filter(|w| *w >= 0) {
+            (valid_wc, valid_wc > 0)
+        } else {
+            let plain_text: String = decode_col(row, 2)?.unwrap_or_default();
+            let computed = count_words(&plain_text);
+            (computed, computed > 0 || !plain_text.trim().is_empty())
+        };
         let last_ed = last_edited_opt.unwrap_or_else(|| updated_at.clone());
-        let has_notes = wc > 0 || !plain_text.trim().is_empty();
         Ok(json!({
             "surahNumber": surah_number,
             "surahName": surah_name,

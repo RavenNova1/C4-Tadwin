@@ -1,5 +1,8 @@
 use crate::db::compression::{compress_str_to_sqlite_val, decode_col};
 use crate::db::connection::get_kv_in_db;
+use crate::db::snapshot_delta::{
+    apply_snapshot_delta, compute_snapshot_content_hash, encode_snapshot_delta, is_delta_payload,
+};
 use crate::error::{ApiResult, AppError};
 use crate::media::extract_base64_images_from_doc;
 use crate::state::{hex_encode_lower, now_iso, now_millis, random_bytes, utc_ymd_hms_ms_now};
@@ -89,6 +92,22 @@ pub fn extract_masala_summary(masala: &Value) -> Value {
         "folderId".into(),
         masala.get("folderId").cloned().unwrap_or(Value::Null),
     );
+    if let Some(sec) = masala.get("secondaryFolderIds").filter(|v| v.is_array()) {
+        if !sec.as_array().map(|a| a.is_empty()).unwrap_or(true) {
+            obj.insert("secondaryFolderIds".into(), sec.clone());
+        }
+    }
+    if let Some(drafts) = masala.get("draftNotes").filter(|v| v.is_array()) {
+        if !drafts.as_array().map(|a| a.is_empty()).unwrap_or(true) {
+            obj.insert("draftNotes".into(), drafts.clone());
+        }
+    }
+    if masala.get("hasDraft").and_then(|v| v.as_bool()) == Some(true) {
+        obj.insert("hasDraft".into(), Value::Bool(true));
+    }
+    if let Some(dwc) = masala.get("draftWordCount").and_then(|v| v.as_i64()).filter(|n| *n > 0) {
+        obj.insert("draftWordCount".into(), json!(dwc));
+    }
     obj.insert(
         "tags".into(),
         masala
@@ -133,8 +152,7 @@ pub fn hydrate_masala_row(row: &rusqlite::Row, include_content: bool, has_extra_
     let offset = if include_content { 1 } else { 0 };
     let content_json_opt: Option<String> = if include_content { decode_col(row, 3)? } else { None };
     let folder_id: Option<String> = row.get(3 + offset)?;
-    let tags_json: String = row
-        .get::<_, Option<String>>(4 + offset)?
+    let tags_json: String = crate::db::compression::decode_col(row, 4 + offset)?
         .unwrap_or_else(|| "[]".to_string());
     let is_favorite = row.get::<_, i64>(5 + offset)? != 0;
     let is_archived = row.get::<_, i64>(6 + offset)? != 0;
@@ -228,7 +246,8 @@ pub fn upsert_masala_in_open_db(db: &Connection, masala: &Value) -> ApiResult<()
                 .collect()
         })
         .unwrap_or_default();
-    let tags_json = serde_json::to_string(&tags).unwrap_or_else(|_| "[]".to_string());
+    let tags_json_raw = serde_json::to_string(&tags).unwrap_or_else(|_| "[]".to_string());
+    let tags_json_val = compress_str_to_sqlite_val(&tags_json_raw);
     let tags_text = tags.join(" ");
     let is_favorite = if map.get("isFavorite").and_then(|v| v.as_bool()) == Some(true) { 1 } else { 0 };
     let is_archived = if map.get("isArchived").and_then(|v| v.as_bool()) == Some(true) { 1 } else { 0 };
@@ -272,13 +291,32 @@ pub fn upsert_masala_in_open_db(db: &Connection, masala: &Value) -> ApiResult<()
         .as_deref()
         .map(compress_str_to_sqlite_val)
         .unwrap_or(rusqlite::types::Value::Null);
+    let summary_json_val = serde_json::to_string(&extract_masala_summary(masala))
+        .ok()
+        .map(|s| compress_str_to_sqlite_val(&s))
+        .unwrap_or(rusqlite::types::Value::Null);
+
+    let prev_fts_src: Option<(String, String, String, Option<String>)> = db
+        .query_row(
+            "SELECT title, plain_text, tags_json, content_json FROM masail WHERE id = ?1",
+            params![&id],
+            |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    decode_col(r, 1)?.unwrap_or_default(),
+                    decode_col(r, 2)?.unwrap_or_else(|| "[]".to_string()),
+                    decode_col(r, 3)?,
+                ))
+            },
+        )
+        .optional()?;
 
     db.execute(
         "INSERT INTO masail (
            id, title, plain_text, content_json, folder_id, tags_json,
            is_favorite, is_archived, is_deleted, deleted_at,
-           created_at, updated_at, last_edited_at, word_count, extra_json
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+           created_at, updated_at, last_edited_at, word_count, extra_json, summary_json
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
          ON CONFLICT(id) DO UPDATE SET
            title = excluded.title,
            plain_text = excluded.plain_text,
@@ -293,14 +331,15 @@ pub fn upsert_masala_in_open_db(db: &Connection, masala: &Value) -> ApiResult<()
            updated_at = excluded.updated_at,
            last_edited_at = excluded.last_edited_at,
            word_count = excluded.word_count,
-           extra_json = excluded.extra_json",
+           extra_json = excluded.extra_json,
+           summary_json = excluded.summary_json",
         params![
             id,
             title,
             plain_text_val,
             content_json_val,
             folder_id,
-            tags_json,
+            tags_json_val,
             is_favorite,
             is_archived,
             is_deleted,
@@ -309,11 +348,30 @@ pub fn upsert_masala_in_open_db(db: &Connection, masala: &Value) -> ApiResult<()
             updated_at,
             last_edited_at,
             word_count,
-            extra_json_val
+            extra_json_val,
+            summary_json_val
         ],
     )?;
 
     let rowid: i64 = db.query_row("SELECT rowid FROM masail WHERE id = ?1", params![id], |r| r.get(0))?;
+    let doc_in_fts: bool = db
+        .query_row(
+            "SELECT 1 FROM masail_fts_docsize WHERE id = ?1",
+            params![rowid],
+            |_| Ok(true),
+        )
+        .optional()
+        .unwrap_or(None)
+        .unwrap_or(false);
+
+    if doc_in_fts {
+        if let Some((ref pt, ref pp, ref ptags, ref pc)) = prev_fts_src {
+            if pt == title && pp == plain_text && ptags == &tags_json_raw && pc.as_deref() == content_json.as_deref() {
+                return Ok(());
+            }
+        }
+    }
+
     let mut fts_body = plain_text.to_string();
     if let Some(content_val) = map.get("content").filter(|v| !v.is_null()) {
         let mut extra_buf = String::new();
@@ -326,11 +384,37 @@ pub fn upsert_masala_in_open_db(db: &Connection, masala: &Value) -> ApiResult<()
     let norm_title = normalize_arabic_for_fts(title);
     let norm_plain = normalize_arabic_for_fts(&fts_body);
     let norm_tags = normalize_arabic_for_fts(&tags_text);
-    let _ = db.execute("DELETE FROM masail_fts WHERE rowid = ?1", params![rowid]);
-    db.execute(
-        "INSERT INTO masail_fts (rowid, id, title, plain_text, tags_text) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![rowid, id, norm_title, norm_plain, norm_tags],
-    )?;
+
+    let fts_unchanged = if doc_in_fts {
+        if let Some((pt, pp, ptags_json, pc_opt)) = prev_fts_src {
+            let p_tags_vec: Vec<String> = serde_json::from_str(&ptags_json).unwrap_or_default();
+            let mut prev_body = pp;
+            if let Some(pc_str) = pc_opt.filter(|s| !s.is_empty()) {
+                if let Ok(parsed) = serde_json::from_str::<Value>(&pc_str) {
+                    let mut extra_buf = String::new();
+                    append_fts_extra_text(&parsed, &mut extra_buf);
+                    if !extra_buf.is_empty() {
+                        prev_body.push('\n');
+                        prev_body.push_str(&extra_buf);
+                    }
+                }
+            }
+            normalize_arabic_for_fts(&pt) == norm_title
+                && normalize_arabic_for_fts(&prev_body) == norm_plain
+                && normalize_arabic_for_fts(&p_tags_vec.join(" ")) == norm_tags
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    if !fts_unchanged {
+        let _ = db.execute("DELETE FROM masail_fts WHERE rowid = ?1", params![rowid]);
+        db.execute(
+            "INSERT INTO masail_fts (rowid, id, title, plain_text, tags_text) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![rowid, id, norm_title, norm_plain, norm_tags],
+        )?;
+    }
     Ok(())
 }
 
@@ -401,7 +485,7 @@ pub fn rebuild_fts_index(db: &Connection) -> ApiResult<()> {
                     r.get::<_, String>(1)?,
                     r.get::<_, Option<String>>(2)?.unwrap_or_default(),
                     crate::db::compression::decode_col(r, 3)?.unwrap_or_default(),
-                    r.get::<_, Option<String>>(4)?.unwrap_or_else(|| "[]".to_string()),
+                    crate::db::compression::decode_col(r, 4)?.unwrap_or_else(|| "[]".to_string()),
                     decode_col(r, 5)?,
                 ))
             })?
@@ -443,15 +527,35 @@ fn sort_key_desc(item: &Value) -> &str {
 
 pub fn list_masail_in_db(db: &Connection, summary_only: bool) -> ApiResult<Vec<Value>> {
     let mut items: Vec<Value> = if summary_only {
-        let mut stmt = db.prepare(
-            "SELECT id, title, plain_text, folder_id, tags_json, is_favorite, is_archived,
-                    is_deleted, deleted_at, created_at, updated_at, last_edited_at, word_count, NULL AS extra_json
-             FROM masail",
-        )?;
-        let out = stmt
-            .query_map([], |r| hydrate_masala_row(r, false, true))?
-            .filter_map(|r| r.ok())
-            .collect();
+        let mut fast_stmt = db.prepare("SELECT id, summary_json FROM masail")?;
+        let mut out = Vec::new();
+        let mut legacy_ids = Vec::new();
+        let rows = fast_stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, crate::db::compression::decode_col(r, 1)?))
+        })?;
+        for r in rows.flatten() {
+            if let Some(sj) = r.1 {
+                if let Ok(val) = serde_json::from_str::<Value>(&sj) {
+                    if val.is_object() {
+                        out.push(val);
+                        continue;
+                    }
+                }
+            }
+            legacy_ids.push(r.0);
+        }
+        if !legacy_ids.is_empty() {
+            let mut fallback_stmt = db.prepare(
+                "SELECT id, title, plain_text, folder_id, tags_json, is_favorite, is_archived,
+                        is_deleted, deleted_at, created_at, updated_at, last_edited_at, word_count, extra_json
+                 FROM masail WHERE id = ?1",
+            )?;
+            for lid in legacy_ids {
+                if let Ok(val) = fallback_stmt.query_row(params![lid], |r| hydrate_masala_row(r, false, true)) {
+                    out.push(val);
+                }
+            }
+        }
         out
     } else {
         let mut stmt = db.prepare(
@@ -682,7 +786,7 @@ pub fn search_masail_in_db(db: &Connection, query: &str, include_archived: bool)
         let mut mapped = stmt.query_map([], |r| {
             let title: String = r.get::<_, Option<String>>(1)?.unwrap_or_default();
             let raw_plain = decode_col(r, 2)?.unwrap_or_default();
-            let tags_json: String = r.get::<_, Option<String>>(4)?.unwrap_or_default();
+            let tags_json: String = crate::db::compression::decode_col(r, 4)?.unwrap_or_default();
             if title.to_lowercase().contains(&needle)
                 || raw_plain.to_lowercase().contains(&needle)
                 || tags_json.to_lowercase().contains(&needle)
@@ -783,6 +887,9 @@ pub fn save_masala_in_db(db: &mut Connection, incoming: &Value, attachments_dir:
 
     if let Some(content_val) = masala_map.get_mut("content") {
         extract_base64_images_from_doc(content_val, attachments_dir);
+    }
+    if let Some(draft_val) = masala_map.get_mut("draftContent") {
+        extract_base64_images_from_doc(draft_val, attachments_dir);
     }
 
     let new_title = masala_map.get("title").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
@@ -937,11 +1044,135 @@ pub fn is_valid_snapshot_filename(filename: &str, masala_id: &str) -> bool {
     i == b.len()
 }
 
+fn normalize_backup_reason(raw: Option<&str>) -> &'static str {
+    match raw {
+        Some("manual") => "manual",
+        Some("auto_guard") => "auto_guard",
+        Some("pre_restore") => "pre_restore",
+        _ => "pre_ai_edit",
+    }
+}
+
+pub fn sqlite_val_byte_len(val: &rusqlite::types::Value) -> i64 {
+    match val {
+        rusqlite::types::Value::Blob(b) => b.len() as i64,
+        rusqlite::types::Value::Text(s) => s.len() as i64,
+        _ => 0,
+    }
+}
+
+fn decode_snapshot_row_value(
+    db: &Connection,
+    masala_id: &str,
+    backup_filename: &str,
+    depth: u8,
+) -> ApiResult<Option<Value>> {
+    if depth > 4 {
+        return Err(AppError::internal("تجاوز عمق سلسلة الفروقات المسموح به"));
+    }
+    let row: Option<(Option<String>, Option<String>)> = db
+        .query_row(
+            "SELECT base_filename, payload_json FROM snapshots WHERE backup_filename = ?1 AND masala_id = ?2",
+            params![backup_filename, masala_id],
+            |r| Ok((r.get(0)?, decode_col(r, 1)?)),
+        )
+        .optional()?;
+    let Some((base_opt, payload_opt)) = row else {
+        return Ok(None);
+    };
+    let payload_str = payload_opt.unwrap_or_else(|| "{}".to_string());
+    let val: Value = serde_json::from_str(&payload_str)
+        .map_err(|_| AppError::internal("بيانات النسخة الاحتياطية تالفة ولا يمكن قراءتها"))?;
+
+    if is_delta_payload(&val) {
+        let base_fname = base_opt
+            .as_deref()
+            .or_else(|| val.get("base").and_then(|v| v.as_str()))
+            .ok_or_else(|| AppError::internal("اللقطة المرجعية الأساسية مفقودة"))?;
+        let base_val = decode_snapshot_row_value(db, masala_id, base_fname, depth + 1)?
+            .ok_or_else(|| AppError::internal("اللقطة المرجعية الأساسية مفقودة"))?;
+        let rebuilt = apply_snapshot_delta(&base_val, &val)
+            .ok_or_else(|| AppError::internal("تعذر إعادة بناء اللقطة من الفروقات"))?;
+        return Ok(Some(rebuilt));
+    }
+    Ok(Some(val))
+}
+
+/// Deletes a snapshot row safely. If any delta children point to it (`base_filename = fname`),
+/// reconstructs the first child as a new Keyframe and rebases remaining children beforehand.
+fn delete_snapshot_row_safe(db: &Connection, masala_id: &str, target_fname: &str) -> ApiResult<()> {
+    let children: Vec<String> = {
+        let mut stmt = db.prepare(
+            "SELECT backup_filename FROM snapshots WHERE masala_id = ?1 AND base_filename = ?2 ORDER BY timestamp ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![masala_id, target_fname], |r| r.get(0))?
+            .filter_map(|r| r.ok())
+            .collect();
+        rows
+    };
+
+    if !children.is_empty() {
+        let mut rebuilt_children: Vec<(String, Value)> = Vec::with_capacity(children.len());
+        for child_fname in &children {
+            if let Some(full_val) = decode_snapshot_row_value(db, masala_id, child_fname, 0)? {
+                rebuilt_children.push((child_fname.clone(), full_val));
+            }
+        }
+        if let Some((new_base_fname, new_base_doc)) = rebuilt_children.first() {
+            let new_base_str =
+                serde_json::to_string(new_base_doc).unwrap_or_else(|_| "{}".to_string());
+            let new_base_val = compress_str_to_sqlite_val(&new_base_str);
+            let stored = sqlite_val_byte_len(&new_base_val);
+            db.execute(
+                "UPDATE snapshots SET base_filename = NULL, stored_size = ?1, payload_json = ?2 WHERE backup_filename = ?3 AND masala_id = ?4",
+                params![stored, new_base_val, new_base_fname, masala_id],
+            )?;
+
+            for (child_fname, child_doc) in rebuilt_children.iter().skip(1) {
+                if let Some(delta_val) = encode_snapshot_delta(new_base_doc, child_doc, new_base_fname) {
+                    let delta_str = serde_json::to_string(&delta_val).unwrap_or_else(|_| "{}".to_string());
+                    let delta_compressed = compress_str_to_sqlite_val(&delta_str);
+                    let d_stored = sqlite_val_byte_len(&delta_compressed);
+                    db.execute(
+                        "UPDATE snapshots SET base_filename = ?1, stored_size = ?2, payload_json = ?3 WHERE backup_filename = ?4 AND masala_id = ?5",
+                        params![new_base_fname, d_stored, delta_compressed, child_fname, masala_id],
+                    )?;
+                } else {
+                    let full_str = serde_json::to_string(child_doc).unwrap_or_else(|_| "{}".to_string());
+                    let full_compressed = compress_str_to_sqlite_val(&full_str);
+                    let f_stored = sqlite_val_byte_len(&full_compressed);
+                    db.execute(
+                        "UPDATE snapshots SET base_filename = NULL, stored_size = ?1, payload_json = ?2 WHERE backup_filename = ?3 AND masala_id = ?4",
+                        params![f_stored, full_compressed, child_fname, masala_id],
+                    )?;
+                }
+            }
+        }
+    }
+
+    db.execute(
+        "DELETE FROM snapshots WHERE backup_filename = ?1 AND masala_id = ?2",
+        params![target_fname, masala_id],
+    )?;
+    Ok(())
+}
+
 pub fn create_masala_backup_in_db(
     db: &Connection,
     masala_id: &str,
     reason_raw: Option<&str>,
     label_raw: Option<&str>,
+) -> ApiResult<Value> {
+    create_masala_backup_with_opts(db, masala_id, reason_raw, label_raw, false)
+}
+
+pub fn create_masala_backup_with_opts(
+    db: &Connection,
+    masala_id: &str,
+    reason_raw: Option<&str>,
+    label_raw: Option<&str>,
+    pinned: bool,
 ) -> ApiResult<Value> {
     if !is_valid_masala_id(masala_id) {
         return Err(AppError::bad_request(
@@ -956,12 +1187,37 @@ pub fn create_masala_backup_in_db(
     if let Some(obj) = doc.as_object_mut() {
         obj.remove("_backupMeta");
     }
+    let reason = normalize_backup_reason(reason_raw);
+    let content_hash = compute_snapshot_content_hash(&doc);
+
+    // Deduplicate identical consecutive auto_guard checkpoints
+    if reason == "auto_guard" {
+        let latest_row: Option<(String, String, i64, i64, Option<String>)> = db
+            .query_row(
+                "SELECT backup_filename, timestamp, size, stored_size, content_hash
+                 FROM snapshots WHERE masala_id = ?1
+                 ORDER BY timestamp DESC, backup_filename DESC LIMIT 1",
+                params![masala_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<i64>>(2)?.unwrap_or(0), r.get::<_, Option<i64>>(3)?.unwrap_or(0), r.get(4)?)),
+            )
+            .optional()?;
+        if let Some((ex_fname, ex_ts, ex_sz, ex_stored, Some(ex_hash))) = latest_row {
+            if ex_hash == content_hash {
+                return Ok(json!({
+                    "success": true,
+                    "backupFilename": ex_fname,
+                    "masalaId": masala_id,
+                    "timestamp": ex_ts,
+                    "size": ex_sz,
+                    "storedSize": ex_stored,
+                    "reason": "auto_guard",
+                    "deduplicated": true
+                }));
+            }
+        }
+    }
+
     let timestamp = now_iso();
-    let reason = if reason_raw == Some("manual") {
-        "manual"
-    } else {
-        "pre_ai_edit"
-    };
     let label: Option<String> = label_raw
         .map(|s| s.trim().chars().take(120).collect::<String>())
         .filter(|s| !s.is_empty());
@@ -985,28 +1241,54 @@ pub fn create_masala_backup_in_db(
     let word_count = compute_word_count(plain, explicit_wc);
     let title = doc.get("title").and_then(|v| v.as_str()).map(|s| s.to_string());
 
-    let mut meta = Map::new();
-    meta.insert("reason".into(), Value::String(reason.to_string()));
-    meta.insert("timestamp".into(), Value::String(timestamp.clone()));
-    meta.insert("masalaId".into(), Value::String(masala_id.to_string()));
-    if let Some(ref lbl) = label {
-        meta.insert("label".into(), Value::String(lbl.clone()));
-    }
-    if let Some(ref t) = title {
-        meta.insert("originalTitle".into(), Value::String(t.clone()));
-    }
-    meta.insert("wordCount".into(), json!(word_count));
-
     let mut payload = doc.as_object().cloned().unwrap_or_default();
-    payload.insert("_backupMeta".into(), Value::Object(meta));
-    let payload_json = serde_json::to_string(&Value::Object(payload)).unwrap_or_else(|_| "{}".to_string());
-    let size = payload_json.len() as i64;
-    let payload_val = compress_str_to_sqlite_val(&payload_json);
+    payload.remove("_backupMeta");
+    let full_obj = Value::Object(payload);
+    let full_json = serde_json::to_string(&full_obj).unwrap_or_else(|_| "{}".to_string());
+    let logical_size = full_json.len() as i64;
+    let full_compressed = compress_str_to_sqlite_val(&full_json);
+    let full_stored = sqlite_val_byte_len(&full_compressed);
+
+    // Git-style Delta Encoding against newest Keyframe with < 15 children
+    let mut chosen_base: Option<String> = None;
+    let mut chosen_payload = full_compressed;
+    let mut chosen_stored = full_stored;
+
+    let keyframe_candidate: Option<String> = db
+        .query_row(
+            "SELECT k.backup_filename
+             FROM snapshots k
+             WHERE k.masala_id = ?1
+               AND k.base_filename IS NULL
+               AND (SELECT COUNT(*) FROM snapshots c WHERE c.base_filename = k.backup_filename) < 15
+             ORDER BY k.timestamp DESC, k.backup_filename DESC
+             LIMIT 1",
+            params![masala_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+
+    if let Some(base_fname) = keyframe_candidate {
+        if let Ok(Some(base_doc)) = decode_snapshot_row_value(db, masala_id, &base_fname, 0) {
+            if let Some(delta_obj) = encode_snapshot_delta(&base_doc, &full_obj, &base_fname) {
+                let delta_json = serde_json::to_string(&delta_obj).unwrap_or_else(|_| "{}".to_string());
+                let delta_compressed = compress_str_to_sqlite_val(&delta_json);
+                let delta_stored = sqlite_val_byte_len(&delta_compressed);
+                let is_same = delta_obj.get("same").and_then(|v| v.as_bool()) == Some(true);
+                // Use delta whenever it saves meaningful space (<75% of full compressed keyframe, or tiny identical marker)
+                if (delta_stored <= (full_stored * 3 / 4) || is_same) && delta_stored < full_stored {
+                    chosen_base = Some(base_fname);
+                    chosen_payload = delta_compressed;
+                    chosen_stored = delta_stored;
+                }
+            }
+        }
+    }
 
     db.execute(
         "INSERT INTO snapshots (
-           backup_filename, masala_id, timestamp, reason, label, title, word_count, size, payload_json
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+           backup_filename, masala_id, timestamp, reason, label, title, word_count, size, stored_size, pinned, base_filename, content_hash, payload_json
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             filename,
             masala_id,
@@ -1015,18 +1297,51 @@ pub fn create_masala_backup_in_db(
             label,
             title,
             word_count,
-            size,
-            payload_val
+            logical_size,
+            chosen_stored,
+            if pinned { 1 } else { 0 },
+            chosen_base,
+            content_hash,
+            chosen_payload
         ],
     )?;
+
+    // Keep at most 12 unpinned auto_guard checkpoints per Mas'alah safely (preserving delta bases!)
+    if reason == "auto_guard" {
+        let stale_auto: Vec<String> = {
+            let mut stmt = db.prepare(
+                "SELECT backup_filename FROM snapshots
+                 WHERE masala_id = ?1
+                   AND reason = 'auto_guard'
+                   AND COALESCE(pinned, 0) = 0
+                   AND backup_filename NOT IN (
+                     SELECT backup_filename FROM snapshots
+                     WHERE masala_id = ?1 AND reason = 'auto_guard' AND COALESCE(pinned, 0) = 0
+                     ORDER BY timestamp DESC, backup_filename DESC
+                     LIMIT 12
+                   )",
+            )?;
+            let rows = stmt
+                .query_map(params![masala_id], |r| r.get(0))?
+                .filter_map(|r| r.ok())
+                .collect();
+            rows
+        };
+        for stale_fname in stale_auto {
+            let _ = delete_snapshot_row_safe(db, masala_id, &stale_fname);
+        }
+    }
 
     let mut resp = Map::new();
     resp.insert("success".into(), Value::Bool(true));
     resp.insert("backupFilename".into(), Value::String(filename));
     resp.insert("masalaId".into(), Value::String(masala_id.to_string()));
     resp.insert("timestamp".into(), Value::String(timestamp));
-    resp.insert("size".into(), json!(size));
+    resp.insert("size".into(), json!(logical_size));
+    resp.insert("storedSize".into(), json!(chosen_stored));
+    resp.insert("isDelta".into(), Value::Bool(chosen_base.is_some()));
     resp.insert("reason".into(), Value::String(reason.to_string()));
+    resp.insert("pinned".into(), Value::Bool(pinned));
     if let Some(lbl) = label {
         resp.insert("label".into(), Value::String(lbl));
     }
@@ -1044,10 +1359,10 @@ pub fn list_masala_backups_in_db(db: &Connection, masala_id: &str) -> ApiResult<
         ));
     }
     let mut stmt = db.prepare(
-        "SELECT backup_filename, masala_id, timestamp, reason, label, title, word_count, size
+        "SELECT backup_filename, masala_id, timestamp, reason, label, title, word_count, size, COALESCE(stored_size, 0), base_filename, COALESCE(pinned, 0)
          FROM snapshots
          WHERE masala_id = ?1
-         ORDER BY timestamp DESC, backup_filename DESC",
+         ORDER BY COALESCE(pinned, 0) DESC, timestamp DESC, backup_filename DESC",
     )?;
     let rows = stmt.query_map(params![masala_id], |r| {
         let mut obj = Map::new();
@@ -1055,7 +1370,7 @@ pub fn list_masala_backups_in_db(db: &Connection, masala_id: &str) -> ApiResult<
         obj.insert("masalaId".into(), Value::String(r.get(1)?));
         obj.insert("timestamp".into(), Value::String(r.get(2)?));
         let reason_raw: String = r.get::<_, Option<String>>(3)?.unwrap_or_default();
-        let reason = if reason_raw == "manual" { "manual" } else { "pre_ai_edit" };
+        let reason = normalize_backup_reason(Some(&reason_raw));
         obj.insert("reason".into(), Value::String(reason.to_string()));
         if let Some(lbl) = r.get::<_, Option<String>>(4)? {
             if !lbl.is_empty() {
@@ -1070,10 +1385,195 @@ pub fn list_masala_backups_in_db(db: &Connection, masala_id: &str) -> ApiResult<
         if let Some(wc) = r.get::<_, Option<i64>>(6)? {
             obj.insert("wordCount".into(), json!(wc));
         }
-        obj.insert("size".into(), json!(r.get::<_, Option<i64>>(7)?.unwrap_or(0)));
+        let logical_sz = r.get::<_, Option<i64>>(7)?.unwrap_or(0);
+        let stored_sz = r.get::<_, Option<i64>>(8)?.unwrap_or(0);
+        let base_fname: Option<String> = r.get(9)?;
+        obj.insert("size".into(), json!(logical_sz));
+        if stored_sz > 0 {
+            obj.insert("storedSize".into(), json!(stored_sz));
+        }
+        obj.insert("isDelta".into(), Value::Bool(base_fname.is_some()));
+        obj.insert("pinned".into(), Value::Bool(r.get::<_, i64>(10).unwrap_or(0) != 0));
         Ok(Value::Object(obj))
     })?;
     Ok(rows.filter_map(|r| r.ok()).collect())
+}
+
+pub fn list_all_snapshots_in_db(db: &Connection, limit: usize) -> ApiResult<Vec<Value>> {
+    let cap = limit.clamp(1, 400) as i64;
+    let mut stmt = db.prepare(
+        "SELECT s.backup_filename, s.masala_id, s.timestamp, s.reason, s.label, s.title, s.word_count, s.size, COALESCE(s.stored_size, 0), s.base_filename, COALESCE(s.pinned, 0), m.title
+         FROM snapshots s
+         LEFT JOIN masail m ON m.id = s.masala_id
+         ORDER BY COALESCE(s.pinned, 0) DESC, s.timestamp DESC, s.backup_filename DESC
+         LIMIT ?1",
+    )?;
+    let rows = stmt.query_map(params![cap], |r| {
+        let mut obj = Map::new();
+        obj.insert("backupFilename".into(), Value::String(r.get(0)?));
+        obj.insert("masalaId".into(), Value::String(r.get(1)?));
+        obj.insert("timestamp".into(), Value::String(r.get(2)?));
+        let reason_raw: String = r.get::<_, Option<String>>(3)?.unwrap_or_default();
+        let reason = normalize_backup_reason(Some(&reason_raw));
+        obj.insert("reason".into(), Value::String(reason.to_string()));
+        if let Some(lbl) = r.get::<_, Option<String>>(4)? {
+            if !lbl.is_empty() {
+                obj.insert("label".into(), Value::String(lbl));
+            }
+        }
+        let snap_title = r.get::<_, Option<String>>(5)?.unwrap_or_default();
+        let live_title = r.get::<_, Option<String>>(11)?.unwrap_or_default();
+        if !snap_title.is_empty() {
+            obj.insert("title".into(), Value::String(snap_title.clone()));
+        }
+        let resolved_title = if !live_title.is_empty() { live_title } else { snap_title };
+        if !resolved_title.is_empty() {
+            obj.insert("masalaTitle".into(), Value::String(resolved_title));
+        }
+        if let Some(wc) = r.get::<_, Option<i64>>(6)? {
+            obj.insert("wordCount".into(), json!(wc));
+        }
+        let logical_sz = r.get::<_, Option<i64>>(7)?.unwrap_or(0);
+        let stored_sz = r.get::<_, Option<i64>>(8)?.unwrap_or(0);
+        let base_fname: Option<String> = r.get(9)?;
+        obj.insert("size".into(), json!(logical_sz));
+        if stored_sz > 0 {
+            obj.insert("storedSize".into(), json!(stored_sz));
+        }
+        obj.insert("isDelta".into(), Value::Bool(base_fname.is_some()));
+        obj.insert("pinned".into(), Value::Bool(r.get::<_, i64>(10).unwrap_or(0) != 0));
+        Ok(Value::Object(obj))
+    })?;
+    Ok(rows.filter_map(|r| r.ok()).collect())
+}
+
+pub fn get_masala_backup_in_db(
+    db: &Connection,
+    masala_id: &str,
+    backup_filename: &str,
+) -> ApiResult<Value> {
+    if !is_valid_masala_id(masala_id) || !is_valid_snapshot_filename(backup_filename, masala_id) {
+        return Err(AppError::bad_request("معرّف اللقطة أو المسألة غير صالح"));
+    }
+    let row: Option<(String, String, String, Option<String>, Option<String>, Option<i64>, i64, i64, Option<String>, i64)> = db
+        .query_row(
+            "SELECT backup_filename, timestamp, reason, label, title, word_count, size, COALESCE(stored_size, 0), base_filename, COALESCE(pinned, 0)
+             FROM snapshots
+             WHERE backup_filename = ?1 AND masala_id = ?2",
+            params![backup_filename, masala_id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get::<_, Option<i64>>(6)?.unwrap_or(0),
+                    r.get::<_, Option<i64>>(7)?.unwrap_or(0),
+                    r.get(8)?,
+                    r.get::<_, i64>(9).unwrap_or(0),
+                ))
+            },
+        )
+        .optional()?;
+    let Some((fname, ts, reason_raw, lbl, snap_title, wc, sz, stored_sz, base_fname, pinned_i)) = row else {
+        return Err(AppError::not_found("اللقطة المطلوبة غير موجودة"));
+    };
+    let mut snap_val = decode_snapshot_row_value(db, masala_id, backup_filename, 0)?
+        .ok_or_else(|| AppError::not_found("اللقطة المطلوبة غير موجودة"))?;
+    if let Some(obj) = snap_val.as_object_mut() {
+        obj.remove("_backupMeta");
+        obj.insert("id".into(), Value::String(masala_id.to_string()));
+    }
+    let mut summary = Map::new();
+    summary.insert("backupFilename".into(), Value::String(fname));
+    summary.insert("masalaId".into(), Value::String(masala_id.to_string()));
+    summary.insert("timestamp".into(), Value::String(ts));
+    summary.insert("reason".into(), Value::String(normalize_backup_reason(Some(&reason_raw)).to_string()));
+    if let Some(l) = lbl.filter(|s| !s.is_empty()) {
+        summary.insert("label".into(), Value::String(l));
+    }
+    if let Some(t) = snap_title.filter(|s| !s.is_empty()) {
+        summary.insert("title".into(), Value::String(t));
+    }
+    if let Some(w) = wc {
+        summary.insert("wordCount".into(), json!(w));
+    }
+    summary.insert("size".into(), json!(sz));
+    if stored_sz > 0 {
+        summary.insert("storedSize".into(), json!(stored_sz));
+    }
+    summary.insert("isDelta".into(), Value::Bool(base_fname.is_some()));
+    summary.insert("pinned".into(), Value::Bool(pinned_i != 0));
+    Ok(json!({
+        "success": true,
+        "summary": Value::Object(summary),
+        "masala": snap_val
+    }))
+}
+
+pub fn update_masala_backup_meta_in_db(
+    db: &Connection,
+    masala_id: &str,
+    backup_filename: &str,
+    label_opt: Option<Option<&str>>,
+    pinned_opt: Option<bool>,
+) -> ApiResult<Value> {
+    if !is_valid_masala_id(masala_id) || !is_valid_snapshot_filename(backup_filename, masala_id) {
+        return Err(AppError::bad_request("معرّف اللقطة غير صالح"));
+    }
+    let exists: Option<i64> = db
+        .query_row(
+            "SELECT 1 FROM snapshots WHERE backup_filename = ?1 AND masala_id = ?2",
+            params![backup_filename, masala_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if exists.is_none() {
+        return Err(AppError::not_found("اللقطة المطلوبة غير موجودة"));
+    }
+    if let Some(new_label_opt) = label_opt {
+        let clean = new_label_opt
+            .map(|s| s.trim().chars().take(120).collect::<String>())
+            .filter(|s| !s.is_empty());
+        db.execute(
+            "UPDATE snapshots SET label = ?1 WHERE backup_filename = ?2 AND masala_id = ?3",
+            params![clean, backup_filename, masala_id],
+        )?;
+    }
+    if let Some(pinned_val) = pinned_opt {
+        db.execute(
+            "UPDATE snapshots SET pinned = ?1 WHERE backup_filename = ?2 AND masala_id = ?3",
+            params![if pinned_val { 1 } else { 0 }, backup_filename, masala_id],
+        )?;
+    }
+    Ok(json!({ "success": true, "backupFilename": backup_filename }))
+}
+
+pub fn delete_masala_backup_in_db(
+    db: &Connection,
+    masala_id: &str,
+    backup_filename: &str,
+) -> ApiResult<Value> {
+    if !is_valid_masala_id(masala_id) || !is_valid_snapshot_filename(backup_filename, masala_id) {
+        return Err(AppError::bad_request("معرّف اللقطة غير صالح"));
+    }
+    let pinned: Option<i64> = db
+        .query_row(
+            "SELECT COALESCE(pinned, 0) FROM snapshots WHERE backup_filename = ?1 AND masala_id = ?2",
+            params![backup_filename, masala_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(p_flag) = pinned else {
+        return Err(AppError::not_found("اللقطة المطلوبة غير موجودة"));
+    };
+    if p_flag != 0 {
+        return Err(AppError::bad_request("لا يمكن حذف لقطة مثبّتة قبل فك تثبيتها"));
+    }
+    delete_snapshot_row_safe(db, masala_id, backup_filename)?;
+    Ok(json!({ "success": true, "backupFilename": backup_filename }))
 }
 
 pub fn restore_masala_backup_in_db(
@@ -1091,26 +1591,22 @@ pub fn restore_masala_backup_in_db(
             "اسم ملف النسخة الاحتياطية غير صالح أو لا يخص هذه المسألة",
         ));
     }
-    let payload_opt: Option<String> = db
-        .query_row(
-            "SELECT payload_json FROM snapshots WHERE backup_filename = ?1 AND masala_id = ?2",
-            params![backup_filename, masala_id],
-            |r| decode_col(r, 0),
-        )
-        .optional()?
-        .flatten();
-    let Some(payload_str) = payload_opt else {
-        return Err(AppError::not_found("ملف النسخة الاحتياطية المطلوب غير موجود"));
-    };
-    let Ok(mut snap_val) = serde_json::from_str::<Value>(&payload_str) else {
-        return Err(AppError::internal(
-            "بيانات النسخة الاحتياطية تالفة ولا يمكن قراءتها",
-        ));
-    };
+    let mut snap_val = decode_snapshot_row_value(db, masala_id, backup_filename, 0)?
+        .ok_or_else(|| AppError::not_found("ملف النسخة الاحتياطية المطلوب غير موجود"))?;
     if let Some(obj) = snap_val.as_object_mut() {
         obj.remove("_backupMeta");
         obj.insert("id".into(), Value::String(masala_id.to_string()));
     }
+
+    // Automatically save a safety checkpoint of the live Mas'alah before restoring
+    let _ = create_masala_backup_with_opts(
+        db,
+        masala_id,
+        Some("pre_restore"),
+        Some("حفظ تلقائي قبل الاستعادة"),
+        false,
+    );
+
     let tx = db.transaction()?;
     upsert_masala_in_open_db(&tx, &snap_val)?;
     tx.commit()?;
@@ -2175,5 +2671,81 @@ mod tests {
             "snap_other_2026-12-02_07-15-00.json",
             "note_1"
         ));
+    }
+
+    #[test]
+    fn snapshot_vault_supports_preview_pin_rename_delete_and_pre_restore_guard() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        initialize_schema(&conn).unwrap();
+
+        let tx = conn.transaction().unwrap();
+        upsert_masala_in_open_db(
+            &tx,
+            &json!({
+                "id": "m_snap_1",
+                "title": "الأصل الأول",
+                "plainText": "فقرة أولى مهمة في المسألة",
+                "content": { "type": "doc", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "فقرة أولى مهمة في المسألة" }] }] },
+                "updatedAt": "2026-12-09T01:00:00Z"
+            }),
+        )
+        .unwrap();
+        tx.commit().unwrap();
+
+        let snap = create_masala_backup_with_opts(
+            &conn,
+            "m_snap_1",
+            Some("manual"),
+            Some("نسخة مبدئية"),
+            false,
+        )
+        .unwrap();
+        let fname = snap["backupFilename"].as_str().unwrap().to_string();
+
+        // Update metadata (rename & pin)
+        update_masala_backup_meta_in_db(
+            &conn,
+            "m_snap_1",
+            &fname,
+            Some(Some("نسخة محققة ومثبتة")),
+            Some(true),
+        )
+        .unwrap();
+
+        // Pinned snapshot cannot be deleted directly
+        assert!(delete_masala_backup_in_db(&conn, "m_snap_1", &fname).is_err());
+
+        // Preview full payload without mutating live masala
+        let detail = get_masala_backup_in_db(&conn, "m_snap_1", &fname).unwrap();
+        assert_eq!(detail["summary"]["pinned"], true);
+        assert_eq!(detail["summary"]["label"], "نسخة محققة ومثبتة");
+        assert_eq!(detail["masala"]["plainText"], "فقرة أولى مهمة في المسألة");
+
+        // Mutate live masala, then restore -> automatically saves pre_restore checkpoint
+        let tx2 = conn.transaction().unwrap();
+        upsert_masala_in_open_db(
+            &tx2,
+            &json!({
+                "id": "m_snap_1",
+                "title": "تعديل عارض",
+                "plainText": "تم مسح الفقرة خطأً",
+                "content": { "type": "doc", "content": [] },
+                "updatedAt": "2026-12-09T02:00:00Z"
+            }),
+        )
+        .unwrap();
+        tx2.commit().unwrap();
+
+        let restored = restore_masala_backup_in_db(&mut conn, "m_snap_1", &fname).unwrap();
+        assert_eq!(restored["plainText"], "فقرة أولى مهمة في المسألة");
+
+        let all_for_masala = list_masala_backups_in_db(&conn, "m_snap_1").unwrap();
+        assert!(all_for_masala.iter().any(|s| s["reason"] == "pre_restore"));
+        let all_vault = list_all_snapshots_in_db(&conn, 50).unwrap();
+        assert!(!all_vault.is_empty());
+
+        // Unpin then delete safely
+        update_masala_backup_meta_in_db(&conn, "m_snap_1", &fname, None, Some(false)).unwrap();
+        delete_masala_backup_in_db(&conn, "m_snap_1", &fname).unwrap();
     }
 }

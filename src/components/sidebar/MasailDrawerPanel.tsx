@@ -24,6 +24,7 @@ import {
   ChevronUp,
   Clock,
   GripVertical,
+  Link2,
 } from 'lucide-react';
 import { Folder, Masala, SidebarView, AppSettings, WorkbenchEntry } from '../../types';
 import { FOLDER_COLORS } from './Sidebar';
@@ -58,6 +59,7 @@ interface MasailDrawerPanelProps {
   selectedFolderId: string | null;
   selectedTag: string | null;
   searchQuery: string;
+  diskSearchResults?: Masala[] | null;
   settings?: AppSettings;
   workbenchEntries?: WorkbenchEntry[];
   onToggleWorkbench?: (masalaId: string) => void;
@@ -68,6 +70,7 @@ interface MasailDrawerPanelProps {
   onCreateDraftMasala?: (opts?: { autoPaste?: boolean; pastedText?: string; asQuote?: boolean }) => void;
   onSelectView: (view: SidebarView, folderId?: string | null, tag?: string | null) => void;
   onMoveMasalaToFolder?: (masalaId: string, folderId: string | null) => void;
+  onToggleSecondaryFolder?: (masalaId: string, folderId: string) => void;
   onToggleFavorite?: (masalaId: string, nextFav: boolean) => void;
   onRestoreMasala: (id: string) => void;
   onPermanentDeleteMasala: (id: string) => void;
@@ -85,6 +88,7 @@ export const MasailDrawerPanel: React.FC<MasailDrawerPanelProps> = React.memo(({
   selectedFolderId,
   selectedTag,
   searchQuery,
+  diskSearchResults,
   settings,
   workbenchEntries = [],
   onToggleWorkbench,
@@ -95,6 +99,7 @@ export const MasailDrawerPanel: React.FC<MasailDrawerPanelProps> = React.memo(({
   onCreateDraftMasala,
   onSelectView,
   onMoveMasalaToFolder,
+  onToggleSecondaryFolder,
   onToggleFavorite,
   onRestoreMasala,
   onPermanentDeleteMasala,
@@ -190,8 +195,9 @@ export const MasailDrawerPanel: React.FC<MasailDrawerPanelProps> = React.memo(({
         searchQuery,
         sortBy,
         manualOrderIds,
+        diskSearchResults,
       }),
-    [masail, folders, activeView, selectedFolderId, selectedTag, searchQuery, sortBy, manualOrderIds]
+    [masail, folders, activeView, selectedFolderId, selectedTag, searchQuery, sortBy, manualOrderIds, diskSearchResults]
   );
 
   const canDragMasail = activeView !== 'trash' && activeView !== 'recent';
@@ -1081,6 +1087,21 @@ export const MasailDrawerPanel: React.FC<MasailDrawerPanelProps> = React.memo(({
                       <span aria-hidden="true">·</span>
                     </>
                   )}
+                  {Array.isArray(m.secondaryFolderIds) && m.secondaryFolderIds.length > 0 && (
+                    <>
+                      <span
+                        title={m.secondaryFolderIds
+                          .map((fid) => folderMap.get(fid)?.name)
+                          .filter(Boolean)
+                          .join('، ')}
+                        className="inline-flex items-center gap-0.5 text-[10.5px] text-teal-700 font-bold shrink-0"
+                      >
+                        <Link2 size={10.5} />
+                        <span>+{m.secondaryFolderIds.length}</span>
+                      </span>
+                      <span aria-hidden="true">·</span>
+                    </>
+                  )}
                   <span className="whitespace-nowrap">{words} كلمة</span>
                   <span aria-hidden="true">·</span>
                   <span className="whitespace-nowrap">{dateLabel}</span>
@@ -1092,36 +1113,68 @@ export const MasailDrawerPanel: React.FC<MasailDrawerPanelProps> = React.memo(({
                   )}
                 </div>
 
-                {/* Inline Move Folder Picker */}
+                {/* Inline Move & Shared Folders Picker */}
                 {movingMasalaId === m.id && (
                   <div
                     onClick={(e) => e.stopPropagation()}
-                    className="mt-2 pt-2 border-t border-stone-200/80 flex items-center gap-1.5"
+                    className="mt-2 pt-2 border-t border-stone-200/80 space-y-2"
                   >
-                    <span className="text-xs font-bold text-stone-600 shrink-0">نقل إلى:</span>
-                    <select
-                      value={m.folderId || ''}
-                      onChange={(e) => {
-                        onMoveMasalaToFolder?.(m.id, e.target.value || null);
-                        setMovingMasalaId(null);
-                      }}
-                      className="flex-1 text-xs font-bold bg-white border border-amber-300 rounded-lg px-2 py-1 text-stone-800"
-                    >
-                      <option value="">(عام بدون مجلد)</option>
-                      {folders.map((f) => (
-                        <option key={f.id} value={f.id}>
-                          {f.parentId ? '  ↳ ' : ''}
-                          {f.name}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      onClick={() => setMovingMasalaId(null)}
-                      className="text-xs font-bold text-stone-500 hover:text-stone-800 px-1 cursor-pointer"
-                    >
-                      ✕
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-bold text-stone-600 shrink-0">الرئيسي:</span>
+                      <select
+                        value={m.folderId || ''}
+                        onChange={(e) => {
+                          onMoveMasalaToFolder?.(m.id, e.target.value || null);
+                        }}
+                        className="flex-1 text-xs font-bold bg-white border border-amber-300 rounded-lg px-2 py-1 text-stone-800"
+                      >
+                        <option value="">(عام بدون مجلد)</option>
+                        {folders.map((f) => (
+                          <option key={f.id} value={f.id}>
+                            {f.parentId ? '  ↳ ' : ''}
+                            {f.name}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => setMovingMasalaId(null)}
+                        className="text-xs font-bold text-stone-500 hover:text-stone-800 px-1 cursor-pointer"
+                      >
+                        ✕
+                      </button>
+                    </div>
+
+                    {onToggleSecondaryFolder && folders.length > 1 && (
+                      <div className="space-y-1">
+                        <span className="text-[10.5px] font-semibold text-stone-500 flex items-center gap-1">
+                          <Link2 size={10.5} className="text-teal-600" />
+                          <span>مشاركة المسألة في مجلدات أخرى أيضاً:</span>
+                        </span>
+                        <div className="flex flex-wrap gap-1">
+                          {folders
+                            .filter((f) => f.id !== m.folderId)
+                            .map((f) => {
+                              const isShared = Array.isArray(m.secondaryFolderIds) && m.secondaryFolderIds.includes(f.id);
+                              return (
+                                <button
+                                  key={f.id}
+                                  type="button"
+                                  data-testid={`masala-share-folder-${m.id}-${f.id}`}
+                                  onClick={() => onToggleSecondaryFolder(m.id, f.id)}
+                                  className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold border transition-colors cursor-pointer ${
+                                    isShared
+                                      ? 'bg-teal-50 border-teal-400 text-teal-900'
+                                      : 'bg-white border-stone-200 text-stone-600 hover:border-teal-300 hover:text-teal-800'
+                                  }`}
+                                >
+                                  {isShared ? `✓ ${f.name}` : `+ ${f.name}`}
+                                </button>
+                              );
+                            })}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 

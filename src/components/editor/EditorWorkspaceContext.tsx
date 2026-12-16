@@ -8,6 +8,7 @@ export interface MasalaLinkTargetAnchor {
   targetLabel?: string;
   targetBlockIndex?: number | null;
   targetBlockText?: string;
+  targetToggleId?: string;
 }
 
 export function scheduleMasalaTargetJump(
@@ -16,6 +17,7 @@ export function scheduleMasalaTargetJump(
 ): void {
   if (typeof window === 'undefined' || !masalaId || !anchor) return;
   const hasTarget =
+    Boolean(anchor.targetToggleId && anchor.targetToggleId.trim()) ||
     Boolean(anchor.targetBlockText && anchor.targetBlockText.trim()) ||
     Boolean(anchor.targetLabel && anchor.targetLabel.trim()) ||
     (typeof anchor.targetBlockIndex === 'number' && anchor.targetBlockIndex >= 0);
@@ -28,10 +30,21 @@ export function scheduleMasalaTargetJump(
     targetBlockIndex:
       typeof anchor.targetBlockIndex === 'number' ? anchor.targetBlockIndex : undefined,
     targetBlockText: anchor.targetBlockText || '',
+    targetToggleId: anchor.targetToggleId || '',
     ts: Date.now(),
   };
   (window as any).__aljamiPendingBlockJump = payload;
   window.dispatchEvent(new CustomEvent('jami-jump-to-block', { detail: payload }));
+}
+
+export interface PdfReaderLaunchRequest {
+  filePath: string;
+  displayName: string;
+  page?: number | null;
+  pdfPageCount?: number | null;
+  mode?: 'split' | 'modal';
+  nodePos?: number;
+  bookmarks?: Array<{ id: string; page?: number; label: string; note?: string }>;
 }
 
 export interface EditorWorkspaceContextValue {
@@ -43,6 +56,7 @@ export interface EditorWorkspaceContextValue {
   onOpenInNewTab?: (id: string) => void;
   onOpenInSplitView?: (id: string) => void;
   onEditDateChip?: (attrs: DateChipAttributes, pos: number, anchorRect: DOMRect) => void;
+  onOpenPdfReader?: (req: PdfReaderLaunchRequest) => void;
 }
 
 const defaultValue: EditorWorkspaceContextValue = {

@@ -1062,7 +1062,12 @@ export async function ensureDailyAutoBackup(
   backups: AutoBackupInfo[];
 }> {
   const targetVault = await ensureVaultSubdirs(vaultPath);
-  openVaultDatabase(targetVault);
+  const db = openVaultDatabase(targetVault);
+  const checkRow = db.prepare('PRAGMA quick_check(1)').get() as Record<string, any> | undefined;
+  const checkResult = checkRow ? String(Object.values(checkRow)[0] || '').toLowerCase() : '';
+  if (checkResult !== 'ok') {
+    throw createVaultStatusError('فشل فحص سلامة قاعدة البيانات قبل النسخ الاحتياطي التلقائي', 500);
+  }
 
   const now =
     options?.now instanceof Date && !Number.isNaN(options.now.getTime()) ? options.now : new Date();

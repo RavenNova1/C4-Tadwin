@@ -12,8 +12,12 @@ import {
   Quote,
   BookOpen,
 } from 'lucide-react';
-import { MasalaLinkCandidate } from '../../utils/crossLinkHelpers';
-import { DocumentSectionSummary, LinkableBlockItem } from '../../utils/sectionTransclusionHelpers';
+import { MasalaLinkCandidate, normalizeArabicForLink } from '../../utils/crossLinkHelpers';
+import {
+  DocumentSectionSummary,
+  DocMatchFingerprints,
+  LinkableBlockItem,
+} from '../../utils/sectionTransclusionHelpers';
 
 export type WikiTargetPickerTab = 'all' | 'sections' | 'blocks';
 
@@ -31,13 +35,14 @@ interface MasalaLinkPopoverProps {
   activeSectionMasala?: MasalaLinkCandidate | null;
   sections?: DocumentSectionSummary[];
   blocks?: LinkableBlockItem[];
+  currentDocFingerprints?: DocMatchFingerprints;
   targetTab?: WikiTargetPickerTab;
   onChangeTargetTab?: (tab: WikiTargetPickerTab) => void;
   loadingSections?: boolean;
   sectionSelectedIndex?: number;
   onHoverSectionIndex?: (index: number) => void;
   onEnterSectionPicker?: (candidate: MasalaLinkCandidate) => void;
-  onSelectSection?: (candidate: MasalaLinkCandidate, sectionTitle: string) => void;
+  onSelectSection?: (candidate: MasalaLinkCandidate, sectionTitle: string, toggleId?: string) => void;
   onSelectBlockLink?: (candidate: MasalaLinkCandidate, block: LinkableBlockItem) => void;
   onSelectFullLink?: (candidate: MasalaLinkCandidate) => void;
   onBackToMasalas?: () => void;
@@ -57,6 +62,7 @@ export const MasalaLinkPopover: React.FC<MasalaLinkPopoverProps> = ({
   activeSectionMasala = null,
   sections = [],
   blocks = [],
+  currentDocFingerprints,
   targetTab = 'all',
   onChangeTargetTab,
   loadingSections = false,
@@ -88,8 +94,8 @@ export const MasalaLinkPopover: React.FC<MasalaLinkPopoverProps> = ({
 
   const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1200;
   const viewportH = typeof window !== 'undefined' ? window.innerHeight : 800;
-  const popoverW = 376;
-  const popoverMaxH = 340;
+  const popoverW = inSectionMode ? 456 : 396;
+  const popoverMaxH = inSectionMode ? 400 : 340;
 
   let left = position.left;
   if (left + popoverW > viewportW - 16) {
@@ -203,10 +209,10 @@ export const MasalaLinkPopover: React.FC<MasalaLinkPopoverProps> = ({
       )}
 
       {/* Results List */}
-      <div ref={listRef} className="max-h-[276px] overflow-y-auto py-1">
+      <div ref={listRef} className="max-h-[324px] overflow-y-auto py-1.5 px-1.5 space-y-1">
         {inSectionMode && activeSectionMasala ? (
           loadingSections ? (
-            <div className="px-4 py-6 text-center text-xs text-stone-400">
+            <div className="px-4 py-8 text-center text-xs text-stone-400">
               جارٍ قراءة عناوين وأسطر المسألة...
             </div>
           ) : (
@@ -224,10 +230,10 @@ export const MasalaLinkPopover: React.FC<MasalaLinkPopoverProps> = ({
                     onSelectSection?.(activeSectionMasala, '');
                   }
                 }}
-                className={`w-full text-right px-3 py-2 flex items-center justify-between gap-2 transition-colors border-r-2 cursor-pointer ${
+                className={`w-full text-right px-3 py-2 rounded-lg flex items-center justify-between gap-2 transition-colors border cursor-pointer ${
                   sectionSelectedIndex === 0
-                    ? 'bg-teal-50/80 border-teal-600 text-teal-900'
-                    : 'bg-white border-transparent hover:bg-stone-50 text-stone-800'
+                    ? 'bg-teal-50/85 border-teal-400/80 text-teal-900'
+                    : 'bg-stone-50/60 border-stone-200/70 hover:bg-stone-100/70 text-stone-800'
                 }`}
               >
                 <span className="text-xs font-bold flex items-center gap-1.5">
@@ -240,7 +246,7 @@ export const MasalaLinkPopover: React.FC<MasalaLinkPopoverProps> = ({
                     {isEmbedMode ? 'تضمين مقدمة المسألة (بداية البحث)' : 'ربط بالمسألة كاملة (أعلى الصفحة)'}
                   </span>
                 </span>
-                <span className="text-[10px] text-stone-400 shrink-0">
+                <span className="text-[10.5px] text-stone-500 shrink-0">
                   {isEmbedMode ? 'كامل البداية' : 'رابط عام'}
                 </span>
               </button>
@@ -248,39 +254,64 @@ export const MasalaLinkPopover: React.FC<MasalaLinkPopoverProps> = ({
               {shownSections.map((sec, sIdx) => {
                 const idx = sIdx + 1;
                 const isSelected = sectionSelectedIndex === idx;
+                const isExactDocMatch = Boolean(
+                  currentDocFingerprints &&
+                    ((sec.toggleId && currentDocFingerprints.toggleIds.has(sec.toggleId)) ||
+                      currentDocFingerprints.normalizedTexts.has(normalizeArabicForLink(sec.title)))
+                );
                 return (
                   <button
                     key={`${sec.kind}-${sec.index}-${sec.title}`}
                     type="button"
                     data-idx={idx}
                     data-testid={`masala-section-option-${sIdx}`}
+                    data-exact-match={isExactDocMatch ? 'true' : 'false'}
                     onMouseEnter={() => onHoverSectionIndex?.(idx)}
-                    onClick={() => onSelectSection?.(activeSectionMasala, sec.title)}
-                    className={`w-full text-right px-3 py-2 flex flex-col gap-0.5 transition-colors border-r-2 cursor-pointer ${
-                      isSelected
-                        ? 'bg-teal-50/80 border-teal-600'
-                        : 'bg-white border-transparent hover:bg-stone-50'
+                    onClick={() => onSelectSection?.(activeSectionMasala, sec.title, sec.toggleId)}
+                    className={`w-full text-right p-2.5 rounded-xl flex flex-col gap-1 transition-colors border cursor-pointer ${
+                      isExactDocMatch
+                        ? isSelected
+                          ? 'bg-emerald-100/80 border-emerald-500 ring-1 ring-emerald-400/50'
+                          : 'bg-emerald-50/85 border-emerald-300/85 hover:bg-emerald-100/70'
+                        : isSelected
+                          ? 'bg-teal-50/85 border-teal-400/85'
+                          : 'bg-white border-stone-200/70 hover:bg-stone-50'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span
-                        className={`text-xs font-bold truncate flex items-center gap-1.5 ${
-                          isSelected ? 'text-teal-900' : 'text-stone-800'
+                        className={`text-[12.5px] font-bold flex items-center gap-1.5 min-w-0 ${
+                          isExactDocMatch
+                            ? 'text-emerald-950'
+                            : isSelected
+                              ? 'text-teal-900'
+                              : 'text-stone-900'
                         }`}
                       >
                         {sec.kind === 'toggle' ? (
-                          <ChevronDownSquare className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                          <ChevronDownSquare
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              isExactDocMatch ? 'text-emerald-700' : 'text-sky-600'
+                            }`}
+                          />
                         ) : (
                           <Heading2 className="w-3.5 h-3.5 text-amber-700 shrink-0" />
                         )}
                         <span className="truncate">{sec.title}</span>
                       </span>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-stone-100 text-stone-500 shrink-0">
-                        {sec.kind === 'toggle' ? 'مطوية' : `H${sec.level}`}
-                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {isExactDocMatch && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-emerald-700 text-white text-[9.5px] font-bold">
+                            مطابق هنا
+                          </span>
+                        )}
+                        <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-stone-100 text-stone-600 font-semibold">
+                          {sec.kind === 'toggle' ? 'مطوية' : `عنوان H${sec.level}`}
+                        </span>
+                      </div>
                     </div>
                     {sec.previewText && (
-                      <p className="text-[10.5px] text-stone-500 line-clamp-1 pr-5">
+                      <p className="text-[11.5px] text-stone-600 line-clamp-2 leading-relaxed pr-5">
                         {sec.previewText}
                       </p>
                     )}
@@ -290,12 +321,24 @@ export const MasalaLinkPopover: React.FC<MasalaLinkPopoverProps> = ({
 
               {shownBlocks.length > 0 && (
                 <>
-                  <div className="px-3 pt-2 pb-1 text-[10px] font-bold text-stone-400 border-t border-stone-100 mt-1">
-                    الأسطر والفقرات ({shownBlocks.length})
+                  <div className="px-2 pt-2 pb-1 text-[11px] font-bold text-stone-500 flex items-center justify-between">
+                    <span>الأسطر والفقرات ({shownBlocks.length})</span>
+                    {currentDocFingerprints && (
+                      <span className="text-[10px] font-medium text-emerald-700">
+                        الأسطر المطابقة لمسألتك الحالية ملوّنة بالأخضر
+                      </span>
+                    )}
                   </div>
                   {shownBlocks.map((blk, bIdx) => {
                     const idx = 1 + shownSections.length + bIdx;
                     const isSelected = sectionSelectedIndex === idx;
+                    const isExactDocMatch = Boolean(
+                      currentDocFingerprints &&
+                        ((blk.toggleId && currentDocFingerprints.toggleIds.has(blk.toggleId)) ||
+                          currentDocFingerprints.normalizedTexts.has(
+                            normalizeArabicForLink(blk.text)
+                          ))
+                    );
                     const KindIcon =
                       blk.kind === 'quote'
                         ? Quote
@@ -306,37 +349,79 @@ export const MasalaLinkPopover: React.FC<MasalaLinkPopoverProps> = ({
                             : blk.kind === 'toggle'
                               ? ChevronDownSquare
                               : Pilcrow;
+                    const kindArabic =
+                      blk.kind === 'toggle'
+                        ? 'مطوية'
+                        : blk.kind === 'heading'
+                          ? 'عنوان'
+                          : blk.kind === 'quote'
+                            ? 'نقل'
+                            : blk.kind === 'verse'
+                              ? 'آية'
+                              : blk.kind === 'listItem'
+                                ? 'عنصر'
+                                : 'فقرة';
                     return (
                       <button
                         key={`blk-${blk.blockIndex}`}
                         type="button"
                         data-idx={idx}
                         data-testid={`masala-block-option-${bIdx}`}
+                        data-exact-match={isExactDocMatch ? 'true' : 'false'}
                         onMouseEnter={() => onHoverSectionIndex?.(idx)}
                         onClick={() => onSelectBlockLink?.(activeSectionMasala, blk)}
-                        className={`w-full text-right px-3 py-1.5 flex flex-col gap-0.5 transition-colors border-r-2 cursor-pointer ${
-                          isSelected
-                            ? 'bg-amber-50/90 border-amber-600'
-                            : 'bg-white border-transparent hover:bg-stone-50'
+                        className={`w-full text-right p-2.5 rounded-xl flex flex-col gap-1.5 transition-colors border cursor-pointer ${
+                          isExactDocMatch
+                            ? isSelected
+                              ? 'bg-emerald-100/85 border-emerald-500 ring-1 ring-emerald-400/50'
+                              : 'bg-emerald-50/85 border-emerald-300/85 hover:bg-emerald-100/75'
+                            : isSelected
+                              ? 'bg-amber-50/90 border-amber-400'
+                              : 'bg-[#FFFEFC] border-stone-200/75 hover:bg-stone-50/90'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span
-                            className={`text-[11.5px] font-semibold line-clamp-1 flex items-center gap-1.5 ${
-                              isSelected ? 'text-amber-950' : 'text-stone-800'
+                        <div className="flex items-start justify-between gap-2">
+                          <div
+                            className={`text-[12.5px] font-semibold leading-relaxed line-clamp-2 flex items-start gap-1.5 min-w-0 ${
+                              isExactDocMatch
+                                ? 'text-emerald-950'
+                                : isSelected
+                                  ? 'text-amber-950'
+                                  : 'text-stone-800'
                             }`}
                           >
-                            <KindIcon className="w-3 h-3 text-amber-700/80 shrink-0" />
-                            <span className="truncate">{blk.text}</span>
-                          </span>
-                          <span className="text-[9.5px] font-mono text-stone-400 shrink-0">
-                            #{blk.blockIndex + 1}
-                          </span>
+                            <KindIcon
+                              className={`w-3.5 h-3.5 mt-1 shrink-0 ${
+                                isExactDocMatch ? 'text-emerald-700' : 'text-amber-700/80'
+                              }`}
+                            />
+                            <span>{blk.text}</span>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {isExactDocMatch && (
+                              <span className="px-1.5 py-0.5 rounded-md bg-emerald-700 text-white text-[9.5px] font-bold">
+                                مطابق هنا
+                              </span>
+                            )}
+                            <span className="px-1.5 py-0.5 rounded-md bg-stone-100 text-stone-600 text-[10px] font-semibold">
+                              {kindArabic}
+                            </span>
+                          </div>
                         </div>
-                        {blk.sectionContext && (
-                          <p className="text-[10px] text-stone-400 truncate pr-4">
-                            في: {blk.sectionContext}
-                          </p>
+
+                        {(blk.bodyPreview || blk.sectionContext) && (
+                          <div className="pr-5 space-y-0.5">
+                            {blk.bodyPreview && (
+                              <p className="text-[11px] text-stone-600 leading-relaxed line-clamp-2">
+                                {blk.bodyPreview}
+                              </p>
+                            )}
+                            {blk.sectionContext && (
+                              <p className="text-[10.5px] font-medium text-stone-400 truncate">
+                                في قسم: {blk.sectionContext}
+                              </p>
+                            )}
+                          </div>
                         )}
                       </button>
                     );

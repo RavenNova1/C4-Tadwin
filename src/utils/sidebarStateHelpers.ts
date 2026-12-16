@@ -446,6 +446,69 @@ export function reorderMasailIds(
 /**
  * Filters and sorts Masail for a given sidebar view / folder / tag / search query.
  */
+/**
+ * Returns every distinct folder ID a Masala belongs to (`folderId` first, then `secondaryFolderIds`).
+ */
+export function getMasalaAllFolderIds(
+  masala: Pick<Masala, 'folderId' | 'secondaryFolderIds'>
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  if (masala.folderId && typeof masala.folderId === 'string') {
+    seen.add(masala.folderId);
+    out.push(masala.folderId);
+  }
+  if (Array.isArray(masala.secondaryFolderIds)) {
+    for (const fid of masala.secondaryFolderIds) {
+      if (typeof fid === 'string' && fid && !seen.has(fid)) {
+        seen.add(fid);
+        out.push(fid);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Returns true if the Masala appears in any of the `allowedFolderIds` (primary OR shared secondary folders).
+ */
+export function doesMasalaBelongToFolder(
+  masala: Pick<Masala, 'folderId' | 'secondaryFolderIds'>,
+  allowedFolderIds: Set<string>
+): boolean {
+  return getMasalaAllFolderIds(masala).some((fid) => allowedFolderIds.has(fid));
+}
+
+/**
+ * Toggles a folder in a Masala's `secondaryFolderIds` (or clears/switches cleanly without deleting).
+ */
+export function toggleMasalaSecondaryFolder(
+  masala: Pick<Masala, 'folderId' | 'secondaryFolderIds'>,
+  targetFolderId: string
+): string[] {
+  const cleanTarget = (targetFolderId || '').trim();
+  const current = Array.isArray(masala.secondaryFolderIds)
+    ? masala.secondaryFolderIds.filter((f) => typeof f === 'string' && f && f !== masala.folderId)
+    : [];
+  if (!cleanTarget || cleanTarget === masala.folderId) {
+    return Array.from(new Set(current));
+  }
+  if (current.includes(cleanTarget)) {
+    return current.filter((f) => f !== cleanTarget);
+  }
+  return Array.from(new Set([...current, cleanTarget]));
+}
+
+export function normalizeArabicSearchQuery(str: string): string {
+  return (str || '')
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .trim()
+    .toLowerCase();
+}
+
 export function filterAndSortMasail(params: {
   masail: Masala[];
   folders: Folder[];
@@ -455,6 +518,7 @@ export function filterAndSortMasail(params: {
   searchQuery: string;
   sortBy: MasalaSortMode;
   manualOrderIds?: readonly string[];
+  diskSearchResults?: Masala[] | null;
 }): Masala[] {
   const {
     masail,
@@ -465,12 +529,22 @@ export function filterAndSortMasail(params: {
     searchQuery,
     sortBy,
     manualOrderIds,
+    diskSearchResults,
   } = params;
   const { folderChildrenMap } = buildFolderMaps(folders);
   const targetFolderIds = selectedFolderId
     ? collectDescendantFolderIds(selectedFolderId, folderChildrenMap)
     : null;
-  const q = (searchQuery || '').trim().toLowerCase();
+  const q = normalizeArabicSearchQuery(searchQuery || '');
+
+  const diskMatchMap = new Map<string, Masala>();
+  const diskRankMap = new Map<string, number>();
+  if (q && Array.isArray(diskSearchResults)) {
+    diskSearchResults.forEach((item, idx) => {
+      diskMatchMap.set(item.id, item);
+      diskRankMap.set(item.id, idx);
+    });
+  }
 
   const manualIndex =
     sortBy === 'manual' && Array.isArray(manualOrderIds) && manualOrderIds.length > 0
@@ -489,22 +563,39 @@ export function filterAndSortMasail(params: {
         if (activeView === 'favorites') {
           if (!m.isFavorite) return false;
         } else if (activeView === 'folder') {
-          if (!targetFolderIds || !m.folderId || !targetFolderIds.has(m.folderId)) return false;
+          if (!targetFolderIds || !doesMasalaBelongToFolder(m, targetFolderIds)) return false;
         } else if (activeView === 'tag') {
           if (!m.tags || !m.tags.includes(selectedTag || '')) return false;
         }
       }
 
       if (q) {
-        const matchTitle = (m.title || '').toLowerCase().includes(q);
-        const matchContent = (m.plainText || '').toLowerCase().includes(q);
-        const matchTags = (m.tags || []).some((t) => t.toLowerCase().includes(q));
+        if (diskMatchMap.has(m.id)) return true;
+        const matchTitle = normalizeArabicSearchQuery(m.title || '').includes(q);
+        const matchContent = normalizeArabicSearchQuery(m.plainText || '').includes(q);
+        const matchTags = (m.tags || []).some((t) =>
+          normalizeArabicSearchQuery(t).includes(q)
+        );
         return matchTitle || matchContent || matchTags;
       }
 
       return true;
     })
+    .map((m) => {
+      const diskItem = diskMatchMap.get(m.id);
+      if (diskItem && diskItem.plainText) {
+        return { ...m, plainText: diskItem.plainText };
+      }
+      return m;
+    })
     .sort((a, b) => {
+      if (q && diskRankMap.size > 0) {
+        const ra = diskRankMap.get(a.id);
+        const rb = diskRankMap.get(b.id);
+        if (ra !== undefined && rb !== undefined) return ra - rb;
+        if (ra !== undefined) return -1;
+        if (rb !== undefined) return 1;
+      }
       if (activeView === 'recent') {
         return (
           new Date(getEffectiveEditTimestamp(b)).getTime() -

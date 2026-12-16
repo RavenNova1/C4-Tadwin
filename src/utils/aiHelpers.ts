@@ -43,34 +43,15 @@ export const AI_PROVIDER_PRESETS: Record<
     id: 'gemini',
     label: 'Google Gemini / Cloud',
     shortLabel: 'Gemini Cloud',
-    defaultEndpoint: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    defaultEndpoint: 'https://generativelanguage.googleapis.com/v1beta',
     isLocal: false,
     requiresApiKey: true,
-    description: 'نماذج Google Gemini السحابية عبر واجهة OpenAI المتوافقة',
+    description: 'نماذج Google Gemini السحابية السريعة عبر Google AI API',
   },
 };
 
-export const DEFAULT_AI_SYSTEM_PROMPT = `أنت «المساعد العلمي والباحث الذكي» المدمج داخل تطبيق «جامع المسائل وحافظ الصحابة».
-مهمتك مساعدة طالب العلم والباحث الشرعي بأمانة علمية دقيقة، ومنهجية تحقيق رصينة، ولغة عربية فصيحة واضحة.
-
-القواعد العلمية الصارمة:
-1. التزم بالأمانة العلمية: لا تخترع أسانيد أو أرقام صفحات أو نصوصاً غير متيقنة؛ وإذا لم يتوفر النص الموثق فنبّه الباحث بوضوح.
-2. ميّز بين موضع الاتفاق وموضع النزاع، واذكر المذاهب والأدلة بإنصاف وترتيب منهجي.
-3. عند الحاجة لتنسيق مخرجات جاهزة للإدراج المباشر في محرر المسألة، استخدم وسوم المحرر الأصلية التالية حرفياً:
-   - قائمة مطوية (/toggle):
-     <details data-type="toggle"><summary>عنوان القائمة المطوية</summary><div class="toggle-content"><p>المحتوى الداخلي...</p></div></details>
-   - نقل موثّق بالمصدر (/quote):
-     <div data-type="scholarly-quote" data-source="اسم الكتاب والمؤلف والجزء والصفحة"><div class="scholarly-quote-content"><p>نص النقل المحقق...</p></div></div>
-   - فائدة نفيسة (/benefit):
-     <div data-type="callout" data-callout-type="benefit"><div class="callout-content"><p>نص الفائدة...</p></div></div>
-   - تنبيه محقق (/alert):
-     <div data-type="callout" data-callout-type="alert"><div class="callout-content"><p>نص التنبيه أو الاعتراض...</p></div></div>
-   - نقل وتحقيق الأئمة (/narration):
-     <div data-type="callout" data-callout-type="quote"><div class="callout-content"><p>نص النقل والتحقيق...</p></div></div>
-   - حاشية علمية (/footnote):
-     <span data-type="scholarly-footnote" data-id="fn_1" data-note="نص الحاشية والتوثيق">[1]</span>
-   - فاصل مباحث: <hr data-type="scholarly-divider">
-   - العناوين: <h2> و<h3> والفقرات <p>.`;
+export const DEFAULT_AI_SYSTEM_PROMPT = `أنت المساعد العلمي داخل تطبيق «جامع المسائل».
+أجب بلغة عربية فصيحة واضحة ومختصرة ومنظمة في نقاط، والتزم بالأمانة العلمية ولا تخترع أسانيد أو نصوصاً غير متيقنة.`;
 
 export const AI_PERSONA_PRESETS: Array<{
   id: string;
@@ -187,6 +168,8 @@ export function extractModelIdsFromPayload(payload: unknown): string[] {
     if (typeof raw !== 'string') return;
     let clean = raw.trim();
     if (!clean) return;
+    const lower = clean.toLowerCase();
+    if (lower.includes('embed') || lower.includes('bge-') || lower.includes('rerank')) return;
     if (clean.startsWith('models/')) {
       clean = clean.slice('models/'.length);
     }

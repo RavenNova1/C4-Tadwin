@@ -111,16 +111,16 @@ export const AutoDbBackupsCard: React.FC<AutoDbBackupsCardProps> = ({ onReloadVa
   return (
     <div
       data-testid="auto-db-backups-card"
-      className="p-5 rounded-2xl bg-slate-950 border border-slate-800 space-y-4"
+      className="p-5 rounded-2xl bg-[#E9E5DC] border border-[#D5CEC2] space-y-4"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1">
-          <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-teal-400 shrink-0" />
+          <h3 className="text-sm font-bold text-stone-900 flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-stone-600 shrink-0" />
             <span>النسخ الاحتياطي التلقائي لقاعدة البيانات</span>
           </h3>
-          <p className="text-xs text-slate-400 leading-relaxed max-w-2xl">
-            يُنشئ النظام تلقائياً نسخة يومية خفيفة لملف <code dir="ltr" className="text-teal-300 font-mono">aljami.db</code> فقط (دون نسخ ملفات الوسائط في <code dir="ltr" className="text-slate-300 font-mono">Attachments/</code>)، مع الاحتفاظ بآخر 5 نسخ دوّارة داخل مجلد <code dir="ltr" className="text-slate-300 font-mono">Backups/</code>.
+          <p className="text-[13px] text-stone-700 leading-relaxed leading-relaxed max-w-2xl">
+            يُنشئ النظام تلقائياً نسخة يومية خفيفة لملف <code dir="ltr" className="text-stone-800 font-mono bg-stone-200/60 px-1 py-0.5 rounded">aljami.db</code> فقط (دون نسخ ملفات الوسائط في <code dir="ltr" className="text-stone-700 font-mono bg-stone-200/60 px-1 py-0.5 rounded">Attachments/</code>)، مع الاحتفاظ بآخر 5 نسخ دوّارة داخل مجلد <code dir="ltr" className="text-stone-700 font-mono bg-stone-200/60 px-1 py-0.5 rounded">Backups/</code>.
           </p>
         </div>
 
@@ -130,7 +130,7 @@ export const AutoDbBackupsCard: React.FC<AutoDbBackupsCardProps> = ({ onReloadVa
             onClick={() => void refreshList()}
             disabled={loading}
             title="تحديث القائمة"
-            className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 transition cursor-pointer disabled:opacity-50"
+            className="p-2 rounded-lg bg-[#F5F2EB] hover:bg-[#E3DDD2] border border-[#CFC8BB] text-stone-600 transition cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
@@ -139,7 +139,7 @@ export const AutoDbBackupsCard: React.FC<AutoDbBackupsCardProps> = ({ onReloadVa
             data-testid="run-auto-backup-now-btn"
             onClick={() => void handleRunBackupNow()}
             disabled={runningNow}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-extrabold transition cursor-pointer disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-xs font-semibold transition cursor-pointer disabled:opacity-60"
           >
             {runningNow ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -156,8 +156,8 @@ export const AutoDbBackupsCard: React.FC<AutoDbBackupsCardProps> = ({ onReloadVa
           data-testid="auto-backup-notice"
           className={`px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 border ${
             notice.kind === 'success'
-              ? 'bg-emerald-950/60 border-emerald-800/80 text-emerald-300'
-              : 'bg-rose-950/60 border-rose-800/80 text-rose-300'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
           }`}
         >
           {notice.kind === 'success' ? (
@@ -170,12 +170,12 @@ export const AutoDbBackupsCard: React.FC<AutoDbBackupsCardProps> = ({ onReloadVa
       )}
 
       {loading && backups.length === 0 ? (
-        <div className="py-6 flex items-center justify-center gap-2 text-xs text-slate-400">
-          <Loader2 className="w-4 h-4 animate-spin text-teal-400" />
+        <div className="py-6 flex items-center justify-center gap-2 text-[13px] text-stone-700 leading-relaxed">
+          <Loader2 className="w-4 h-4 animate-spin text-stone-600" />
           <span>جارٍ قراءة النسخ التلقائية المحفوظة...</span>
         </div>
       ) : backups.length === 0 ? (
-        <div className="py-6 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-xl">
+        <div className="py-6 text-center text-[13px] text-stone-700 leading-relaxed border border-dashed border-stone-300 rounded-xl bg-[#F5F2EB]/60">
           لا توجد نسخ تلقائية محفوظة بعد. اضغط «نسخ احتياطي الآن» لإنشاء أول نسخة لقاعدة البيانات.
         </div>
       ) : (
@@ -188,36 +188,36 @@ export const AutoDbBackupsCard: React.FC<AutoDbBackupsCardProps> = ({ onReloadVa
               <div
                 key={item.filename}
                 data-testid={`auto-backup-row-${item.filename}`}
-                className="rounded-xl border border-slate-800/90 bg-slate-900/70 px-3.5 py-2.5 space-y-2"
+                className="rounded-xl border border-[#D5CEC2] bg-[#F5F2EB] px-3.5 py-2.5 space-y-2"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-8 h-8 rounded-lg bg-teal-950/80 border border-teal-800/60 text-teal-400 flex items-center justify-center shrink-0">
+                    <div className="w-8 h-8 rounded-lg bg-[#E3DDD2] border border-[#CFC8BB] text-stone-600 flex items-center justify-center shrink-0">
                       <HardDrive className="w-4 h-4" />
                     </div>
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span dir="ltr" className="text-xs font-mono font-bold text-slate-100 truncate">
+                        <span dir="ltr" className="text-xs font-mono font-bold text-stone-900 truncate">
                           {item.filename}
                         </span>
                         {idx === 0 && (
-                          <span className="px-1.5 py-0.5 rounded bg-teal-950 text-teal-300 border border-teal-800/70 text-[10px] font-bold">
+                          <span className="px-1.5 py-0.5 rounded bg-[#E3DDD2] text-stone-700 border border-[#CFC8BB] text-xs font-semibold">
                             الأحدث
                           </span>
                         )}
                         {item.filename.endsWith('.zst') && (
-                          <span className="px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800/70 text-[10px] font-bold">
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-semibold">
                             مضغوط Zstd
                           </span>
                         )}
                       </div>
-                      <div className="flex items-center gap-2 text-[11px] text-slate-400 mt-0.5">
+                      <div className="flex items-center gap-2 text-xs text-stone-600 mt-0.5">
                         <span className="inline-flex items-center gap-1">
                           <Clock className="w-3 h-3" />
                           <span>{formatArabicDateTime(item.createdAt)}</span>
                         </span>
                         <span>•</span>
-                        <span dir="ltr" className="font-mono text-slate-300">
+                        <span dir="ltr" className="font-mono text-stone-700">
                           {formatBytes(item.size)}
                         </span>
                       </div>
@@ -230,7 +230,7 @@ export const AutoDbBackupsCard: React.FC<AutoDbBackupsCardProps> = ({ onReloadVa
                       data-testid={`restore-auto-backup-btn-${item.filename}`}
                       disabled={Boolean(restoringFilename)}
                       onClick={() => setConfirmFilename(item.filename)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-amber-900/60 hover:text-amber-200 border border-slate-700 hover:border-amber-700/70 text-slate-200 text-xs font-bold transition cursor-pointer disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F5F2EB] hover:bg-amber-50 hover:text-amber-800 border border-[#CFC8BB] hover:border-amber-300 text-stone-700 text-xs font-semibold transition cursor-pointer disabled:opacity-50"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
                       <span>استعادة</span>
@@ -239,8 +239,8 @@ export const AutoDbBackupsCard: React.FC<AutoDbBackupsCardProps> = ({ onReloadVa
                 </div>
 
                 {isConfirming && (
-                  <div className="p-3 rounded-lg bg-amber-950/40 border border-amber-800/70 flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-[11.5px] text-amber-200 leading-relaxed">
+                  <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[13px] text-amber-900 leading-relaxed">
                       سيتم حفظ نسخة أمان تلقائية لقاعدة البيانات الحالية أولاً قبل الاستعادة من{' '}
                       <span dir="ltr" className="font-mono font-bold">
                         {item.filename}
@@ -252,7 +252,7 @@ export const AutoDbBackupsCard: React.FC<AutoDbBackupsCardProps> = ({ onReloadVa
                         type="button"
                         disabled={isRestoring}
                         onClick={() => setConfirmFilename(null)}
-                        className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer"
+                        className="px-2.5 py-1 rounded-md bg-[#F5F2EB] hover:bg-[#E3DDD2] border border-[#CFC8BB] text-stone-700 text-xs font-semibold cursor-pointer"
                       >
                         إلغاء
                       </button>
@@ -261,7 +261,7 @@ export const AutoDbBackupsCard: React.FC<AutoDbBackupsCardProps> = ({ onReloadVa
                         data-testid={`confirm-restore-auto-backup-${item.filename}`}
                         disabled={isRestoring}
                         onClick={() => void handleConfirmRestore(item.filename)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-amber-600 hover:bg-amber-500 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
                       >
                         {isRestoring ? (
                           <Loader2 className="w-3 h-3 animate-spin" />

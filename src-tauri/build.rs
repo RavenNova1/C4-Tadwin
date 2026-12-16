@@ -330,11 +330,16 @@ fn main() {
             && rel != "quran/quran.json"
             && rel != "sahabah/sahabah_data.json"
             && rel != "sahabah/tabiin_data.json"
+            && !rel.starts_with("assets/_aljami-empty-stub_")
     });
 
     let seed_dir = manifest_dir.join("../seed_vault");
     let mut seed_entries = Vec::new();
     collect_files(&seed_dir, &seed_dir, &mut seed_entries);
+    seed_entries.retain(|(rel, _)| {
+        let fname = rel.rsplit('/').next().unwrap_or(rel);
+        !fname.starts_with('.')
+    });
 
     let tiptap_dict = build_tiptap_dict(&seed_entries);
     fs::write(out_dir.join("tiptap_dict.bin"), tiptap_dict).unwrap();

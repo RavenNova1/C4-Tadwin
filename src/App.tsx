@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef, Suspense, lazy } from 'react';
 import { Masala, Folder, AppSettings, SidebarView, LightboxState, WorkbenchConfig, MainTabId } from './types';
 import { vaultService } from './services/vaultService';
+import { syncLocalFontsFromServer } from './utils/fontLoader';
 import { hostBridge } from './services/hostBridge';
 import { mergeRecordPatch, resolveMasalaSavePayload } from './utils/editorHelpers';
 import {
@@ -22,6 +23,7 @@ import {
   getNextDefaultMasalaTitle,
   DRAFT_FOLDER_ID,
   MasalaSortMode,
+  toggleMasalaSecondaryFolder,
 } from './utils/sidebarStateHelpers';
 import { DEFAULT_AI_SETTINGS } from './utils/aiHelpers';
 import {
@@ -31,9 +33,11 @@ import {
   sanitizeWorkbenchConfig,
 } from './utils/workbenchHelpers';
 import {
+  CURRENT_MAIN_TAB_ORDER_VERSION,
   DEFAULT_MAIN_TAB_ORDER,
   loadCachedSettingsFromStorage,
   mergeAppSettings,
+  migrateMainTabOrderSettings,
   reconcileDiskAndLocalSettings,
   reorderMainTabs,
   sanitizeMainTabOrder,
@@ -97,8 +101,14 @@ const GraphWorkspace = lazy(() =>
 const VibeVaultWorkspace = lazy(() =>
   import('./modules/vibevault/VibeVaultWorkspace').then((m) => ({ default: m.VibeVaultWorkspace }))
 );
+const MiscWorkspace = lazy(() =>
+  import('./modules/misc/MiscWorkspace').then((m) => ({ default: m.MiscWorkspace }))
+);
 const QuranTadabburWorkspace = lazy(() =>
   import('./modules/quran/QuranTadabburWorkspace').then((m) => ({ default: m.QuranTadabburWorkspace }))
+);
+const TilawaWorkspace = lazy(() =>
+  import('./modules/tilawa/TilawaWorkspace').then((m) => ({ default: m.TilawaWorkspace }))
 );
 const HadithWorkspace = lazy(() =>
   import('./modules/hadith/HadithWorkspace').then((m) => ({ default: m.HadithWorkspace }))
@@ -118,6 +128,11 @@ import {
   Network,
   Code2,
   ScrollText,
+  Headphones,
+  CalendarDays,
+  Minus,
+  Square,
+  X,
 } from 'lucide-react';
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -129,6 +144,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoSaveDelay: 1000,
   vaultPath: '',
   theme: 'dark',
+  compactWorkspaceMode: false,
   lowRamMode: false,
   // 1. Panel & Canvas Dimensions
   sidebarWidth: 320,
@@ -207,13 +223,16 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showGraphTab: true,
   showHadithTab: true,
   showQuranTab: true,
+  showTilawaTab: true,
   showSahabahTab: true,
   showBookmarksTab: true,
   showVibeVaultTab: true,
+  showMiscTab: true,
   hadithDefaultSearchScope: 'all',
   hadithInsertIncludeTakhreej: true,
   hadithCompareDiffDefault: true,
   mainTabOrder: [...DEFAULT_MAIN_TAB_ORDER],
+  mainTabOrderVersion: CURRENT_MAIN_TAB_ORDER_VERSION,
   showHeaderBackupButtons: true,
   showHeaderSpotlightButton: true,
   exportIncludeToc: true,
@@ -299,6 +318,10 @@ export default function App() {
     };
   }, [draggedHeaderTabId]);
 
+  useEffect(() => {
+    void syncLocalFontsFromServer();
+  }, []);
+
   // Spotlight Command Palette (with on-demand disk full-text search)
   const [isSpotlightOpen, setIsSpotlightOpen] = useState(false);
   const [spotlightQuery, setSpotlightQuery] = useState('');
@@ -317,9 +340,15 @@ export default function App() {
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [settings, setSettings] = useState<AppSettings>(
-    () => loadCachedSettingsFromStorage(DEFAULT_SETTINGS) ?? DEFAULT_SETTINGS
+  const [sidebarDiskResults, setSidebarDiskResults] = useState<Masala[] | null>(null);
+  const [isDesktopApp] = useState(() =>
+    typeof window !== 'undefined' && Boolean((window as any).__ALJAMI_RUST_DESKTOP__)
   );
+  const [isWindowMaximized, setIsWindowMaximized] = useState(true);
+  const [settings, setSettings] = useState<AppSettings>(() => {
+    const cached = loadCachedSettingsFromStorage(DEFAULT_SETTINGS);
+    return cached ? migrateMainTabOrderSettings(cached).settings : DEFAULT_SETTINGS;
+  });
   const [draftFocusTrigger, setDraftFocusTrigger] = useState(0);
 
   const [isSidebarOpen, setIsSidebarOpen] = useState(() =>
@@ -667,7 +696,7 @@ export default function App() {
       }
 
       const cachedLocal = loadCachedSettingsFromStorage(DEFAULT_SETTINGS);
-      const { settings: reconciledSettings, shouldSyncToDisk } = reconcileDiskAndLocalSettings(
+      const { settings: reconciledRaw, shouldSyncToDisk: rawShouldSync } = reconcileDiskAndLocalSettings(
         loadedSettingsResult?.settings,
         settingsDirtyBeforeHydrationRef.current ? settingsRef.current : cachedLocal,
         DEFAULT_SETTINGS,
@@ -676,6 +705,9 @@ export default function App() {
           dirtyBeforeHydration: settingsDirtyBeforeHydrationRef.current,
         }
       );
+      const { settings: reconciledSettings, migrated: tabOrderMigrated } =
+        migrateMainTabOrderSettings(reconciledRaw);
+      const shouldSyncToDisk = rawShouldSync || tabOrderMigrated;
       settingsHydratedRef.current = true;
       settingsRef.current = reconciledSettings;
       setSettings(reconciledSettings);
@@ -967,6 +999,43 @@ export default function App() {
     };
   }, [isSpotlightOpen, spotlightQuery]);
 
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (q.length < 2) {
+      setSidebarDiskResults(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      vaultService
+        .searchMasail(q)
+        .then((results) => {
+          if (!cancelled) {
+            setSidebarDiskResults(results);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setSidebarDiskResults(null);
+        });
+    }, 100);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [searchQuery]);
+
+  useEffect(() => {
+    if (!isDesktopApp) return;
+    fetch('/api/window/state')
+      .then((r) => r.json())
+      .then((d) => {
+        if (typeof d?.isMaximized === 'boolean') {
+          setIsWindowMaximized(d.isMaximized);
+        }
+      })
+      .catch(() => {});
+  }, [isDesktopApp]);
+
   // Global Keyboard & Navigation Shortcuts:
   // Ctrl+W Close tab | Ctrl+Shift+T Reopen closed tab | Ctrl+1..9 Tab jump | Alt+Shift+Arrows Move tab
   // Esc (when clean) / Mouse4 / Alt+Left -> Navigate Back | Mouse5 / Alt+Right -> Navigate Forward
@@ -1033,7 +1102,7 @@ export default function App() {
         }
       }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key.toLowerCase() === 'd' || e.code === 'KeyD')) {
-        if (activeTab === 'vibevault' || inPlainInput) return;
+        if (activeTab === 'vibevault' || activeTab === 'misc' || inPlainInput) return;
         e.preventDefault();
         createDraftRef.current();
         return;
@@ -1826,11 +1895,31 @@ export default function App() {
     setFolders(updatedFolders);
     await vaultService.saveFolders(updatedFolders);
 
-    masailRef.current = masailRef.current.map((m) =>
-      m.folderId && toDeleteIds.has(m.folderId) ? { ...m, folderId: null } : m
-    );
+    masailRef.current = masailRef.current.map((m) => {
+      const nextPrimary = m.folderId && toDeleteIds.has(m.folderId) ? null : m.folderId;
+      const hasSecondaryDeleted = Array.isArray(m.secondaryFolderIds) && m.secondaryFolderIds.some((id) => toDeleteIds.has(id));
+      if (nextPrimary === m.folderId && !hasSecondaryDeleted) return m;
+      return {
+        ...m,
+        folderId: nextPrimary,
+        ...(Array.isArray(m.secondaryFolderIds)
+          ? { secondaryFolderIds: m.secondaryFolderIds.filter((id) => !toDeleteIds.has(id)) }
+          : {}),
+      };
+    });
     setMasail((prev) =>
-      prev.map((m) => (m.folderId && toDeleteIds.has(m.folderId) ? { ...m, folderId: null } : m))
+      prev.map((m) => {
+        const nextPrimary = m.folderId && toDeleteIds.has(m.folderId) ? null : m.folderId;
+        const hasSecondaryDeleted = Array.isArray(m.secondaryFolderIds) && m.secondaryFolderIds.some((id) => toDeleteIds.has(id));
+        if (nextPrimary === m.folderId && !hasSecondaryDeleted) return m;
+        return {
+          ...m,
+          folderId: nextPrimary,
+          ...(Array.isArray(m.secondaryFolderIds)
+            ? { secondaryFolderIds: m.secondaryFolderIds.filter((id) => !toDeleteIds.has(id)) }
+            : {}),
+        };
+      })
     );
 
     if (selectedFolderId && toDeleteIds.has(selectedFolderId)) {
@@ -1840,7 +1929,25 @@ export default function App() {
   }, [folders, selectedFolderId]);
 
   const handleMoveMasalaToFolder = useCallback(async (masalaId: string, folderId: string | null) => {
-    await handleUpdateMasala({ folderId }, masalaId, { preserveUpdatedAt: true });
+    const existing = masailRef.current.find((m) => m.id === masalaId);
+    const cleanedSecondary = Array.isArray(existing?.secondaryFolderIds)
+      ? existing!.secondaryFolderIds.filter((id) => id && id !== folderId)
+      : undefined;
+    await handleUpdateMasala(
+      {
+        folderId,
+        ...(cleanedSecondary !== undefined ? { secondaryFolderIds: cleanedSecondary } : {}),
+      },
+      masalaId,
+      { preserveUpdatedAt: true }
+    );
+  }, [handleUpdateMasala]);
+
+  const handleToggleMasalaSecondaryFolder = useCallback(async (masalaId: string, targetFolderId: string) => {
+    const existing = masailRef.current.find((m) => m.id === masalaId);
+    if (!existing) return;
+    const nextSecondary = toggleMasalaSecondaryFolder(existing, targetFolderId);
+    await handleUpdateMasala({ secondaryFolderIds: nextSecondary }, masalaId, { preserveUpdatedAt: true });
   }, [handleUpdateMasala]);
 
   const handleSelectView = useCallback((view: SidebarView, folderId?: string | null, tag?: string | null) => {
@@ -2067,32 +2174,112 @@ export default function App() {
       {!(activeTab === 'jami3' && isReadingFocusMode) && settings.headerDensity !== 'hidden' && (
       <header
         id="app-top-header"
+        data-tauri-drag-region
+        onMouseDown={(e) => {
+          if (!isDesktopApp || e.button !== 0 || e.detail > 1) return;
+          const target = e.target as HTMLElement | null;
+          if (target?.closest('button, a, input, select, textarea, [role="tab"], [data-no-drag]')) {
+            return;
+          }
+          void fetch('/api/window/start-dragging', { method: 'POST' });
+        }}
+        onDoubleClick={(e) => {
+          if (!isDesktopApp) return;
+          const target = e.target as HTMLElement | null;
+          if (target?.closest('button, a, input, select, textarea, [role="tab"], [data-no-drag]')) {
+            return;
+          }
+          void fetch('/api/window/toggle-maximize', { method: 'POST' })
+            .then((r) => r.json())
+            .then((d) => {
+              if (typeof d?.isMaximized === 'boolean') setIsWindowMaximized(d.isMaximized);
+            })
+            .catch(() => {});
+        }}
         className={`${
-          settings.headerDensity === 'compact' ? 'h-10' : 'h-12'
-        } bg-[#171614] border-b border-stone-800/90 px-3 sm:px-4 flex items-center justify-between gap-3 z-30 shrink-0 select-none`}
+          settings.headerDensity === 'compact' ? 'h-10' : 'h-11'
+        } bg-[#171614] ${
+          activeTab === 'jami3' && settings.showOpenTabsBar !== false && openTabs.length > 0
+            ? 'border-b border-white/[0.04]'
+            : 'border-b border-stone-800/90'
+        } pl-2.5 sm:pl-3.5 ${
+          isDesktopApp ? 'pr-0' : 'pr-2.5 sm:pr-3.5'
+        } flex items-center justify-between gap-2 z-30 shrink-0 select-none`}
       >
-        {/* Right (RTL Start): Brand Lockup + Unified Navigation Tabs */}
-        <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0 flex-1">
+        {/* Right (RTL Start): Window Caption Controls + Settings + Brand Icon + Unified App Tabs Switcher */}
+        <div className="flex items-center h-full gap-1.5 shrink-0">
+          {isDesktopApp && (
+            <div
+              dir="ltr"
+              data-no-drag
+              className="flex items-center h-full ml-0.5 border-l border-white/[0.08]"
+            >
+              <button
+                type="button"
+                id="window-minimize-btn"
+                aria-label="تصغير النافذة"
+                title="تصغير"
+                onClick={() => void fetch('/api/window/minimize', { method: 'POST' })}
+                className="h-full w-10 inline-flex items-center justify-center text-stone-400 hover:text-white hover:bg-white/[0.10] transition-colors cursor-pointer"
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                id="window-maximize-btn"
+                aria-label={isWindowMaximized ? 'استعادة حجم النافذة' : 'تكبير النافذة'}
+                title={isWindowMaximized ? 'استعادة الحجم' : 'تكبير'}
+                onClick={() =>
+                  void fetch('/api/window/toggle-maximize', { method: 'POST' })
+                    .then((r) => r.json())
+                    .then((d) => {
+                      if (typeof d?.isMaximized === 'boolean') setIsWindowMaximized(d.isMaximized);
+                    })
+                    .catch(() => {})
+                }
+                className="h-full w-10 inline-flex items-center justify-center text-stone-400 hover:text-white hover:bg-white/[0.10] transition-colors cursor-pointer"
+              >
+                <Square className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                id="window-close-btn"
+                aria-label="إغلاق التطبيق"
+                title="إغلاق"
+                onClick={() => void fetch('/api/window/close', { method: 'POST' })}
+                className="h-full w-11 inline-flex items-center justify-center text-stone-400 hover:text-white hover:bg-rose-600 transition-colors cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          <button
+            id="header-settings-btn"
+            type="button"
+            data-no-drag
+            onClick={() => setActiveTab(activeTab === 'settings' ? 'jami3' : 'settings')}
+            aria-label="الإعدادات الشاملة"
+            className={`h-8 w-8 rounded-lg flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
+              activeTab === 'settings'
+                ? 'bg-white/[0.14] text-amber-400'
+                : 'text-stone-400 hover:text-white hover:bg-white/[0.08]'
+            }`}
+            title="الإعدادات الشاملة"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+
           <button
             type="button"
             onClick={() => setActiveTab('jami3')}
-            className="flex items-center gap-2 cursor-pointer shrink-0 group focus:outline-none"
+            className="flex items-center cursor-pointer shrink-0 group focus:outline-none"
             title="جامع المسائل وحافظ الصحابة"
           >
             <div className="w-7 h-7 rounded-lg bg-gradient-to-b from-amber-500 to-amber-700 ring-1 ring-inset ring-amber-300/30 flex items-center justify-center font-serif text-white font-bold text-sm shadow-xs group-hover:from-amber-400 group-hover:to-amber-600 transition-colors">
               ج
             </div>
-            <div className="hidden lg:flex items-baseline gap-2 whitespace-nowrap">
-              <span className="font-serif font-bold text-[15px] tracking-tight text-stone-100 group-hover:text-white transition-colors">
-                جامع المسائل
-              </span>
-              <span className="hidden 2xl:inline text-[11px] font-medium text-stone-500">
-                وحافظ الصحابة
-              </span>
-            </div>
           </button>
-
-          <div className="h-4 w-px bg-white/10 hidden lg:block shrink-0" />
 
           {/* Unified Architectural Tab Switcher — Directly Drag-and-Drop Reorderable */}
           <nav
@@ -2104,9 +2291,11 @@ export default function App() {
               .filter((tabId) => {
                 if (tabId === 'hadith') return settings.showHadithTab !== false;
                 if (tabId === 'quran') return settings.showQuranTab !== false;
+                if (tabId === 'tilawa') return settings.showTilawaTab !== false;
                 if (tabId === 'sahabah') return settings.showSahabahTab !== false;
                 if (tabId === 'bookmarks') return settings.showBookmarksTab !== false;
                 if (tabId === 'vibevault') return settings.showVibeVaultTab !== false;
+                if (tabId === 'misc') return settings.showMiscTab !== false;
                 return true;
               })
               .map((tabId) => {
@@ -2128,36 +2317,47 @@ export default function App() {
                   }
                 > = {
                   jami3: {
-                    label: 'جامع المسائل',
+                    label: 'المسائل',
                     title: 'جامع المسائل (اسحب لإعادة الترتيب)',
                     icon: BookOpen,
                   },
                   hadith: {
-                    label: 'الحديث والتخريج',
+                    label: 'أحاديث',
                     title: 'الحديث والتخريج — بحث الكتب التسعة والأسانيد والتراجم (اسحب لإعادة الترتيب)',
                     icon: ScrollText,
                   },
                   quran: {
-                    label: 'تدبر القرآن',
+                    label: 'التدبر',
                     title: 'تدبر القرآن الكريم — المصحف الشريف ومحرر التدبر (اسحب لإعادة الترتيب)',
                     icon: BookOpenCheck,
                   },
+                  tilawa: {
+                    label: 'تلاوة',
+                    title: 'تلاوة (Tilawa) — الخط الزمني لمقاطع الحفظ ودمج القراء (اسحب لإعادة الترتيب)',
+                    icon: Headphones,
+                  },
                   sahabah: {
-                    label: 'حافظ الصحابة',
+                    label: 'الصحابة',
                     title: 'حافظ الصحابة (اسحب لإعادة الترتيب)',
                     icon: Award,
                   },
                   bookmarks: {
-                    label: 'المكتبة والفواصل',
+                    label: 'المكتبة',
                     title: 'المكتبة والفواصل (اسحب لإعادة الترتيب)',
                     icon: Bookmark,
                   },
                   vibevault: {
-                    label: 'VibeVault',
-                    title: 'VibeVault v1.2.0 — Code Versions, Split Diff & Snippet Hub (اسحب لإعادة الترتيب)',
+                    label: 'Code',
+                    title: 'Code (VibeVault) — تتبع نسخ الأكواد ومقارنة الفروقات والمقتطفات (اسحب لإعادة الترتيب)',
                     icon: Code2,
                     ltrLabel: true,
                     accentBlue: true,
+                  },
+                  misc: {
+                    label: 'Misc',
+                    title: 'Misc — التقويم الهجري والميلادي والعدّادات والمسودة السريعة (اسحب لإعادة الترتيب)',
+                    icon: CalendarDays,
+                    ltrLabel: true,
                   },
                 };
 
@@ -2223,7 +2423,7 @@ export default function App() {
                     }}
                     aria-current={isActive ? 'page' : undefined}
                     title={tab.title}
-                    className={`relative flex items-center gap-1.5 px-2.5 sm:px-3 h-8 rounded-[9px] text-xs font-semibold transition-[background-color,color,opacity] duration-150 whitespace-nowrap shrink-0 cursor-pointer select-none ${
+                    className={`relative flex items-center gap-1 px-2 h-8 rounded-[9px] text-[11.5px] font-semibold transition-[background-color,color,opacity] duration-150 whitespace-nowrap shrink-0 cursor-pointer select-none ${
                       isDragging ? 'opacity-45' : 'opacity-100'
                     } ${
                       isActive
@@ -2271,75 +2471,11 @@ export default function App() {
           </nav>
         </div>
 
-        {/* Left (RTL End): Spotlight Command Trigger + Quiet Utility Actions */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          {settings.showHeaderSpotlightButton !== false && (
-            <button
-              id="header-spotlight-btn"
-              type="button"
-              onClick={() => setIsSpotlightOpen(true)}
-              className="flex items-center gap-2 h-8 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.10] border border-white/[0.09] hover:border-white/[0.16] text-stone-300 hover:text-white text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              title="البحث الشامل (Ctrl+K)"
-            >
-              <Search className="w-3.5 h-3.5 text-amber-400/90 shrink-0" />
-              <span className="hidden md:inline font-medium">بحث شامل</span>
-              <kbd
-                dir="ltr"
-                className="px-1.5 py-0.5 rounded bg-black/35 border border-white/10 text-[10px] font-mono text-stone-400 leading-none"
-              >
-                Ctrl+K
-              </kbd>
-            </button>
-          )}
-
-          {settings.showHeaderBackupButtons !== false && (
-            <>
-              <div className="h-4 w-px bg-white/10 mx-0.5 hidden sm:block shrink-0" />
-
-              <a
-                id="header-universal-backup-btn"
-                href="/api/backup/universal"
-                className="group flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-stone-300 hover:text-white hover:bg-white/[0.08] text-xs font-medium transition-colors whitespace-nowrap shrink-0"
-                title="تنزيل نسخة احتياطية شاملة ومطابقة 100% لنقلها لأي جهاز آخر (.ZIP)"
-              >
-                <Download className="w-3.5 h-3.5 text-emerald-400/80 group-hover:text-emerald-300 transition-colors shrink-0" />
-                <span className="hidden xl:inline">نسخ احتياطي</span>
-              </a>
-
-              <button
-                id="header-restore-backup-btn"
-                type="button"
-                onClick={() => setIsImportOpen(true)}
-                className="group flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-stone-300 hover:text-white hover:bg-white/[0.08] text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                title="استعادة أو استيراد نسخة احتياطية شاملة (.ZIP / .JSON / .TXT)"
-              >
-                <Upload className="w-3.5 h-3.5 text-sky-400/80 group-hover:text-sky-300 transition-colors shrink-0" />
-                <span className="hidden xl:inline">استعادة</span>
-              </button>
-            </>
-          )}
-
-          <div className="h-4 w-px bg-white/10 mx-0.5 shrink-0" />
-
-          <button
-            id="header-settings-btn"
-            type="button"
-            onClick={() => setActiveTab(activeTab === 'settings' ? 'jami3' : 'settings')}
-            aria-label="الإعدادات الشاملة"
-            className={`h-8 w-8 rounded-lg flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
-              activeTab === 'settings'
-                ? 'bg-white/[0.14] text-amber-400'
-                : 'text-stone-400 hover:text-white hover:bg-white/[0.08]'
-            }`}
-            title="الإعدادات الشاملة"
-          >
-            <Settings className="w-4 h-4" />
-          </button>
-        </div>
+        <div className="flex-1" />
       </header>
       )}
 
-      {/* Ultra-Slim Browser-Style Open Tabs Bar (~30px, directly below dark top header) */}
+      {/* 1b. OPEN MASA'IL TABS ROW (One layer below top bar, blended obsidian -> paper bridge) */}
       {activeTab === 'jami3' &&
         !isReadingFocusMode &&
         settings.showOpenTabsBar !== false &&
@@ -2418,6 +2554,7 @@ export default function App() {
                     selectedFolderId={selectedFolderId}
                     selectedTag={selectedTag}
                     searchQuery={searchQuery}
+                    diskSearchResults={sidebarDiskResults}
                     settings={settings}
                     workbenchEntries={activeWorkbenchConfig.entries}
                     onToggleWorkbench={handleToggleMasalaInWorkbench}
@@ -2428,6 +2565,7 @@ export default function App() {
                     onCreateDraftMasala={handleCreateDraftMasala}
                     onSelectView={handleSelectView}
                     onMoveMasalaToFolder={handleMoveMasalaToFolder}
+                    onToggleSecondaryFolder={handleToggleMasalaSecondaryFolder}
                     onToggleFavorite={handleToggleFavoriteFromDrawer}
                     onRestoreMasala={handleRestoreMasala}
                     onPermanentDeleteMasala={handlePermanentDeleteMasala}
@@ -2755,6 +2893,17 @@ export default function App() {
           </section>
         )}
 
+        {/* VIEW 1D: تلاوة (الخط الزمني لمقاطع الحفظ ودمج القراء) */}
+        {activeTab === 'tilawa' && (
+          <section className="flex-1 w-full h-full overflow-hidden panel-enter">
+            <ModuleErrorBoundary name="تلاوة">
+              <Suspense fallback={<WorkspaceLoadingFallback />}>
+                <TilawaWorkspace />
+              </Suspense>
+            </ModuleErrorBoundary>
+          </section>
+        )}
+
         {/* VIEW 2: حافظ الصحابة (Original iframe preserved, unmounted cleanly when inactive) */}
         {activeTab === 'sahabah' && (
           <section className="flex-1 w-full h-full overflow-hidden panel-enter">
@@ -2788,6 +2937,17 @@ export default function App() {
           </section>
         )}
 
+        {/* VIEW 3c: Misc (Calendar + Countdowns + Quick Scratchpad) */}
+        {activeTab === 'misc' && (
+          <section className="flex-1 w-full h-full overflow-hidden panel-enter">
+            <ModuleErrorBoundary name="Misc">
+              <Suspense fallback={<WorkspaceLoadingFallback />}>
+                <MiscWorkspace />
+              </Suspense>
+            </ModuleErrorBoundary>
+          </section>
+        )}
+
         {/* VIEW 4: الإعدادات والتحكم */}
         {activeTab === 'settings' && (
           <section className="flex-1 w-full h-full overflow-hidden panel-enter">
@@ -2816,9 +2976,11 @@ export default function App() {
                     hadith: settings.showHadithTab !== false,
                     graph: settings.showGraphTab !== false,
                     quran: settings.showQuranTab !== false,
+                    tilawa: settings.showTilawaTab !== false,
                     sahabah: settings.showSahabahTab !== false,
                     bookmarks: settings.showBookmarksTab !== false,
                     vibevault: settings.showVibeVaultTab !== false,
+                    misc: settings.showMiscTab !== false,
                   }}
                   onToggleModule={(moduleId) => {
                     if (moduleId === 'hadith') {
@@ -2827,12 +2989,16 @@ export default function App() {
                       handleUpdateSettings({ showGraphTab: settings.showGraphTab === false });
                     } else if (moduleId === 'quran') {
                       handleUpdateSettings({ showQuranTab: settings.showQuranTab === false });
+                    } else if (moduleId === 'tilawa') {
+                      handleUpdateSettings({ showTilawaTab: settings.showTilawaTab === false });
                     } else if (moduleId === 'sahabah') {
                       handleUpdateSettings({ showSahabahTab: settings.showSahabahTab === false });
                     } else if (moduleId === 'bookmarks') {
                       handleUpdateSettings({ showBookmarksTab: settings.showBookmarksTab === false });
                     } else if (moduleId === 'vibevault') {
                       handleUpdateSettings({ showVibeVaultTab: settings.showVibeVaultTab === false });
+                    } else if (moduleId === 'misc') {
+                      handleUpdateSettings({ showMiscTab: settings.showMiscTab === false });
                     }
                   }}
                 />
@@ -3022,6 +3188,18 @@ export default function App() {
                   تدبر القرآن الكريم (المصحف الكامل ومحرر التدبر)
                 </button>
               )}
+              {settings.showTilawaTab !== false && (
+                <button
+                  onClick={() => {
+                    setActiveTab('tilawa');
+                    setIsSpotlightOpen(false);
+                  }}
+                  className="w-full text-right p-2 rounded-lg hover:bg-slate-800 text-xs text-slate-300 hover:text-white flex items-center gap-2"
+                >
+                  <Headphones className="w-4 h-4 text-emerald-400" />
+                  تلاوة (الخط الزمني لمقاطع الحفظ ودمج القراء)
+                </button>
+              )}
               <button
                 onClick={() => {
                   setActiveTab('sahabah');
@@ -3052,6 +3230,18 @@ export default function App() {
                 >
                   <Code2 className="w-4 h-4 text-[#58a6ff]" />
                   VibeVault v1.2.0 (تتبع نسخ الأكواد ومقارنة الفروقات والمقتطفات)
+                </button>
+              )}
+              {settings.showMiscTab !== false && (
+                <button
+                  onClick={() => {
+                    setActiveTab('misc');
+                    setIsSpotlightOpen(false);
+                  }}
+                  className="w-full text-right p-2 rounded-lg hover:bg-slate-800 text-xs text-slate-300 hover:text-white flex items-center gap-2"
+                >
+                  <CalendarDays className="w-4 h-4 text-amber-400" />
+                  Misc (التقويم الهجري والميلادي والعدّادات والمسودة السريعة)
                 </button>
               )}
             </div>

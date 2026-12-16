@@ -225,6 +225,57 @@ impl RequestBuilder {
             })
         }
     }
+
+    /// Streams response body chunks in real time over `chunk_tx` (ideal for SSE / LLM streaming).
+    pub async fn send_stream(
+        self,
+        chunk_tx: tokio::sync::mpsc::Sender<Result<Vec<u8>, String>>,
+    ) -> Result<u16, String> {
+        #[cfg(windows)]
+        {
+            let timeout = self.timeout.unwrap_or(self.client.default_timeout);
+            let connect_timeout = self.client.default_connect_timeout;
+            let follow_redirects = self.client.follow_redirects;
+            let ua = self.client.user_agent.clone();
+            let session = self.client.inner.clone();
+            let method = self.method;
+            let url = self.url;
+            let headers = self.headers;
+            let body = self.body;
+
+            let (status_tx, status_rx) = tokio::sync::oneshot::channel::<Result<u16, String>>();
+            std::thread::spawn(move || {
+                win_impl::execute_stream(
+                    &session,
+                    &ua,
+                    method,
+                    &url,
+                    &headers,
+                    body.as_deref(),
+                    connect_timeout,
+                    timeout,
+                    follow_redirects,
+                    status_tx,
+                    chunk_tx,
+                );
+            });
+
+            status_rx
+                .await
+                .map_err(|_| "Stream handshake channel closed".to_string())?
+        }
+
+        #[cfg(not(windows))]
+        {
+            let resp = self.send().await?;
+            let status = resp.status();
+            let body = resp.bytes();
+            tokio::spawn(async move {
+                let _ = chunk_tx.send(Ok(body)).await;
+            });
+            Ok(status)
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -527,6 +578,207 @@ mod win_impl {
             content_length,
             body: out_body,
         })
+    }
+
+    pub(super) fn execute_stream(
+        session: &WinHttpSession,
+        user_agent: &str,
+        method: &str,
+        raw_url: &str,
+        headers: &[(String, String)],
+        body: Option<&[u8]>,
+        connect_timeout: Duration,
+        timeout: Duration,
+        follow_redirects: bool,
+        status_tx: tokio::sync::oneshot::Sender<Result<u16, String>>,
+        chunk_tx: tokio::sync::mpsc::Sender<Result<Vec<u8>, String>>,
+    ) {
+        let parsed = match url::Url::parse(raw_url) {
+            Ok(u) => u,
+            Err(e) => {
+                let _ = status_tx.send(Err(format!("Invalid URL: {e}")));
+                return;
+            }
+        };
+        let is_https = match parsed.scheme() {
+            "https" => true,
+            "http" => false,
+            other => {
+                let _ = status_tx.send(Err(format!("Unsupported URL scheme: {other}")));
+                return;
+            }
+        };
+        let Some(host_raw) = parsed.host_str() else {
+            let _ = status_tx.send(Err("URL missing host".to_string()));
+            return;
+        };
+        let host_clean = host_raw
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(host_raw);
+        let port = parsed
+            .port_or_known_default()
+            .unwrap_or(if is_https { 443 } else { 80 });
+
+        let mut path_and_query = parsed.path().to_string();
+        if path_and_query.is_empty() {
+            path_and_query.push('/');
+        }
+        if let Some(q) = parsed.query() {
+            path_and_query.push('?');
+            path_and_query.push_str(q);
+        }
+
+        let fallback_session;
+        let h_session = if !session.handle.is_null() {
+            session.handle
+        } else {
+            fallback_session = WinHttpSession::new(user_agent);
+            if fallback_session.handle.is_null() {
+                let _ = status_tx.send(Err(format_winhttp_err("WinHttpOpen")));
+                return;
+            }
+            fallback_session.handle
+        };
+
+        let host_w = to_wide(host_clean);
+        let h_connect = unsafe { WinHttpConnect(h_session, host_w.as_ptr(), port, 0) };
+        if h_connect.is_null() {
+            let _ = status_tx.send(Err(format_winhttp_err("WinHttpConnect")));
+            return;
+        }
+        let _connect_guard = HandleGuard(h_connect);
+
+        let method_w = to_wide(method);
+        let path_w = to_wide(&path_and_query);
+        let flags = if is_https { WINHTTP_FLAG_SECURE } else { 0 };
+        let h_req = unsafe {
+            WinHttpOpenRequest(
+                h_connect,
+                method_w.as_ptr(),
+                path_w.as_ptr(),
+                null(),
+                null(),
+                null(),
+                flags,
+            )
+        };
+        if h_req.is_null() {
+            let _ = status_tx.send(Err(format_winhttp_err("WinHttpOpenRequest")));
+            return;
+        }
+        let _req_guard = HandleGuard(h_req);
+
+        let conn_ms = connect_timeout.as_millis().min(i32::MAX as u128) as i32;
+        let rw_ms = timeout.as_millis().min(i32::MAX as u128) as i32;
+        unsafe {
+            WinHttpSetTimeouts(h_req, conn_ms, conn_ms, rw_ms, rw_ms);
+            if !follow_redirects {
+                let mut disable = WINHTTP_DISABLE_REDIRECTS;
+                WinHttpSetOption(
+                    h_req,
+                    WINHTTP_OPTION_DISABLE_FEATURE,
+                    &mut disable as *mut u32 as *const c_void,
+                    std::mem::size_of::<u32>() as u32,
+                );
+            }
+        }
+
+        let mut hdr_block = String::new();
+        for (k, v) in headers {
+            hdr_block.push_str(k);
+            hdr_block.push_str(": ");
+            hdr_block.push_str(v);
+            hdr_block.push_str("\r\n");
+        }
+        let hdr_w = if hdr_block.is_empty() {
+            None
+        } else {
+            Some(to_wide(&hdr_block))
+        };
+        let (hdr_ptr, hdr_len) = match &hdr_w {
+            Some(w) => (w.as_ptr(), (w.len() - 1) as u32),
+            None => (null(), 0),
+        };
+        let (body_ptr, body_len) = match body {
+            Some(b) if !b.is_empty() => (b.as_ptr() as *const c_void, b.len() as u32),
+            _ => (null(), 0),
+        };
+
+        let send_ok = unsafe {
+            WinHttpSendRequest(
+                h_req,
+                hdr_ptr,
+                hdr_len,
+                body_ptr,
+                body_len,
+                body_len,
+                0,
+            )
+        };
+        if send_ok == 0 {
+            let _ = status_tx.send(Err(format_winhttp_err("WinHttpSendRequest")));
+            return;
+        }
+
+        if unsafe { WinHttpReceiveResponse(h_req, null_mut()) } == 0 {
+            let _ = status_tx.send(Err(format_winhttp_err("WinHttpReceiveResponse")));
+            return;
+        }
+
+        let mut status_code: u32 = 0;
+        let mut status_size: u32 = std::mem::size_of::<u32>() as u32;
+        let status_ok = unsafe {
+            WinHttpQueryHeaders(
+                h_req,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                null(),
+                &mut status_code as *mut u32 as *mut c_void,
+                &mut status_size,
+                null_mut(),
+            )
+        };
+        if status_ok == 0 {
+            let _ = status_tx.send(Err(format_winhttp_err("WinHttpQueryHeaders(status)")));
+            return;
+        }
+
+        if status_tx.send(Ok(status_code as u16)).is_err() {
+            return;
+        }
+
+        loop {
+            let mut avail: u32 = 0;
+            if unsafe { WinHttpQueryDataAvailable(h_req, &mut avail) } == 0 {
+                let _ = chunk_tx.blocking_send(Err(format_winhttp_err("WinHttpQueryDataAvailable")));
+                break;
+            }
+            if avail == 0 {
+                break;
+            }
+            let to_read = (avail as usize).min(16 * 1024);
+            let mut buf = vec![0u8; to_read];
+            let mut read_bytes: u32 = 0;
+            if unsafe {
+                WinHttpReadData(
+                    h_req,
+                    buf.as_mut_ptr() as *mut c_void,
+                    to_read as u32,
+                    &mut read_bytes,
+                )
+            } == 0
+            {
+                let _ = chunk_tx.blocking_send(Err(format_winhttp_err("WinHttpReadData")));
+                break;
+            }
+            if read_bytes == 0 {
+                break;
+            }
+            buf.truncate(read_bytes as usize);
+            if chunk_tx.blocking_send(Ok(buf)).is_err() {
+                break;
+            }
+        }
     }
 }
 

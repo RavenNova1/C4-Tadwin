@@ -204,12 +204,50 @@ export function detectPortableVaultRoot(options?: PortableRootOptions): string |
   return null;
 }
 
+export function isBuildOrSystemDir(dirPath: string): boolean {
+  const norm = path.resolve(dirPath).replace(/\\/g, '/').toLowerCase();
+  return (
+    /\/target\/(?:[^/]+\/)?(?:debug|release|deps|examples)(?:\/|$)/.test(norm) ||
+    norm.includes('/windows/') ||
+    norm.endsWith('/windows') ||
+    norm.includes('/program files/') ||
+    norm.endsWith('/program files') ||
+    norm.includes('/program files (x86)/') ||
+    norm.endsWith('/program files (x86)') ||
+    norm.includes('/appdata/local/programs/') ||
+    norm.includes('.app/contents/macos')
+  );
+}
+
+export function detectStandaloneExecDir(options?: PortableRootOptions): string | null {
+  const isElectron =
+    typeof options?.isElectron === 'boolean'
+      ? options.isElectron
+      : Boolean((process as any).versions?.electron);
+  if (!isElectron) return null;
+
+  const execPath = options?.execPath ?? process.execPath;
+  if (!execPath) return null;
+  const dir = path.dirname(path.resolve(execPath));
+  if (isBuildOrSystemDir(dir)) return null;
+
+  const probe = path.join(dir, `.aljami-write-probe-${process.pid}`);
+  try {
+    fs.writeFileSync(probe, '', { flag: 'wx' });
+    fs.removeSync(probe);
+    return dir;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Resolves the active vault path at startup using strict priority order:
  * 1. Explicit `VAULT_PATH` env override (if provided)
  * 2. Portable Mode (executable/app root containing `aljami.db` or `portable.flag`)
  * 3. Persisted custom path (`.aljami-active-vault-path` in home dir)
- * 4. Platform default (`Desktop/AlJami_Vault` on Windows, `tmpdir/AlJami_Vault` on POSIX)
+ * 4. Standalone writable executable directory (creates `aljami.db` beside the exe)
+ * 5. Platform default (`Desktop/AlJami_Vault` on Windows, `tmpdir/AlJami_Vault` on POSIX)
  */
 export function resolveInitialVaultPath(
   options?: PortableRootOptions & {
@@ -240,6 +278,11 @@ export function resolveInitialVaultPath(
     if (safePointer === pointer.trim()) {
       return { vaultPath: safePointer, source: 'persisted' };
     }
+  }
+
+  const standaloneExeDir = detectStandaloneExecDir(options);
+  if (standaloneExeDir) {
+    return { vaultPath: standaloneExeDir, source: 'portable' };
   }
 
   return { vaultPath: getDefaultVaultPath(), source: 'default' };
@@ -348,7 +391,7 @@ function initializeSchema(db: SqliteDatabaseLike): void {
     PRAGMA busy_timeout = 5000;
     PRAGMA cache_size = -2000;
     PRAGMA mmap_size = 0;
-    PRAGMA temp_store = FILE;
+    PRAGMA temp_store = MEMORY;
     PRAGMA wal_autocheckpoint = 400;
 
     CREATE TABLE IF NOT EXISTS masail (
@@ -396,6 +439,10 @@ function initializeSchema(db: SqliteDatabaseLike): void {
       title TEXT,
       word_count INTEGER,
       size INTEGER NOT NULL DEFAULT 0,
+      stored_size INTEGER NOT NULL DEFAULT 0,
+      pinned INTEGER NOT NULL DEFAULT 0,
+      base_filename TEXT,
+      content_hash TEXT,
       payload_json TEXT NOT NULL
     );
 
@@ -471,6 +518,24 @@ function initializeSchema(db: SqliteDatabaseLike): void {
   const colNames = new Set(cols.map((c) => c.name));
   if (!colNames.has('extra_json')) {
     db.exec('ALTER TABLE masail ADD COLUMN extra_json TEXT');
+  }
+  if (!colNames.has('summary_json')) {
+    db.exec('ALTER TABLE masail ADD COLUMN summary_json TEXT');
+  }
+
+  const snapCols = db.prepare('PRAGMA table_info(snapshots)').all() as Array<{ name: string }>;
+  const snapColNames = new Set(snapCols.map((c) => c.name));
+  if (!snapColNames.has('pinned')) {
+    db.exec('ALTER TABLE snapshots ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!snapColNames.has('base_filename')) {
+    db.exec('ALTER TABLE snapshots ADD COLUMN base_filename TEXT');
+  }
+  if (!snapColNames.has('content_hash')) {
+    db.exec('ALTER TABLE snapshots ADD COLUMN content_hash TEXT');
+  }
+  if (!snapColNames.has('stored_size')) {
+    db.exec('ALTER TABLE snapshots ADD COLUMN stored_size INTEGER NOT NULL DEFAULT 0');
   }
 }
 

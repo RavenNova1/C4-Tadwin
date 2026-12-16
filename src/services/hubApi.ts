@@ -5,6 +5,8 @@ import {
   API_ENDPOINTS,
   type BookmarkData,
   type BookmarkItem,
+  type FinishedBookItem,
+  type FinishedBookSection,
   type HadithDetailResponse,
   type HadithSearchResponse,
   type HadithStatusResponse,
@@ -33,6 +35,8 @@ import {
 export type {
   BookmarkData,
   BookmarkItem,
+  FinishedBookItem,
+  FinishedBookSection,
   LinkPreviewResponse,
   QuranTadabburRecord,
   QuranTadabburSummary,
@@ -151,6 +155,97 @@ export const hubApi = {
     if (!res.ok) throw new Error('تعذر حفظ تدبر السورة');
     const data = await res.json();
     return data.item as QuranTadabburRecord;
+  },
+
+  // 3b. Tilawa — Custom Quran Recitation Timeline & Stitch Store (`aljami.db` kv_store + external Opus audio)
+  async getTilawaData(): Promise<Record<string, unknown>> {
+    const res = await fetch(API_ENDPOINTS.tilawa.data);
+    if (!res.ok) throw new Error('تعذر تحميل بيانات تلاوة');
+    return (await res.json()) as Record<string, unknown>;
+  },
+  async saveTilawaData(data: unknown): Promise<void> {
+    const res = await fetch(API_ENDPOINTS.tilawa.data, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    if (!res.ok) throw new Error('تعذر حفظ بيانات تلاوة');
+  },
+  async getTilawaFfmpegStatus(): Promise<{
+    available: boolean;
+    path: string | null;
+    audioDir: string;
+    defaultBitrateKbps: number;
+  }> {
+    const res = await fetch(API_ENDPOINTS.tilawa.ffmpegStatus);
+    if (!res.ok) {
+      return { available: false, path: null, audioDir: '', defaultBitrateKbps: 16 };
+    }
+    return (await res.json()) as {
+      available: boolean;
+      path: string | null;
+      audioDir: string;
+      defaultBitrateKbps: number;
+    };
+  },
+  async compressTilawaClip(payload: {
+    sourcePath: string;
+    bitrateKbps?: number;
+    trimStartSec?: number | null;
+    trimEndSec?: number | null;
+    clipId?: string;
+  }): Promise<{
+    file: { path: string; name: string; extension: string; size: number };
+    originalSize: number;
+    compressedSize: number;
+    bitrateKbps: number;
+    appliedTrim: boolean;
+  }> {
+    const res = await fetch(API_ENDPOINTS.tilawa.compress, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.file) {
+      throw new Error(data?.error || 'تعذر ضغط المقطع إلى Opus');
+    }
+    return data;
+  },
+  async stitchTilawaClipsToOpus(payload: {
+    name?: string;
+    bitrateKbps?: number;
+    segments: Array<{ filePath: string; trimStartSec?: number | null; trimEndSec?: number | null }>;
+  }): Promise<{
+    file: { path: string; name: string; extension: string; size: number };
+    compressedSize: number;
+    bitrateKbps: number;
+  }> {
+    const res = await fetch(API_ENDPOINTS.tilawa.stitchOpus, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.file) {
+      throw new Error(data?.error || 'تعذر دمج المقاطع في ملف Opus');
+    }
+    return data;
+  },
+
+  // 3c. Misc Hub (Calendar + Countdowns + Quick Scratchpad stored compressed in `aljami.db` kv_store)
+  async getMiscData(): Promise<Record<string, unknown>> {
+    const res = await fetch(API_ENDPOINTS.misc.data);
+    if (!res.ok) throw new Error('تعذر تحميل بيانات المنوعات');
+    return (await res.json()) as Record<string, unknown>;
+  },
+  async saveMiscData(data: unknown): Promise<void> {
+    const res = await fetch(API_ENDPOINTS.misc.data, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    if (!res.ok) throw new Error('تعذر حفظ بيانات المنوعات');
   },
 
   // 4. Link Preview Metadata (used by EmbedNodes)

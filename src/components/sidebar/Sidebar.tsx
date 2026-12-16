@@ -48,6 +48,7 @@ import {
   formatRelativeEditTime,
   formatExactArabicDateTime,
   getEffectiveEditTimestamp,
+  getMasalaAllFolderIds,
 } from '../../utils/sidebarStateHelpers';
 import { WORKBENCH_COLORS } from '../../utils/workbenchHelpers';
 
@@ -899,8 +900,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       }
       all++;
       if (m.isFavorite) fav++;
-      if (m.folderId) {
-        fCounts[m.folderId] = (fCounts[m.folderId] || 0) + 1;
+      for (const fid of getMasalaAllFolderIds(m)) {
+        fCounts[fid] = (fCounts[fid] || 0) + 1;
       }
       if (m.tags && m.tags.length > 0) {
         for (const t of m.tags) {
@@ -1601,6 +1602,37 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           {/* Primary entry: كافة المسائل (always above طاولة العمل) */}
           {(() => {
             const isAllActive = !isWorkbenchOpen && activeView === 'all' && !searchQuery;
+            if (settings.compactWorkspaceMode) {
+              return (
+                <div className="flex items-center justify-between px-1 pb-1">
+                  <button
+                    id="sidebar-all-nav-btn"
+                    type="button"
+                    onClick={() => onSelectView('all')}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer border ${
+                      isAllActive
+                        ? 'bg-amber-50/95 text-amber-950 border-amber-200/90'
+                        : 'bg-stone-100/80 hover:bg-stone-200/70 text-stone-700 border-stone-200/80 hover:text-stone-950'
+                    }`}
+                  >
+                    <Files
+                      size={13}
+                      className={isAllActive ? 'text-amber-700' : 'text-amber-600/85'}
+                    />
+                    <span>كافة المسائل</span>
+                    {showNavCounts && (
+                      <span
+                        className={`text-[10.5px] font-mono tabular-nums ${
+                          isAllActive ? 'text-amber-800 font-semibold' : 'text-stone-500'
+                        }`}
+                      >
+                        ({allCount})
+                      </span>
+                    )}
+                  </button>
+                </div>
+              );
+            }
             return (
               <button
                 id="sidebar-all-nav-btn"
@@ -1744,64 +1776,99 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             </div>
           )}
 
-          {[
-            {
-              id: 'favorites' as SidebarView,
-              label: 'المفضلة والمثبتة',
-              count: favCount,
-              icon: (
-                <Star
-                  size={16}
-                  className={
-                    !isWorkbenchOpen && activeView === 'favorites'
-                      ? 'text-amber-600 fill-amber-500'
-                      : 'text-amber-500'
-                  }
-                />
-              ),
-              active: !isWorkbenchOpen && activeView === 'favorites',
-              activeClass: 'bg-amber-50/95 text-amber-950 ring-1 ring-inset ring-amber-200/90 font-bold',
-            },
-            {
-              id: 'recent' as SidebarView,
-              label: 'آخر التعديلات',
-              count: allCount,
-              icon: (
-                <History
-                  size={16}
-                  className={!isWorkbenchOpen && activeView === 'recent' ? 'text-sky-700' : 'text-sky-600/85'}
-                />
-              ),
-              active: !isWorkbenchOpen && activeView === 'recent',
-              activeClass: 'bg-sky-50/85 text-sky-950 ring-1 ring-inset ring-sky-200/85 font-bold',
-            },
-            {
-              id: 'archive' as SidebarView,
-              label: 'الأرشيف التوثيقي',
-              count: archiveCount,
-              icon: (
-                <Archive
-                  size={16}
-                  className={!isWorkbenchOpen && activeView === 'archive' ? 'text-teal-700' : 'text-teal-600/85'}
-                />
-              ),
-              active: !isWorkbenchOpen && activeView === 'archive',
-              activeClass: 'bg-teal-50/85 text-teal-950 ring-1 ring-inset ring-teal-200/85 font-bold',
-            },
-            {
-              id: 'trash' as SidebarView,
-              label: 'سلة المهملات',
-              count: trashCount,
-              icon: (
-                <Trash2
-                  size={16}
-                  className={!isWorkbenchOpen && activeView === 'trash' ? 'text-rose-700' : 'text-rose-500/80'}
-                />
-              ),
-              active: !isWorkbenchOpen && activeView === 'trash',
-              activeClass: 'bg-rose-50/95 text-rose-900 ring-1 ring-inset ring-rose-200/90 font-bold',
-            },
-          ].map((nav) => (
+          {(() => {
+            const navItems = [
+              {
+                id: 'favorites' as SidebarView,
+                label: 'المفضلة والمثبتة',
+                count: favCount,
+                icon: (
+                  <Star
+                    size={16}
+                    className={
+                      !isWorkbenchOpen && activeView === 'favorites'
+                        ? 'text-amber-600 fill-amber-500'
+                        : 'text-amber-500'
+                    }
+                  />
+                ),
+                active: !isWorkbenchOpen && activeView === 'favorites',
+                activeClass: 'bg-amber-50/95 text-amber-950 ring-1 ring-inset ring-amber-200/90 font-bold',
+              },
+              {
+                id: 'recent' as SidebarView,
+                label: 'آخر التعديلات',
+                count: allCount,
+                icon: (
+                  <History
+                    size={16}
+                    className={!isWorkbenchOpen && activeView === 'recent' ? 'text-sky-700' : 'text-sky-600/85'}
+                  />
+                ),
+                active: !isWorkbenchOpen && activeView === 'recent',
+                activeClass: 'bg-sky-50/85 text-sky-950 ring-1 ring-inset ring-sky-200/85 font-bold',
+              },
+              {
+                id: 'archive' as SidebarView,
+                label: 'الأرشيف التوثيقي',
+                count: archiveCount,
+                icon: (
+                  <Archive
+                    size={16}
+                    className={!isWorkbenchOpen && activeView === 'archive' ? 'text-teal-700' : 'text-teal-600/85'}
+                  />
+                ),
+                active: !isWorkbenchOpen && activeView === 'archive',
+                activeClass: 'bg-teal-50/85 text-teal-950 ring-1 ring-inset ring-teal-200/85 font-bold',
+              },
+              {
+                id: 'trash' as SidebarView,
+                label: 'سلة المهملات',
+                count: trashCount,
+                icon: (
+                  <Trash2
+                    size={16}
+                    className={!isWorkbenchOpen && activeView === 'trash' ? 'text-rose-700' : 'text-rose-500/80'}
+                  />
+                ),
+                active: !isWorkbenchOpen && activeView === 'trash',
+                activeClass: 'bg-rose-50/95 text-rose-900 ring-1 ring-inset ring-rose-200/90 font-bold',
+              },
+            ];
+
+            if (settings.compactWorkspaceMode) {
+              return (
+                <div
+                  data-testid="sidebar-compact-nav-grid"
+                  className="grid grid-cols-4 gap-1.5 pt-1 pb-0.5"
+                >
+                  {navItems.map((nav) => (
+                    <button
+                      key={nav.id}
+                      id={nav.id === 'recent' ? 'sidebar-recent-nav-btn' : `sidebar-compact-${nav.id}-btn`}
+                      type="button"
+                      onClick={() => onSelectView(nav.id)}
+                      title={`${nav.label}${showNavCounts ? ` (${nav.count})` : ''}`}
+                      aria-label={nav.label}
+                      className={`aspect-square rounded-xl flex flex-col items-center justify-center gap-1 p-1.5 transition-colors cursor-pointer border ${
+                        nav.active
+                          ? `${nav.activeClass} border-transparent`
+                          : 'bg-stone-100/70 hover:bg-stone-200/70 text-stone-700 border-stone-200/70 hover:text-stone-950'
+                      }`}
+                    >
+                      <span className="shrink-0 flex items-center justify-center">{nav.icon}</span>
+                      {showNavCounts && (
+                        <span className="text-[10.5px] font-mono font-semibold tabular-nums leading-none text-stone-600">
+                          {nav.count}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              );
+            }
+
+            return navItems.map((nav) => (
             <React.Fragment key={nav.id}>
               {nav.id === 'recent' ? (
                 <div className="space-y-0.5 min-w-0">
@@ -1973,7 +2040,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 </button>
               )}
             </React.Fragment>
-          ))}
+            ));
+          })()}
         </div>
 
         {/* Hierarchical Folders System */}

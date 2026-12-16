@@ -9,7 +9,7 @@ import {
   ReactNodeViewRenderer,
 } from '@tiptap/react';
 import { useEditorSettings } from './EditorSettingsContext';
-import { useEditorWorkspace } from './EditorWorkspaceContext';
+import { useEditorWorkspace, masalaQuickPeekCache } from './EditorWorkspaceContext';
 import {
   Quote,
   BookOpen,
@@ -21,18 +21,29 @@ import {
   X,
   Copy,
   Check,
+  Link2,
+  Layers,
 } from 'lucide-react';
 import {
   sanitizeLinkUrl,
   formatToggleClipboardText,
   swapHardBreakLineInParagraphJson,
   isSuperBoldParagraph,
+  resolveScopedSelectAllSelection,
 } from '../../utils/editorHelpers';
 import {
   buildUnwrappedToggleContent,
   computeToggleTitleMetrics,
   extractToggleBodyNodes,
 } from '../../utils/toggleHelpers';
+import {
+  createToggleId,
+  findCrossMasalaToggleMatches,
+} from '../../utils/sectionTransclusionHelpers';
+import {
+  copyBlockNodeToClipboard,
+  insertCitationInsideToggleBody,
+} from '../../utils/blockEditorHelpers';
 
 /**
  * Custom `stopEvent` for NodeViews (`ToggleBlock`, `ScholarlyQuote`, `CalloutBlock`).
@@ -368,6 +379,9 @@ export const ScholarlyQuoteView: React.FC<any> = ({
     setSource(node.attrs.source || '');
   }, [node.attrs.source]);
 
+  const editorSettings = useEditorSettings();
+  const isReadingMode = Boolean(editorSettings?.__isReadingMode) || !editor?.isEditable;
+
   const handleSourceChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value;
     setSource(val);
@@ -379,73 +393,91 @@ export const ScholarlyQuoteView: React.FC<any> = ({
   };
 
   return (
-    <NodeViewWrapper className="scholarly-quote-box my-4 px-5 py-4 bg-[#FAF9F6] border border-stone-200/90 rounded-xl shadow-[0_1px_2px_rgba(28,25,23,0.03)] relative group transition-colors hover:border-stone-300/90">
-      {/* Top Banner / Actions */}
-      <div
-        contentEditable={false}
-        className="flex items-center justify-between pb-2 mb-2.5 border-b border-stone-200/75 text-xs font-semibold text-stone-600 select-none"
-      >
-        <div className="flex items-center gap-1.5">
-          <Quote size={14} className="text-amber-700" />
-          <span className="text-stone-700">نص مقتبس</span>
+    <NodeViewWrapper
+      data-testid="scholarly-quote-box"
+      className="scholarly-quote-box my-4 px-5 py-3.5 bg-[#FCFBF8]/65 border border-stone-200/45 border-r-[2.5px] border-r-amber-700/40 rounded-xl relative group transition-colors hover:border-stone-300/60"
+    >
+      {/* Top Banner / Actions — hidden completely in Reading Mode, quiet until hover in Edit Mode */}
+      {!isReadingMode && (
+        <div
+          contentEditable={false}
+          className="flex items-center justify-between pb-1 mb-1 text-[11px] font-semibold text-stone-400 select-none opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity"
+        >
+          <div className="flex items-center gap-1.5">
+            <Quote size={12} className="text-amber-700/70" />
+            <span className="text-stone-500">نص مقتبس</span>
+          </div>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={handleInsertParagraphAfter}
+              title="إدراج فقرة عادية بعد هذا الاقتباس (Ctrl+Enter)"
+              className="flex items-center gap-1 px-2 py-0.5 text-[11px] text-stone-500 hover:text-stone-900 hover:bg-stone-200/60 rounded-md transition-colors cursor-pointer"
+            >
+              <ArrowDown size={11} />
+              <span>خروج</span>
+            </button>
+            <button
+              type="button"
+              onClick={deleteNode}
+              title="حذف كتلة الاقتباس"
+              className="p-1 text-stone-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
+            >
+              <Trash2 size={12} />
+            </button>
+          </div>
         </div>
-        <div className="flex items-center gap-1 opacity-75 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 transition-opacity">
-          <button
-            type="button"
-            onClick={handleInsertParagraphAfter}
-            title="إدراج فقرة عادية بعد هذا الاقتباس (Ctrl+Enter)"
-            className="flex items-center gap-1 px-2 py-0.5 text-xs text-stone-600 hover:text-stone-950 hover:bg-stone-200/70 rounded-md transition-colors cursor-pointer"
-          >
-            <ArrowDown size={12} />
-            <span>خروج</span>
-          </button>
-          <button
-            type="button"
-            onClick={deleteNode}
-            title="حذف كتلة الاقتباس"
-            className="p-1 text-stone-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
-          >
-            <Trash2 size={13} />
-          </button>
-        </div>
-      </div>
+      )}
 
       {/* Editable Content */}
       <NodeViewContent
-        className="scholarly-quote-content text-stone-900 italic leading-relaxed text-lg focus:outline-none min-h-[36px]"
-        data-placeholder="«اكتب أو الصق النص المنقول هنا بحرية...»"
+        className="scholarly-quote-content text-stone-800 leading-relaxed text-[1.03em] focus:outline-none min-h-[30px]"
+        data-placeholder="«اكتب أو الصق النص المنقول هنا...»"
       />
 
-      {/* Citation / Source Sub-bar */}
-      <div
-        contentEditable={false}
-        className="mt-3 pt-2.5 border-t border-stone-200/75 flex items-center gap-2 select-none"
-      >
-        <BookOpen size={14} className="text-amber-700/90 shrink-0" />
-        <span className="text-xs font-semibold text-stone-600 shrink-0">المصدر:</span>
-        <input
-          type="text"
-          value={source}
-          onChange={handleSourceChange}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') {
-              e.preventDefault();
-              handleInsertParagraphAfter();
-              return;
-            }
-            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-              e.preventDefault();
-              handleInsertParagraphAfter();
-              return;
-            }
-            // Prevent ProseMirror from catching Backspace/Arrows while editing source input
-            e.stopPropagation();
-          }}
-          onMouseDown={(e) => e.stopPropagation()}
-          placeholder="مثال: مجموع الفتاوى لابن تيمية، ج ٢٨، ص ٤١..."
-          className="flex-1 text-xs bg-white border border-stone-200/90 rounded-lg px-2.5 py-1 text-stone-800 placeholder:text-stone-400 focus:outline-none focus:border-stone-400 focus:ring-1 focus:ring-stone-900/10 transition-all"
-        />
-      </div>
+      {/* Citation / Source Attribution */}
+      {isReadingMode ? (
+        source.trim().length > 0 ? (
+          <div
+            contentEditable={false}
+            className="mt-2.5 flex items-center justify-end gap-1.5 text-xs font-semibold text-stone-500 select-text"
+          >
+            <span>— {source}</span>
+          </div>
+        ) : null
+      ) : (
+        <div
+          contentEditable={false}
+          className={`mt-2 pt-1.5 flex items-center gap-1.5 select-none transition-opacity ${
+            source.trim().length > 0
+              ? 'opacity-90'
+              : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+          }`}
+        >
+          <BookOpen size={12.5} className="text-amber-700/65 shrink-0" />
+          <input
+            type="text"
+            value={source}
+            onChange={handleSourceChange}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                handleInsertParagraphAfter();
+                return;
+              }
+              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                e.preventDefault();
+                handleInsertParagraphAfter();
+                return;
+              }
+              e.stopPropagation();
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+            placeholder="إضافة المصدر (مثال: مجموع الفتاوى، ج ٢٨، ص ٤١)..."
+            className="flex-1 text-xs bg-transparent hover:bg-white/70 focus:bg-white border border-transparent focus:border-stone-200 rounded-lg px-2 py-0.5 text-stone-600 placeholder:text-stone-400 focus:outline-none transition-all"
+          />
+        </div>
+      )}
     </NodeViewWrapper>
   );
 };
@@ -575,6 +607,8 @@ function unwrapToggleAtPos(editor: any, togglePos: number, toggleNode: any): boo
 
 export const ToggleTitleView: React.FC<any> = ({ node, editor, getPos }) => {
   const editorSettings = useEditorSettings();
+  const isReadingMode = Boolean(editorSettings?.__isReadingMode) || !editor?.isEditable;
+  const { currentMasalaId, masail } = useEditorWorkspace();
   const baseFontSize = typeof editorSettings?.fontSize === 'number' ? editorSettings.fontSize : 18;
 
   const initialParent = findEnclosingToggleFromTitle(editor, getPos);
@@ -583,6 +617,19 @@ export const ToggleTitleView: React.FC<any> = ({ node, editor, getPos }) => {
     initialParent?.bodyNode ? hasMeaningfulProseMirrorNodeBody(initialParent.bodyNode) : false
   );
   const [copied, setCopied] = useState(false);
+  const [matchMenuOpen, setMatchMenuOpen] = useState(false);
+  const matchMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!matchMenuOpen) return;
+    const onOutside = (e: MouseEvent) => {
+      if (matchMenuRef.current && !matchMenuRef.current.contains(e.target as globalThis.Node)) {
+        setMatchMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onOutside);
+    return () => window.removeEventListener('mousedown', onOutside);
+  }, [matchMenuOpen]);
 
   // Sync open & hasBody smoothly whenever parent toggle changes
   useEffect(() => {
@@ -612,6 +659,23 @@ export const ToggleTitleView: React.FC<any> = ({ node, editor, getPos }) => {
   const isTitleEmpty = node.content.size === 0;
   const headingLevel = typeof node.attrs?.level === 'number' ? node.attrs.level : 0;
 
+  const toggleCtx = findEnclosingToggleFromTitle(editor, getPos);
+  const toggleId = String(toggleCtx?.toggleNode?.attrs?.toggleId || '');
+  const toggleBodyText = toggleCtx?.bodyNode?.textContent || '';
+  const liveTitleText = node.textContent || '';
+
+  const crossMatches = useMemo(() => {
+    if (isReadingMode || (!toggleId && liveTitleText.trim().length < 3)) return [];
+    return findCrossMasalaToggleMatches({
+      toggleId,
+      toggleTitle: liveTitleText,
+      toggleBodyText,
+      currentMasalaId,
+      masail,
+      getDoc: (id) => masalaQuickPeekCache.get(id)?.content,
+    });
+  }, [isReadingMode, toggleId, liveTitleText, toggleBodyText, currentMasalaId, masail]);
+
   const handleToggleOpen = () => {
     const ctx = findEnclosingToggleFromTitle(editor, getPos);
     if (!ctx) return;
@@ -631,25 +695,10 @@ export const ToggleTitleView: React.FC<any> = ({ node, editor, getPos }) => {
     const titleText = node.textContent || '';
     const bodyNodes = extractToggleBodyNodes(ctx.toggleNode.toJSON());
     const textToCopy = formatToggleClipboardText(titleText, bodyNodes);
-    if (!textToCopy) return;
-    try {
-      await navigator.clipboard.writeText(textToCopy);
+    const ok = await copyBlockNodeToClipboard(editor, ctx.toggleNode, textToCopy);
+    if (ok) {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = textToCopy;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      try {
-        document.execCommand('copy');
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1500);
-      } finally {
-        document.body.removeChild(ta);
-      }
     }
   };
 
@@ -724,12 +773,85 @@ export const ToggleTitleView: React.FC<any> = ({ node, editor, getPos }) => {
         className="toggle-title-editable flex-1 min-w-0 font-semibold text-gray-900 py-0 px-0.5 m-0 outline-none focus:outline-none break-words"
       />
 
-      {/* Whisper-quiet hover actions (vertically centered to the scaled title's first line) */}
+      {/* Unobtrusive Cross-Masala Match Option + Whisper-Quiet Hover Actions */}
       <div
         contentEditable={false}
-        className="toggle-header-actions flex items-center gap-0.5 shrink-0 select-none"
+        className="toggle-header-actions flex items-center gap-0.5 shrink-0 select-none relative"
         style={{ height: `${metrics.lineHeightPx}px` }}
       >
+        {!isReadingMode && crossMatches.length > 0 && (
+          <div ref={matchMenuRef} className="relative flex items-center">
+            <button
+              type="button"
+              data-testid="toggle-cross-match-btn"
+              onClick={() => setMatchMenuOpen((p) => !p)}
+              onMouseDown={(e) => e.preventDefault()}
+              title={`نظير موجود في ${crossMatches.map((m) => m.masalaTitle).join('، ')} — انقر للربط`}
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] font-bold text-teal-700/85 bg-teal-50/75 border border-teal-200/70 hover:bg-teal-100/80 hover:text-teal-900 transition-colors cursor-pointer ml-0.5"
+            >
+              <Link2 size={10.5} />
+              <span>نظير ({crossMatches.length})</span>
+            </button>
+
+            {matchMenuOpen && (
+              <div
+                data-testid="toggle-cross-match-menu"
+                dir="rtl"
+                className="absolute top-full left-0 mt-1 w-64 rounded-xl bg-white border border-stone-200 shadow-xl p-1.5 z-40 space-y-1 text-right"
+              >
+                <div className="px-2 py-1 text-[10.5px] font-bold text-stone-400 border-b border-stone-100">
+                  توجد نفس المطوية في:
+                </div>
+                {crossMatches.map((m) => (
+                  <div
+                    key={m.masalaId}
+                    className="p-1.5 rounded-lg bg-stone-50/70 border border-stone-200/60 space-y-1"
+                  >
+                    <div className="text-[11.5px] font-bold text-stone-800 truncate">
+                      {m.masalaTitle}
+                    </div>
+                    <div className="text-[10px] text-stone-500 truncate">{m.toggleTitle}</div>
+                    <div className="flex items-center gap-1 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const ctx = findEnclosingToggleFromTitle(editor, getPos);
+                          if (ctx) {
+                            insertCitationInsideToggleBody(editor, ctx.togglePos, m, 'link');
+                          }
+                          setMatchMenuOpen(false);
+                        }}
+                        className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1 rounded-md bg-teal-700 hover:bg-teal-800 text-white text-[10px] font-bold cursor-pointer"
+                      >
+                        <Link2 size={10} />
+                        <span>إحالة داخل المطوية</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const ctx = findEnclosingToggleFromTitle(editor, getPos);
+                          if (ctx) {
+                            insertCitationInsideToggleBody(
+                              editor,
+                              ctx.togglePos,
+                              m,
+                              'transclusion'
+                            );
+                          }
+                          setMatchMenuOpen(false);
+                        }}
+                        className="inline-flex items-center justify-center gap-1 px-2 py-1 rounded-md bg-white border border-stone-200 hover:border-teal-400 text-stone-700 text-[10px] font-bold cursor-pointer"
+                      >
+                        <Layers size={10} />
+                        <span>تضمين حي</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         <button
           type="button"
           onClick={handleCopyToggle}
@@ -941,9 +1063,19 @@ export const ToggleBody = Node.create({
 
   parseHTML() {
     return [
-      { tag: 'div[data-type="toggle-body"]' },
+      {
+        tag: 'div[data-type="toggle-body"]',
+        // renderHTML wraps children inside .toggle-body-wrap > .toggle-body-inner > .toggle-indent-rail > .toggle-content.
+        // Without pointing DOMParser directly at .toggle-content (and without matching bare div.toggle-content),
+        // pasting a copied toggle re-matches div.toggle-content as a second toggleBody and spills its content outside.
+        contentElement: (element) =>
+          (element.querySelector(
+            ':scope > .toggle-body-inner > .toggle-indent-rail > .toggle-content'
+          ) as HTMLElement) ||
+          (element.querySelector(':scope > .toggle-content') as HTMLElement) ||
+          element,
+      },
       { tag: 'details[data-type="toggle"] > .toggle-content' },
-      { tag: 'div.toggle-content' },
     ];
   },
 
@@ -1009,9 +1141,16 @@ export const ToggleBlock = Node.create({
   group: 'block',
   content: 'toggleTitle toggleBody',
   defining: true,
+  selectable: true,
 
   addAttributes() {
     return {
+      toggleId: {
+        default: '',
+        parseHTML: (element) => element.getAttribute('data-toggle-id') || '',
+        renderHTML: (attributes) =>
+          attributes.toggleId ? { 'data-toggle-id': attributes.toggleId } : {},
+      },
       title: {
         default: '',
         parseHTML: (element) =>
@@ -1171,13 +1310,29 @@ export const ToggleBlock = Node.create({
         appendTransaction(transactions, _oldState, newState) {
           const docChangingTxs = transactions.filter((tr) => tr.docChanged);
           if (docChangingTxs.length === 0) return null;
+          const seenToggleIds = new Set<string>();
           let tr: any = null;
           newState.doc.descendants((node, pos) => {
-            if (node.type.name === 'toggle' && node.firstChild?.type.name === 'toggleTitle') {
-              const liveTitle = node.firstChild.textContent;
-              if (node.attrs.title !== liveTitle) {
+            if (node.type.name === 'toggle') {
+              const liveTitle =
+                node.firstChild?.type.name === 'toggleTitle'
+                  ? node.firstChild.textContent
+                  : node.attrs.title;
+              let curToggleId =
+                typeof node.attrs.toggleId === 'string' ? node.attrs.toggleId.trim() : '';
+              let nextToggleId = curToggleId;
+              if (!nextToggleId || seenToggleIds.has(nextToggleId)) {
+                nextToggleId = createToggleId();
+              }
+              seenToggleIds.add(nextToggleId);
+
+              if (node.attrs.title !== liveTitle || curToggleId !== nextToggleId) {
                 if (!tr) tr = newState.tr;
-                tr.setNodeMarkup(pos, undefined, { ...node.attrs, title: liveTitle });
+                tr.setNodeMarkup(pos, undefined, {
+                  ...node.attrs,
+                  title: liveTitle,
+                  toggleId: nextToggleId,
+                });
               }
             }
           });
@@ -1213,111 +1368,128 @@ export const CalloutBlockView: React.FC<any> = ({
   editor,
   getPos,
 }) => {
-  const currentType = node.attrs.type || 'benefit';
+  const editorSettings = useEditorSettings();
+  const isReadingMode = Boolean(editorSettings?.__isReadingMode) || !editor?.isEditable;
+  const currentType = (node.attrs.type || 'benefit') as 'benefit' | 'alert' | 'quote';
+  const [switcherOpen, setSwitcherOpen] = useState(false);
 
   const setType = (type: 'benefit' | 'alert' | 'quote') => {
+    if (isReadingMode) return;
     updateAttributes({ type });
+    setSwitcherOpen(false);
   };
 
   const handleInsertParagraphAfter = () => {
     insertParagraphAfterNodeView(editor, getPos, node);
   };
 
-  const config =
-    {
-      benefit: {
-        box: 'bg-emerald-50/45 border-emerald-200/80 text-stone-900',
-        divider: 'border-emerald-200/60',
-        activeTab: 'bg-emerald-900/90 text-white shadow-2xs',
-      },
-      alert: {
-        box: 'bg-rose-50/45 border-rose-200/80 text-stone-900',
-        divider: 'border-rose-200/60',
-        activeTab: 'bg-rose-900/90 text-white shadow-2xs',
-      },
-      quote: {
-        box: 'bg-sky-50/45 border-sky-200/80 text-stone-900',
-        divider: 'border-sky-200/60',
-        activeTab: 'bg-sky-900/90 text-white shadow-2xs',
-      },
-    }[currentType as 'benefit' | 'alert' | 'quote'] || {
-      box: 'bg-emerald-50/45 border-emerald-200/80 text-stone-900',
-      divider: 'border-emerald-200/60',
-      activeTab: 'bg-emerald-900/90 text-white',
-    };
+  const CALLOUT_META = {
+    benefit: {
+      label: 'فائدة نفيسة',
+      icon: <Lightbulb size={12.5} />,
+      box: 'bg-[#F8FCF9]/60 border-emerald-200/45 border-r-[2.5px] border-r-emerald-600/45 text-stone-800',
+      badge: 'text-emerald-800/90 bg-emerald-100/50',
+      activeTab: 'bg-emerald-700/90 text-white',
+    },
+    alert: {
+      label: 'تنبيه محقق',
+      icon: <AlertCircle size={12.5} />,
+      box: 'bg-[#FCF8F8]/60 border-rose-200/45 border-r-[2.5px] border-r-rose-500/45 text-stone-800',
+      badge: 'text-rose-800/90 bg-rose-100/50',
+      activeTab: 'bg-rose-700/90 text-white',
+    },
+    quote: {
+      label: 'نقل وتحقيق',
+      icon: <BookOpen size={12.5} />,
+      box: 'bg-[#F7FAFC]/60 border-sky-200/45 border-r-[2.5px] border-r-sky-600/45 text-stone-800',
+      badge: 'text-sky-800/90 bg-sky-100/50',
+      activeTab: 'bg-sky-700/90 text-white',
+    },
+  };
+
+  const config = CALLOUT_META[currentType] || CALLOUT_META.benefit;
 
   return (
     <NodeViewWrapper
-      className={`callout-box my-4 px-4 py-3.5 rounded-xl border ${config.box} shadow-[0_1px_2px_rgba(28,25,23,0.03)] relative group transition-colors`}
+      data-testid="callout-box"
+      data-callout-type={currentType}
+      onMouseLeave={() => setSwitcherOpen(false)}
+      className={`callout-box my-4 px-4 py-3 rounded-xl border ${config.box} relative group transition-colors`}
     >
-      {/* Type Switcher Banner */}
+      {/* Minimal Header: single active badge at rest; inline switcher strictly on explicit click in Edit Mode only */}
       <div
         contentEditable={false}
-        className={`flex items-center justify-between pb-2 mb-2.5 border-b ${config.divider} select-none gap-2 flex-wrap`}
+        className="flex items-center justify-between pb-1.5 mb-1 select-none gap-2 flex-wrap"
       >
         <div className="flex items-center gap-1 flex-wrap">
-          <button
-            type="button"
-            onClick={() => setType('benefit')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-              currentType === 'benefit'
-                ? config.activeTab
-                : 'text-stone-600 hover:text-stone-950 hover:bg-black/[0.04]'
-            }`}
-          >
-            <Lightbulb size={13} />
-            <span>فائدة نفيسة</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setType('alert')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-              currentType === 'alert'
-                ? config.activeTab
-                : 'text-stone-600 hover:text-stone-950 hover:bg-black/[0.04]'
-            }`}
-          >
-            <AlertCircle size={13} />
-            <span>تنبيه محقق</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setType('quote')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-              currentType === 'quote'
-                ? config.activeTab
-                : 'text-stone-600 hover:text-stone-950 hover:bg-black/[0.04]'
-            }`}
-          >
-            <BookOpen size={13} />
-            <span>نقل وتحقيق</span>
-          </button>
+          {isReadingMode ? (
+            <span
+              data-testid="callout-readonly-badge"
+              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11.5px] font-bold ${config.badge}`}
+            >
+              {config.icon}
+              <span>{config.label}</span>
+            </span>
+          ) : switcherOpen ? (
+            (['benefit', 'alert', 'quote'] as const).map((tp) => {
+              const meta = CALLOUT_META[tp];
+              const isSelected = currentType === tp;
+              return (
+                <button
+                  key={tp}
+                  type="button"
+                  onClick={() => setType(tp)}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                    isSelected
+                      ? meta.activeTab
+                      : 'text-stone-500 hover:text-stone-900 hover:bg-black/[0.04]'
+                  }`}
+                >
+                  {meta.icon}
+                  <span>{meta.label}</span>
+                </button>
+              );
+            })
+          ) : (
+            <button
+              type="button"
+              data-testid="callout-type-trigger"
+              onClick={() => setSwitcherOpen(true)}
+              title="انقر لتغيير نوع البطاقة"
+              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11.5px] font-bold transition-colors cursor-pointer hover:brightness-95 ${config.badge}`}
+            >
+              {config.icon}
+              <span>{config.label}</span>
+            </button>
+          )}
         </div>
 
-        <div className="flex items-center gap-1 opacity-75 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 transition-opacity">
-          <button
-            type="button"
-            onClick={handleInsertParagraphAfter}
-            title="خروج لفقرة عادية (Ctrl+Enter)"
-            className="flex items-center gap-1 px-2 py-0.5 text-xs text-stone-600 hover:text-stone-950 hover:bg-black/[0.05] rounded-md transition-colors cursor-pointer"
-          >
-            <ArrowDown size={12} />
-            <span>خروج</span>
-          </button>
-          <button
-            type="button"
-            onClick={deleteNode}
-            title="حذف الصندوق"
-            className="p-1 text-stone-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
-          >
-            <Trash2 size={13} />
-          </button>
-        </div>
+        {!isReadingMode && (
+          <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
+            <button
+              type="button"
+              onClick={handleInsertParagraphAfter}
+              title="خروج لفقرة عادية (Ctrl+Enter)"
+              className="flex items-center gap-1 px-2 py-0.5 text-[11px] text-stone-500 hover:text-stone-900 hover:bg-black/[0.04] rounded-md transition-colors cursor-pointer"
+            >
+              <ArrowDown size={11} />
+              <span>خروج</span>
+            </button>
+            <button
+              type="button"
+              onClick={deleteNode}
+              title="حذف الصندوق"
+              className="p-1 text-stone-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
+            >
+              <Trash2 size={12} />
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Editable Content */}
       <NodeViewContent
-        className="callout-content text-base leading-relaxed focus:outline-none min-h-[36px]"
+        className="callout-content text-base leading-relaxed focus:outline-none min-h-[30px]"
         data-placeholder="اكتب أو الصق نص الفائدة أو التنبيه أو النقل المحرر هنا..."
       />
     </NodeViewWrapper>
@@ -1411,6 +1583,22 @@ export const DividerBlock = Node.create({
         'data-type': 'scholarly-divider',
         class: 'my-8 border-0 border-t-2 border-amber-300/60 relative',
       },
+    ];
+  },
+
+  addInputRules() {
+    return [
+      new InputRule({
+        find: /^(?:---|___|\*\*\*)\s$/,
+        handler: ({ state, range, chain }) => {
+          const $from = state.doc.resolve(range.from);
+          if ($from.parent.type.name !== 'paragraph') return;
+          chain()
+            .deleteRange(range)
+            .insertContent([{ type: this.name }, { type: 'paragraph' }])
+            .run();
+        },
+      }),
     ];
   },
 });
@@ -2181,7 +2369,30 @@ export const WordLikeKeymap = Extension.create<WordLikeKeymapOptions>({
       return false;
     };
 
+    const handleScopedSelectAll = ({ editor }: { editor: any }) => {
+      const scoped = resolveScopedSelectAllSelection(editor.state, ($a, $b) =>
+        TextSelection.between($a, $b, 1)
+      );
+      if (!scoped) return false;
+      editor.view.dispatch(editor.state.tr.setSelection(scoped));
+      return true;
+    };
+
+    const handleInsertToggleShortcut = ({ editor }: { editor: any }) => {
+      if (!editor?.isEditable) return false;
+      if (typeof editor.commands?.insertToggleBlock === 'function') {
+        return editor.chain().focus().insertToggleBlock({ open: true }).run();
+      }
+      return false;
+    };
+
     return {
+      'Mod-a': handleScopedSelectAll,
+      'Mod-A': handleScopedSelectAll,
+      'Mod-ش': handleScopedSelectAll,
+      'Mod-Alt-t': handleInsertToggleShortcut,
+      'Mod-Alt-T': handleInsertToggleShortcut,
+      'Mod-Alt-ف': handleInsertToggleShortcut,
       'Alt-ArrowUp': ({ editor }) => moveActiveBlockOrLine(editor, 'up'),
       'Alt-ArrowDown': ({ editor }) => moveActiveBlockOrLine(editor, 'down'),
       'Mod-m': () => Boolean(this.options.onInsertTimestamp?.()),
@@ -2229,6 +2440,35 @@ export const WordLikeKeymap = Extension.create<WordLikeKeymapOptions>({
             return editor.chain().splitBlock({ keepMarks: false }).setParagraph().run();
           }
           return false;
+        }
+
+        // Double-Enter at empty trailing paragraph inside ScholarlyQuote / Callout cleanly exits the box
+        if (
+          selection.empty &&
+          $from.parent.type.name === 'paragraph' &&
+          $from.parent.content.size === 0 &&
+          $from.depth >= 2
+        ) {
+          const containerDepth = $from.depth - 1;
+          const containerNode = $from.node(containerDepth);
+          const idxInContainer = $from.index(containerDepth);
+          if (
+            (containerNode.type.name === 'scholarlyQuote' ||
+              containerNode.type.name === 'callout') &&
+            containerNode.childCount >= 2 &&
+            idxInContainer === containerNode.childCount - 1
+          ) {
+            const emptyParaStart = $from.before($from.depth);
+            const emptyParaEnd = $from.after($from.depth);
+            const containerEnd = $from.before(containerDepth) + containerNode.nodeSize;
+            const tr = state.tr
+              .delete(emptyParaStart, emptyParaEnd)
+              .insert(containerEnd - (emptyParaEnd - emptyParaStart), state.schema.nodes.paragraph.create());
+            const nextCaret = containerEnd - (emptyParaEnd - emptyParaStart) + 1;
+            tr.setSelection(TextSelection.create(tr.doc, Math.min(tr.doc.content.size, nextCaret)));
+            view.dispatch(tr.scrollIntoView());
+            return true;
+          }
         }
 
         // Normal paragraph: split while preserving active marks (font size, color, bold, etc.)
@@ -2286,6 +2526,11 @@ export const WordLikeKeymap = Extension.create<WordLikeKeymapOptions>({
         const { $from } = selection;
         const isCurrentEmptyParagraph =
           $from.parent.type.name === 'paragraph' && $from.parent.content.size === 0;
+
+        // Backspace at position 0 of any Heading turns it smoothly into a normal paragraph (Word/Notion style)
+        if ($from.parent.type.name === 'heading' && $from.parentOffset === 0) {
+          return editor.chain().focus().setParagraph().run();
+        }
 
         // 2. At start of any block ($from.parentOffset === 0) at ANY depth (root doc or inside toggle/quote/callout)
         if ($from.depth >= 1 && $from.parentOffset === 0) {
@@ -2443,6 +2688,11 @@ export const WordLikeKeymap = Extension.create<WordLikeKeymapOptions>({
         const { $from } = selection;
         const isCurrentEmptyParagraph =
           $from.parent.type.name === 'paragraph' && $from.parent.content.size === 0;
+
+        // Backspace at position 0 of any Heading turns it smoothly into a normal paragraph (Word/Notion style)
+        if ($from.parent.type.name === 'heading' && $from.parentOffset === 0) {
+          return editor.chain().focus().setParagraph().run();
+        }
 
         if ($from.depth >= 1) {
           const parentDepth = $from.depth - 1;

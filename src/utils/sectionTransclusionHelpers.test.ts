@@ -9,6 +9,8 @@ import {
   extractLinkableBlocks,
   makeTransclusionCycleKey,
   sliceSectionNodes,
+  collectDocMatchFingerprints,
+  findCrossMasalaToggleMatches,
 } from './sectionTransclusionHelpers';
 import {
   detectWikiEmbedTrigger,
@@ -221,5 +223,88 @@ describe('Obsidian-Style Section Transclusion & Wiki # Triggers', () => {
     assert.equal(fns.length, 2);
     assert.equal(fns[0].index, 1);
     assert.equal(fns[1].note, 'مجموع الفتاوى (20/15)');
+  });
+
+  it('tracks toggleId across renames/edits and finds cross-Masala toggle matches', () => {
+    const originalToggleDoc = {
+      type: 'doc',
+      content: [
+        {
+          type: 'toggle',
+          attrs: { toggleId: 'tog_shared_1', collapsed: false },
+          content: [
+            { type: 'toggleTitle', content: [{ type: 'text', text: 'المسألة المنسوخة الأولى' }] },
+            {
+              type: 'toggleBody',
+              content: [{ type: 'paragraph', content: [{ type: 'text', text: 'تفصيل منقول ومعتمد' }] }],
+            },
+          ],
+        },
+      ],
+    };
+
+    // Simulate renaming and editing the target toggle after citation creation
+    const editedTargetDoc = {
+      type: 'doc',
+      content: [
+        {
+          type: 'toggle',
+          attrs: { toggleId: 'tog_shared_1', collapsed: true },
+          content: [
+            { type: 'toggleTitle', content: [{ type: 'text', text: 'عنوان محدث بعد التعديل' }] },
+            {
+              type: 'toggleBody',
+              content: [{ type: 'paragraph', content: [{ type: 'text', text: 'تم تعديل المتن مع بقاء المعرّف' }] }],
+            },
+          ],
+        },
+      ],
+    };
+
+    const sliced = sliceSectionNodes(editedTargetDoc, 'المسألة المنسوخة الأولى', 'tog_shared_1');
+    assert.equal(sliced.found, true);
+    assert.equal(sliced.kind, 'toggle');
+    assert.equal(sliced.toggleId, 'tog_shared_1');
+    assert.equal(sliced.sectionTitle, 'عنوان محدث بعد التعديل');
+    assert.ok(sliced.plainText.includes('تم تعديل المتن'));
+
+    const preview = extractBlockContextPreview(editedTargetDoc, {
+      targetLabel: 'المسألة المنسوخة الأولى',
+      targetToggleId: 'tog_shared_1',
+    });
+    assert.ok(preview);
+    assert.equal(preview?.matchedLine, 'عنوان محدث بعد التعديل');
+    assert.ok(preview?.afterLine?.includes('تم تعديل المتن'));
+
+    const fp = collectDocMatchFingerprints(originalToggleDoc);
+    assert.equal(fp.toggleIds.has('tog_shared_1'), true);
+    assert.equal(fp.normalizedTexts.size > 0, true);
+
+    const byIdMatches = findCrossMasalaToggleMatches({
+      toggleId: 'tog_shared_1',
+      toggleTitle: 'أي عنوان مختلف',
+      currentMasalaId: 'm_curr',
+      masail: [
+        { id: 'm_curr', title: 'الحالية', content: originalToggleDoc },
+        { id: 'm_other', title: 'الأخرى', content: editedTargetDoc },
+        { id: 'm_arch', title: 'مؤرشفة', isArchived: true, content: editedTargetDoc },
+      ],
+    });
+    assert.equal(byIdMatches.length, 1);
+    assert.equal(byIdMatches[0].masalaId, 'm_other');
+    assert.equal(byIdMatches[0].matchReason, 'toggle_id');
+
+    const byContentMatches = findCrossMasalaToggleMatches({
+      toggleTitle: 'المَسْأَلَةُ المَنْسُوخَةُ الأُولَى',
+      toggleBodyText: 'تفصيل منقول ومعتمد',
+      currentMasalaId: 'm_curr',
+      masail: [
+        { id: 'm_curr', title: 'الحالية', content: originalToggleDoc },
+        { id: 'm_other_2', title: 'نسخة مطابقة', content: originalToggleDoc },
+      ],
+    });
+    assert.equal(byContentMatches.length, 1);
+    assert.equal(byContentMatches[0].masalaId, 'm_other_2');
+    assert.equal(byContentMatches[0].matchReason, 'exact_content');
   });
 });

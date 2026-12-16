@@ -20,6 +20,7 @@ interface OpenTabsBarProps {
   activeMasalaId: string | null;
   masail: Masala[];
   canReopenClosedTab?: boolean;
+  embedded?: boolean;
   onSelectTab: (masalaId: string) => void;
   onCloseTab: (masalaId: string) => void;
   onCloseOtherTabs: (masalaId: string) => void;
@@ -39,6 +40,7 @@ export const OpenTabsBar: React.FC<OpenTabsBarProps> = ({
   activeMasalaId,
   masail,
   canReopenClosedTab = false,
+  embedded = false,
   onSelectTab,
   onCloseTab,
   onCloseOtherTabs,
@@ -147,7 +149,11 @@ export const OpenTabsBar: React.FC<OpenTabsBarProps> = ({
       <div
         dir="ltr"
         data-testid="open-tabs-bar"
-        className="h-[32px] shrink-0 bg-[#262320] border-t border-white/[0.06] border-b border-stone-900/90 px-1.5 flex items-end gap-1 select-none"
+        className={
+          embedded
+            ? 'flex-1 min-w-0 h-full rounded-t-xl bg-[#EAE4D8] border-x border-t border-[#D1C8B6] px-1.5 pt-1 flex items-end gap-1 select-none shadow-[inset_0_1px_0_rgba(255,255,255,0.55)]'
+            : 'h-[31px] shrink-0 bg-[#1B1A17] border-b border-stone-300/60 px-2 flex items-end gap-1 select-none z-20'
+        }
       >
         {hasOverflow && (
           <button
@@ -157,7 +163,11 @@ export const OpenTabsBar: React.FC<OpenTabsBarProps> = ({
             onClick={() => scrollTabsBy('left')}
             title="تمرير التبويبات لليسار"
             aria-label="تمرير التبويبات لليسار"
-            className="h-[24px] w-[22px] mb-[3px] shrink-0 inline-flex items-center justify-center rounded bg-white/[0.06] border border-white/[0.08] text-stone-200 hover:bg-white/[0.14] hover:text-white disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer"
+            className={`${
+              embedded
+                ? 'h-[24px] w-[22px] mb-[3px] bg-white/75 border-stone-300/80 text-stone-700 hover:bg-white hover:text-stone-950'
+                : 'h-[24px] w-[22px] mb-[3px] bg-white/[0.06] border-white/[0.08] text-stone-200 hover:bg-white/[0.14] hover:text-white'
+            } shrink-0 inline-flex items-center justify-center rounded-md border disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer`}
           >
             <ChevronLeft className="w-3.5 h-3.5" />
           </button>
@@ -184,7 +194,9 @@ export const OpenTabsBar: React.FC<OpenTabsBarProps> = ({
                 }
               : undefined
           }
-          className="flex-1 min-w-0 h-full px-0.5 pt-[4px] flex items-end justify-start gap-1 overflow-x-auto overflow-y-hidden no-scrollbar scroll-smooth"
+          className={`flex-1 min-w-0 h-full px-0.5 flex ${
+            embedded ? 'items-end' : 'pt-[4px] items-end'
+          } justify-start gap-1 overflow-x-auto overflow-y-hidden no-scrollbar scroll-smooth`}
         >
           {tabs.map((tab, tabIdx) => {
             const isActive = tab.masalaId === activeMasalaId;
@@ -269,10 +281,14 @@ export const OpenTabsBar: React.FC<OpenTabsBarProps> = ({
                   });
                 }}
                 title={title}
-                className={`group max-w-[195px] min-w-[92px] px-2.5 flex items-center gap-1.5 cursor-pointer transition-colors text-[11.5px] shrink-0 relative ${
-                  isActive
-                    ? 'h-[27px] rounded-t-[7px] bg-[#FAF9F6] text-stone-900 font-bold border-x border-t-2 border-x-stone-300/80 border-t-amber-500 shadow-[0_-1px_4px_rgba(0,0,0,0.22)] z-10'
-                    : 'h-[24px] mb-[3px] rounded-md bg-white/[0.06] text-stone-300 font-medium border border-white/[0.07] hover:bg-white/[0.13] hover:text-white'
+                className={`group max-w-[185px] min-w-[84px] px-2.5 flex items-center gap-1.5 cursor-pointer transition-colors text-[11.5px] shrink-0 relative ${
+                  embedded
+                    ? isActive
+                      ? 'h-[30px] rounded-t-lg bg-white text-stone-950 font-bold border-x border-t-2 border-x-stone-300/90 border-t-amber-600 shadow-[0_-1px_4px_rgba(28,25,23,0.08)] z-10'
+                      : 'h-[25px] mb-[3px] rounded-md bg-[#DDD6C6]/85 text-stone-700 font-medium border border-stone-400/35 hover:bg-[#F7F4EC] hover:text-stone-950 hover:border-stone-300'
+                    : isActive
+                      ? 'h-[27px] -mb-px rounded-t-[8px] bg-[#FAF9F6] text-stone-950 font-bold border-x border-t-2 border-x-stone-300/75 border-t-amber-500 shadow-[0_-2px_6px_rgba(0,0,0,0.20)] z-10'
+                      : 'h-[24px] mb-[3px] rounded-md bg-transparent text-stone-400 font-medium border border-transparent hover:bg-white/[0.08] hover:text-stone-100'
                 } ${draggedTabId === tab.masalaId ? 'opacity-45' : ''} ${
                   isDropBefore
                     ? 'ring-2 ring-amber-400/90 shadow-[-3px_0_0_0_rgba(245,158,11,0.95)]'
@@ -284,7 +300,7 @@ export const OpenTabsBar: React.FC<OpenTabsBarProps> = ({
                 {tab.pinned && (
                   <Pin
                     className={`w-2.5 h-2.5 shrink-0 -rotate-45 ${
-                      isActive ? 'text-amber-600' : 'text-amber-400'
+                      isActive ? 'text-amber-600' : embedded ? 'text-amber-700/80' : 'text-amber-400'
                     }`}
                   />
                 )}
@@ -301,8 +317,10 @@ export const OpenTabsBar: React.FC<OpenTabsBarProps> = ({
                   title={isActive ? 'إغلاق التبويب (Ctrl+W)' : 'إغلاق التبويب'}
                   className={`p-0.5 rounded transition-opacity shrink-0 ${
                     isActive
-                      ? 'text-stone-400 hover:text-stone-900 hover:bg-stone-200/80 opacity-80 hover:opacity-100'
-                      : 'text-stone-400 hover:text-white hover:bg-white/15 opacity-0 group-hover:opacity-100'
+                      ? 'text-stone-400 hover:text-stone-900 hover:bg-stone-200/80 opacity-85 hover:opacity-100'
+                      : embedded
+                        ? 'text-stone-500 hover:text-stone-950 hover:bg-stone-300/70 opacity-0 group-hover:opacity-100'
+                        : 'text-stone-400 hover:text-white hover:bg-white/15 opacity-0 group-hover:opacity-100'
                   }`}
                 >
                   <X className="w-2.5 h-2.5" />
@@ -320,7 +338,11 @@ export const OpenTabsBar: React.FC<OpenTabsBarProps> = ({
             onClick={() => scrollTabsBy('right')}
             title="تمرير التبويبات لليمين"
             aria-label="تمرير التبويبات لليمين"
-            className="h-[24px] w-[22px] mb-[3px] shrink-0 inline-flex items-center justify-center rounded bg-white/[0.06] border border-white/[0.08] text-stone-200 hover:bg-white/[0.14] hover:text-white disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer"
+            className={`${
+              embedded
+                ? 'h-[24px] w-[22px] mb-[3px] bg-white/75 border-stone-300/80 text-stone-700 hover:bg-white hover:text-stone-950'
+                : 'h-[24px] w-[22px] mb-[3px] bg-white/[0.06] border-white/[0.08] text-stone-200 hover:bg-white/[0.14] hover:text-white'
+            } shrink-0 inline-flex items-center justify-center rounded-md border disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer`}
           >
             <ChevronRight className="w-3.5 h-3.5" />
           </button>

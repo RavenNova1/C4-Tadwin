@@ -2,7 +2,7 @@
 
 An offline-first Arabic Islamic research workspace, scholarly editor, and companion knowledge suite engineered with **Tauri v2**, **Rust** (`Axum` + `rusqlite` SQLite WAL + `Zstd`), and **React 19 + TypeScript + TipTap**.
 
-Everything runs from a **~6.95 MiB** (`7,290,368` bytes) standalone Windows executable with an embedded solid UI pack, packed Quran dataset, starter knowledge vault, custom binary compression codecs, and an optional **14.45 MiB** offline 9-book Hadith library (`68,560` hadiths & `18,861` narrators).
+Everything runs from a **~7.35 MiB** (`7,709,696` bytes) standalone Windows executable with an embedded solid UI pack, packed Quran dataset, starter knowledge vault, custom binary compression codecs, bundled Arabic scholarly fonts, and an optional **14.45 MiB** offline 9-book Hadith library (`68,560` hadiths & `18,861` narrators).
 
 ---
 
@@ -17,10 +17,13 @@ Everything runs from a **~6.95 MiB** (`7,290,368` bytes) standalone Windows exec
   - [3. Desktop Executable & Embedded Asset Packing (`AJS1` + `AJQK`)](#3-desktop-executable--embedded-asset-packing-ajs1--ajqk)
 - [Workspaces & Recent Feature Highlights](#workspaces--recent-feature-highlights)
   - [Research Editor (`جامع المسائل`)](#research-editor-جامع-المسائل)
+  - [Masala Draft Paper & Git-Style Snapshot Vault](#masala-draft-paper--git-style-snapshot-vault)
   - [SuperBold Connected Layer & Quick Ink Color Workflow](#superbold-connected-layer--quick-ink-color-workflow)
   - [Comfort Reading Mode (`القراءة المريحة`)](#comfort-reading-mode-القراءة-المريحة)
   - [9-Book Hadith Search, Matn Diff & Isnad Trees (`مكتبة الحديث النبوي`)](#9-book-hadith-search-matn-diff--isnad-trees-مكتبة-الحديث-النبوي)
-  - [Library, Reading Queue & Local PDFs (`المكتبة والفواصل`)](#library-reading-queue--local-pdfs-المكتبة-والفواصل)
+  - [Tilawa Quran Memorization Studio (`تلاوة`)](#tilawa-quran-memorization-studio-تلاوة)
+  - [Misc Suite: Calendar, Rich Scratchpad & Vector Drawing Board (`Misc`)](#misc-suite-calendar-rich-scratchpad--vector-drawing-board-misc)
+  - [Library, Reading Queue, Finished Shelf & Local PDFs (`المكتبة والفواصل`)](#library-reading-queue-finished-shelf--local-pdfs-المكتبة-والفواصل)
   - [Quran & Tadabbur, Sahabah Tracker, Knowledge Graph, VibeVault & AI Copilot](#quran--tadabbur-sahabah-tracker-knowledge-graph-vibevault--ai-copilot)
 - [Keyboard Shortcuts Reference](#keyboard-shortcuts-reference)
 - [Project Structure](#project-structure)
@@ -38,9 +41,9 @@ The desktop binary hosts a minimal **Tauri v2** shell pointed at an embedded **A
 flowchart TB
     subgraph UI["Frontend WebView2 / Browser (React 19 + TypeScript + TipTap v3)"]
         Editor["Research Editor (DocumentEditor + ReadingLayout + SelectionBubbleMenu)"]
-        Modules["Modules (Hadith + Quran + Sahabah + Graph + Bookmarks + VibeVault + Settings)"]
-        LazyExp["Lazy Export & Media (DOCX + Printable HTML + PDF + Markdown + Range Streaming)"]
-        Services["API Clients (vaultService + hubApi + aiService + hostBridge)"]
+        Modules["Modules (Hadith + Tilawa + Quran + Sahabah + Graph + Bookmarks + VibeVault + Misc + Settings)"]
+        LazyExp["Lazy Export & Media (DOCX + PDF Viewer + Printable HTML + Markdown + Range Streaming)"]
+        Services["API Clients (vaultService + hubApi + aiService + fileApi + hostBridge)"]
     end
 
     subgraph Runtime["Tauri v2 Shell + Axum HTTP Server (src-tauri/src/lib.rs)"]
@@ -51,8 +54,8 @@ flowchart TB
     end
 
     subgraph Storage["Local Data Vault (No Cloud Lock-In)"]
-        AlJami["aljami.db (SQLite WAL + AJZD2/AJZS1 Compression + Contentless FTS5)"]
-        Attach["Attachments/ (Optimized WebP Images, MP3/MP4 Streams)"]
+        AlJami["aljami.db (SQLite WAL + AJZD2/AJZS1 Zstd-11/15 + Contentless FTS5 + Snapshot Deltas)"]
+        Attach["Attachments/ (WebP Images, MP3/MP4 Streams, Tilawa_Audio Opus Clips)"]
         Backups["Backups/ (Rolling Daily aljami_auto_*.db.zst, Max 5 Retained)"]
         Hadith["hadith.db (Optional Read-Only Schema v3 + CII-v3 Session, 14.45 MiB)"]
     end
@@ -73,13 +76,16 @@ flowchart TB
 
 | Module | File | Responsibility |
 | --- | --- | --- |
-| Vault | `routes/vault.rs` | Masail CRUD, FTS5 search, tags, folders, backlinks, unlinked mentions, rename title sync, settings, snapshots, ZIP & `.db` export/restore/merge |
-| Media | `routes/media.rs` | Image/WebP upload, attachment cleanup scan, HTTP byte-range streaming (`206 Partial Content`) for MP3/MP4 media |
+| Vault | `routes/vault.rs` | Masail CRUD, FTS5 search, tags, folders, backlinks, unlinked mentions, rename title sync, settings, delta snapshots, DB `VACUUM` + stats (`db-stats` / `optimize-db`), ZIP & `.db` export/restore/merge |
+| Media | `routes/media.rs` | Image/WebP upload, attachment cleanup scan, HTTP byte-range streaming (`206 Partial Content`) for MP3/MP4/Opus media |
+| Files | `routes/files.rs` | Pointer-only local PDF/document attachment linking, instant PDF page count extraction (`PdfReaderPanel`), byte-range local PDF streaming, and Workbench Files library |
+| Tilawa | `routes/tilawa.rs` | Quran memorization multi-track clip library, FFmpeg/Opus audio compression outside `aljami.db`, surah/ayah clip metadata |
+| Fonts | `routes/fonts.rs` | One-click verified Arabic TTF font download and local/system Windows font installation |
 | Quran | `routes/quran.rs` | Per-surah Tadabbur notes CRUD & stats (`quran_tadabbur` table) |
 | Hadith | `routes/hadith.rs` | Offline 9-book search, filtered BM25 queries, isnad/takhreej inspection, narrator lookup, runtime DB path switching |
 | VibeVault | `routes/vibevault.rs` | Versioned files, snippets, folders, snapshot export/import |
-| Hub | `routes/hub.rs` | Bookmarks, tiered reading queue, Sahabah/Tabi'in progress, Workbench state, link OpenGraph preview fetch |
-| AI | `routes/ai.rs` | Proxied requests via native `WinHttp.dll` (SSRF-safe localhost & HTTPS endpoints), model discovery & redacted diagnostics |
+| Hub | `routes/hub.rs` | Bookmarks, finished shelf, tiered reading queue, Sahabah/Tabi'in progress, Workbench state, split `misc_data` / `misc_drawings`, OpenGraph link preview |
+| AI | `routes/ai.rs` | Resilient native `WinHttp.dll` streaming/non-streaming requests (LM Studio, Ollama, Gemini), SSRF guard, model discovery, `<think>` tag handling & redacted diagnostics |
 
 ---
 
@@ -143,9 +149,9 @@ Every heavy layer across the Hadith dataset, personal SQLite vault, Mushaf JSON,
 | --- | --- | --- | --- |
 | **9-Book Hadith Database** (`hadith.db`) | `267.87 MB` raw CSVs (`33.34 MB` v2 / `42.49 MB` v1) | **`14.45 MiB`** (`15,147,008` B; `13.73 MB` `.db.zst`) | Schema v3 binary buckets + `arabic_fold` + `Matn` diff + `VocalDict` + `CII-v3` |
 | **Hadith Text Payload Only** | `76.13 MB` raw text | **`7.71 MB`** (incl. `vdict_zstd`) | **`89.9%` saved** across `512`-row selective buckets |
-| **Personal Vault DB** (`aljami.db`) | `884 KB` uncompressed + FTS table | **`280 KiB`** | **`-67.6%`** via `AJZD2\0` TipTap dict + `AJZS1\0` Zstd-11 + contentless FTS5 |
+| **Personal Vault DB** (`aljami.db`) | `884 KB` uncompressed + FTS table | **Auto-vacuumed + Zstd-11/15** (`VACUUM` button in Settings) | `AJZD2\0` TipTap dict + `AJZS1\0` Zstd-11/15 + contentless FTS5 + Git-style delta snapshots + integer-delta vectors |
 | **Mushaf Asset** (`quran.json` -> `quran.qpk`) | `2,497,761` B (`~2.38 MiB`) | **`300,778` B** | **`-88.0%`** via `<255`-char `AJQK` LUT + Zstd-22 |
-| **Desktop Binary** (`jami-al-masail.exe`) | `26.32 MiB` | **`6.95 MiB`** (`7,290,368` B) | **`-73.6%`** via `AJS1` solid pack, WinHTTP, `opt-level="z"`, fat LTO, stubbed dead chunks |
+| **Desktop Binary** (`jami-al-masail.exe`) | `26.32 MiB` | **`~7.35 MiB`** (`7,709,696` B) | Built-in `AJS1` solid pack, WinHTTP, `opt-level="z"`, fat LTO, stubbed dead chunks |
 
 ---
 
@@ -246,7 +252,7 @@ erDiagram
         TEXT backup_filename PK "snap_<masalaId>_<date>_<time>.json"
         TEXT masala_id
         TEXT reason "manual | pre_ai_edit | restore_safety"
-        TEXT payload_json "Compressed (AJZD2/AJZS1)"
+        TEXT payload_json "Compressed keyframe or Git-style delta (AJZD2/AJZS1)"
     }
     quran_tadabbur {
         INTEGER surah_number PK
@@ -272,8 +278,8 @@ erDiagram
         TEXT code "Compressed (AJZD2/AJZS1)"
     }
     kv_store {
-        TEXT key PK "settings, folders, bookmarks, queue, sahabah, workbench"
-        TEXT value_json "Compressed where key NOT LIKE meta_%"
+        TEXT key PK "settings, folders, bookmarks, tilawa_data, misc_data, misc_drawings, sahabah, workbench"
+        TEXT value_json "Compressed (Zstd-15 for misc/tilawa, Zstd-11/AJZD2 otherwise) where key NOT LIKE meta_%"
     }
 
     masail ||--o{ snapshots : "snapshots"
@@ -302,7 +308,7 @@ flowchart LR
     end
 
     subgraph Linking["3. Native Binary Linking (Cargo.toml + .cargo/config.toml)"]
-        SolidPack --> Exe["jami-al-masail.exe (6.95 MiB / 7,290,368 B)"]
+        SolidPack --> Exe["jami-al-masail.exe (~7.35 MiB / 7,709,696 B)"]
         QuranPack --> Exe
         DictBin --> Exe
         NativeWin["WinHttp.dll + Kernel32 + WebView2"] --> Exe
@@ -318,10 +324,21 @@ flowchart LR
 
 Built on **TipTap v3 / ProseMirror** with custom RTL scholarly extensions (`src/components/editor/extensions.tsx`):
 - **Custom Scholarly Blocks**: Collapsible Toggles (`>` / `>>`, `toggleTitle` + `toggleBody`, nested blocks, expand/collapse all), Quranic Ayah blocks (`\آية`, offline `114` surahs / `6,236` ayat picker, Uthmani vs plain toggle, `xs..lg` sizing), Hadith Callout cards, Academic Quotes, Warning/Benefit callouts, Native Word-compatible Tables, Task checklists, Inline Footnotes (`Ctrl+Alt+F` with floating `[1]` hover cards and Footnotes drawer), Media blocks (`audioBlock`, `videoBlock`, YouTube embeds, timestamp bookmarks), and `[[Wikilink]]` / `![[Masala#Section]]` live section transclusion.
+- **Shared Folder Placement (`secondaryFolderIds`)**: Link any Masala into multiple folders simultaneously so edits appear identically everywhere, synced across the Sidebar folder tree, Document header chips, and Knowledge Graph `contains` edges.
+- **Local File & Embedded PDF Pointers (`FilePointerNode.tsx` + `PdfReaderPanel.tsx`)**: Drag-and-drop PDFs and local documents directly into the editor to create clean lightweight pointer cards (never copying large PDFs into `aljami.db`), complete with persistent zoom/page state, total page readout (`routes/files.rs`), and an unobtrusive Workbench Files Library (`WorkbenchFilesLibrary.tsx`).
 - **Word-Like & Notion-Style Ergonomics**:
-  - Marginal `+` and `⋮⋮` block handles (`NotionBlockOverlay`) working cleanly on **both top-level blocks and nested blocks inside toggles** (drop before/after/inside, duplicate, unwrap, convert block type).
+  - Marginal `+` and `⋮⋮` block handles (`NotionBlockOverlay`) working cleanly on **both top-level blocks and nested blocks inside toggles** (light line selection highlight on handle click, copy/paste full toggles with contents intact, drop before/after/inside, duplicate, unwrap, convert block type).
+  - Scoped `Ctrl+A` inside toggles (selects active toggle body first, then expands outward cleanly).
+  - Visual section citation picker (`![[Masala#Section]]` in `SectionTransclusionNode.tsx`) that highlights matching sections across Masail.
   - Line/block movement (`Alt+Up` / `Alt+Down`) swapping even `hardBreak`-separated segments inside paragraphs.
-  - RTL-aware right-margin click mapping (`resolvePaperClickTarget`), `;s` auto-expanding to `ﷺ`, Hijri/Gregorian `DateChip` insertion (`@`/`date`), Slash command palette (`/` or `\` with Arabic & English triggers), Split View side-by-side editing, Tabbed workspace with drag-reorder, `Ctrl+Shift+T` restore closed tab, `Ctrl+1..9`, and persisted per-Masala scroll offsets.
+  - RTL-aware right-margin click mapping (`resolvePaperClickTarget`), `;s` auto-expanding to `ﷺ`, Hijri/Gregorian `DateChip` insertion (`@`/`date`), Slash command palette (`/` or `\` with Arabic & English triggers), Split View side-by-side editing, compact layered window chrome with blended document tabs (`OpenTabsBar`), `Ctrl+Shift+T` restore closed tab, `Ctrl+1..9`, and persisted per-Masala scroll offsets.
+
+---
+
+### Masala Draft Paper & Git-Style Snapshot Vault
+
+- **Dedicated Draft Paper (`MasalaDraftPaper.tsx`)**: Every Masala includes an embedded rich TipTap draft sheet (`مسودة`) supporting toggles, scholarly blocks, ink colors/highlights, and bidirectional pull/push with the main editor without cluttering the document itself.
+- **Git-Style Incremental Snapshot Vault (`snapshotDelta.ts` + `snapshot_delta.rs` + `BackupHistoryModal.tsx`)**: Save manual or pre-AI checkpoints per Masala with full diff inspection, pin/rename/restore controls, and automatic incremental delta encoding so version history uses minimal storage even if intermediate keyframes are pruned.
 
 ---
 
@@ -382,11 +399,30 @@ sequenceDiagram
 
 ---
 
-### Library, Reading Queue & Local PDFs (`المكتبة والفواصل`)
+### Tilawa Quran Memorization Studio (`تلاوة`)
+
+- **Multi-Track Surah Timeline (`TilawaWorkspace.tsx` + `TilawaTimeline.tsx` + `routes/tilawa.rs`)**: Map favorite recitation clips from any Sheikh/Qari onto each Surah's ayah timeline (even with overlapping ranges across up to 3 stacked tracks), with zoomable Surah inspection.
+- **Seamless Playlist Stitching & Independent Looping**: Select non-contiguous or sequential clips across different reciters and chain them together with smooth playback and range looping.
+- **External Opus Audio Storage (`Tilawa_Audio/`)**: Audio files are compressed cleanly outside `aljami.db` (ultra-compact Opus encoding via FFmpeg) so voice libraries never bloat your SQLite database.
+
+---
+
+### Misc Suite: Calendar, Rich Scratchpad & Vector Drawing Board (`Misc`)
+
+Built under the `Misc` workspace (`src/modules/misc/`):
+- **Layered Hijri + Gregorian Calendar (`MiscCalendarView.tsx`)**: Interactive RTL/LTR-aligned calendar grid with moonsighting offset calibration (`-2..+2` days), recurring Gregorian & Hijri events, Islamic white days & fasting markers, category filters, `.ics` export, and live event countdown strips.
+- **Rich Formatted Scratchpad (`MiscScratchpadView.tsx`)**: Upgraded from plain text into a full TipTap scholarly scratchpad (Headings, Toggles, Callouts, Quotes, Tables, Task Checklists, MS Word ink/highlight palettes, Notion handles, format-preserving Find/Replace, auto-detected URLs sidebar, and `.txt` export) backward-compatible with legacy notes.
+- **Vector Drawing Board (`MiscDrawingView.tsx`)**: Multi-board canvas featuring freehand pen, velocity-tapered calligraphy brush (`ريشة`), highlighter, shapes, arrows, text double-click edit, **8-point selection transform handles**, Z-order layer stack, opacity slider, fading laser pointer (`K`), WebP clipboard image paste/drop (`2400 px` cap routed to `Attachments/`), Fit-to-Content camera, and Transparent PNG / SVG export.
+  - Stored using **Ramer–Douglas–Peucker curve simplification** (`rdpSimplifyPoints`), **integer-rounded delta coordinates (`dp`)**, stripped default fields, split `misc_drawings` storage, and **Zstd level 15** compression in `aljami.db`.
+
+---
+
+### Library, Reading Queue, Finished Shelf & Local PDFs (`المكتبة والفواصل`)
 
 - **Books & Watch Playlists**: Track page/video progress cleanly inside nested folders, pin priority books, keep structured per-book reading notes, and view daily reading/watching activity logs.
+- **Finished Section (`انتهى`)**: Dedicated shelf categorized into **مجلد** (`books`), **كتيبات تقل عن العشر** (`under_ten`), and **مقتطفات** (`excerpts`) managed in `finishedBooksHelpers.ts`.
 - **Tiered Reading Queue (`ReadingQueueView`)**: Stage upcoming books across priority tiers, drag-reorder across or within tiers, and promote a queued book straight into active reading in one click (`buildBookmarkFromQueueItem`).
-- **Path-Only Local PDF Linking (`localPdfPath`)**: Link local PDF books directly without duplicating or bloating `Attachments/` inside `aljami.db`.
+- **Path-Only Local PDF Linking (`localPdfPath`) & Reader**: Link local PDF books directly without duplicating or bloating `Attachments/`, and view/jump pages smoothly via `PdfReaderPanel`.
 
 ---
 
@@ -395,7 +431,8 @@ sequenceDiagram
 - **Quran Companion & Tadabbur (`المصحف والتدبر`)**: Offline `quran.qpk` mushaf (`114` surahs, `6,236` ayat), split-pane resizable reader + Surah-scoped reflection notes persisted in `quran_tadabbur`, tashkeel toggle, and Surah/Ayah instant jump.
 - **Sahabah & Tabi'in Tracker (`حافظ الصحابة`)**: Track progress across embedded Sahabah & Tabi'in biographies (`seed_vault/Sahabah/*.json` synced to `aljami.db`) plus custom RTL visual lineage trees (`SahabahTreeStudio`).
 - **Knowledge Graph & Backlinks (`خريطة المعرفة`)**: Force-directed Arabic-normalized graph across folders, Masail, tags, and `[[wikilinks]]` with Local BFS depth filtering and 1-click unlinked-mention linking.
-- **AI Research Drawer (`المساعد العلمي`)**: Disabled by default (`DEFAULT_AI_SETTINGS`); supports **LM Studio**, **Ollama**, **Gemini**, or OpenAI-compatible endpoints via SSRF-guarded native `WinHttp.dll`, dynamic model discovery, Shamela MCP citation helpers, XSS sanitization preserving TipTap nodes, and mandatory pre-AI disk snapshots (`pre_ai_edit`).
+- **AI Research Drawer (`المساعد العلمي`)**: Disabled by default (`DEFAULT_AI_SETTINGS`); rebuilt for long-generation reliability over native `WinHttp.dll` (no premature 60s stalls), supporting **LM Studio** local models, **Ollama**, **Gemini API**, or OpenAI-compatible endpoints, dynamic model discovery, `<think>` stream separation, Shamela MCP citation helpers, XSS sanitization preserving TipTap nodes, and mandatory pre-AI disk snapshots (`pre_ai_edit`).
+- **Offline Arabic Fonts Installer & Reworked Settings (`routes/fonts.rs` + `DbCompressionCard.tsx`)**: Install verified Arabic fonts directly for Windows & the app, customize compact toolbar/MS Word highlighter presets, and inspect/recalculate real `aljami.db` + `WAL` size with 1-click `Zstd` + `VACUUM` reclamation.
 - **VibeVault (`مخزن الشيفرات`)**: Nested file & snippet manager in SQLite with full version history, split/unified Git-style diff viewer, and snapshot export/import.
 - **Multi-Format Exports & Data Ownership**: Export single Masail or multi-Masala compendiums to **Word (`.docx`)**, **Interactive Printable HTML / PDF**, **Markdown (`<details>` toggles + TOC teleport links)**, **Plain Text**, **JSON v2.0**, raw **`aljami.db`**, or cross-PC **`.zip`** backups.
 
@@ -429,31 +466,33 @@ sequenceDiagram
 ```text
 ├── src/
 │   ├── components/
-│   │   ├── editor/       # TipTap DocumentEditor, extensions, EditorToolbar, SelectionBubbleMenu, ReadingLayout, Slash & Wiki popovers
-│   │   ├── sidebar/      # Collapsible folder tree, drag-reorder Masail drawer, tags & favorites
-│   │   ├── tabs/         # Tab strip & Split View workspace
-│   │   ├── workbench/    # Multi-zone colored research workbench & checklists
+│   │   ├── editor/       # TipTap DocumentEditor, MasalaDraftPaper, PdfReaderPanel, FilePointerNode, extensions, EditorToolbar, SelectionBubbleMenu, ReadingLayout
+│   │   ├── sidebar/      # Collapsible folder tree, shared folders, compact square action dock, Masail drawer, tags & favorites
+│   │   ├── tabs/         # Layered top window bar + OpenTabsBar & Split View workspace
+│   │   ├── workbench/    # Multi-zone colored research workbench, checklists & WorkbenchFilesLibrary
 │   │   ├── ai/           # AI Research Drawer & diagnostics
 │   │   ├── export/ & import/
 │   │   └── lightbox/
 │   ├── modules/
 │   │   ├── hadith/       # 9-Book search, Matn word diff, IsnadTreeCanvas, HadithSetupCard
+│   │   ├── tilawa/       # Multi-track Surah memorization timeline & Opus clip studio
 │   │   ├── quran/        # Mushaf reader & Surah Tadabbur split workspace
 │   │   ├── sahabah/      # Sahabah/Tabi'in tracker & family lineage tree studio
-│   │   ├── bookmarks/    # Books, Watch Playlists, Tiered Reading Queue & Logs
+│   │   ├── bookmarks/    # Books, Finished shelf, Watch Playlists, Tiered Reading Queue & Logs
 │   │   ├── graph/        # Force-directed Knowledge Graph canvas
 │   │   ├── vibevault/    # Versioned files & snippets manager + diff viewer
-│   │   └── settings/     # Tabbed Settings UI + Compression Blueprint Modal
-│   ├── utils/            # Pure testable helpers + ~236 Node test runner specs
-│   └── services/         # vaultService, hubApi, aiService, vibeVaultService, hostBridge
+│   │   ├── misc/         # Layered Hijri/Gregorian Calendar, Rich Scratchpad & Vector Drawing Board
+│   │   └── settings/     # Reworked Settings UI, DB Size & VACUUM Card + Compression Blueprint Modal
+│   ├── utils/            # Pure testable helpers + 276 Node test runner specs (5 suites)
+│   └── services/         # vaultService, hubApi, aiService, fileApi, vibeVaultService, hostBridge
 ├── src-tauri/
 │   ├── build.rs          # Packs AJS1 solid dist/seed archive, AJQK quran.qpk, & trains 6 KB TipTap Zstd dict
-│   ├── tauri.conf.json   # Tauri v2 window config + stub frontendDist (avoids double asset embedding)
+│   ├── tauri.conf.json   # Tauri v2 frameless window config + stub frontendDist (avoids double asset embedding)
 │   └── src/
 │       ├── assets.rs     # In-memory AJS1 solid pack & AJQK quran.qpk decoder + cache trimmer
 │       ├── http_client.rs# Native Windows WinHTTP client (WinHttp.dll via windows-sys)
-│       ├── db/           # SQLite WAL, AJZD2/AJZS1 compression, FTS5, snapshots, hadith_v3, hadith_codec, CII-v3
-│       ├── routes/       # Axum REST endpoints & byte-range media server
+│       ├── db/           # SQLite WAL, AJZD2/AJZS1 Zstd-11/15 compression, FTS5 v2, snapshot_delta, hadith_v3, CII-v3
+│       ├── routes/       # Axum REST endpoints (vault, media, files, tilawa, fonts, quran, hadith, vibevault, hub, ai)
 │       └── bin/          # Standalone `build_hadith_db` CLI builder
 ├── public/               # Fonts, icons, `public/quran/quran.json`, Sahabah web bundle
 ├── seed_vault/           # Clean first-run starter folders, welcome Masala, settings, Sahabah & Tabi'in data
@@ -482,10 +521,10 @@ npm install
 # Run TypeScript typecheck (`tsc --noEmit`)
 npm run lint
 
-# Run all 236 Node/TypeScript unit & SQLite storage tests
+# Run all 276 Node/TypeScript unit & SQLite storage tests
 npm test
 
-# Run all 28 Rust unit tests (auto-detects MSVC on Windows)
+# Run all 39 Rust unit tests (auto-detects MSVC on Windows)
 npm run test:rust
 
 # Run full verification suite (lint + TypeScript tests + Rust tests)
@@ -497,7 +536,7 @@ npm run desktop:dev
 # Run web dev server (Vite + Express backend)
 npm run dev
 
-# Build production standalone Windows executable (~6.95 MiB)
+# Build production standalone Windows executable (~7.35 MiB)
 # Output: src-tauri/target/release/jami-al-masail.exe
 npm run desktop:build
 ```

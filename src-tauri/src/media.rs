@@ -1,8 +1,11 @@
 use crate::state::hex_encode_lower;
+use axum::body::{Body, Bytes};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde_json::Value;
 use std::fs;
-use std::path::Path;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use tokio::sync::mpsc;
 
 /// Standard RFC 3174 SHA-1 digest used for deterministic image attachment deduplication and Hadith verification.
 pub fn sha1_digest(data: &[u8]) -> [u8; 20] {
@@ -121,7 +124,7 @@ pub fn get_media_mime_type(filename: &str, fallback: Option<&str>) -> String {
         "ogg" => Some("audio/ogg"),
         "aac" => Some("audio/aac"),
         "flac" => Some("audio/flac"),
-        "opus" => Some("audio/opus"),
+        "opus" => Some("audio/ogg"),
         "weba" => Some("audio/webm"),
         "mp4" => Some("video/mp4"),
         "webm" => Some("video/webm"),
@@ -350,6 +353,94 @@ fn walk_extract(node: &mut Value, attachments_dir: &Path, extracted: &mut usize)
         }
         _ => {}
     }
+}
+
+pub fn detect_image_ext_from_bytes(bytes: &[u8], fallback_filename: Option<&str>) -> String {
+    if bytes.len() >= 8 && bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return "png".to_string();
+    }
+    if bytes.len() >= 3 && bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return "jpg".to_string();
+    }
+    if bytes.len() >= 6 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+        return "gif".to_string();
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return "webp".to_string();
+    }
+    if bytes.len() >= 2 && bytes.starts_with(b"BM") {
+        return "bmp".to_string();
+    }
+    if let Ok(head) = std::str::from_utf8(&bytes[..bytes.len().min(256)]) {
+        let trimmed = head.trim_start().to_ascii_lowercase();
+        if trimmed.starts_with("<svg") || (trimmed.starts_with("<?xml") && trimmed.contains("<svg")) {
+            return "svg".to_string();
+        }
+    }
+    if let Some(fname) = fallback_filename {
+        if let Some(ext) = fname.rsplit('.').next() {
+            let clean = ext.trim().to_ascii_lowercase();
+            if matches!(
+                clean.as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp" | "avif" | "ico"
+            ) {
+                return if clean == "jpeg" { "jpg".to_string() } else { clean };
+            }
+        }
+    }
+    "png".to_string()
+}
+
+struct ChunkReceiverStream(mpsc::Receiver<Result<Bytes, std::io::Error>>);
+
+impl futures_core::Stream for ChunkReceiverStream {
+    type Item = Result<Bytes, std::io::Error>;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        self.0.poll_recv(cx)
+    }
+}
+
+/// Streams a byte range from disk in 64 KiB chunks so large videos/PDFs never allocate multi-MB buffers in RAM.
+pub fn stream_file_range_body(path: PathBuf, start: u64, total_len: u64) -> Body {
+    let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(4);
+    tokio::task::spawn_blocking(move || {
+        let mut f = match fs::File::open(&path) {
+            Ok(file) => file,
+            Err(err) => {
+                let _ = tx.blocking_send(Err(err));
+                return;
+            }
+        };
+        if start > 0 {
+            if let Err(err) = f.seek(SeekFrom::Start(start)) {
+                let _ = tx.blocking_send(Err(err));
+                return;
+            }
+        }
+        let mut remaining = total_len;
+        let mut buf = vec![0u8; 64 * 1024];
+        while remaining > 0 {
+            let to_read = (remaining as usize).min(buf.len());
+            match f.read(&mut buf[..to_read]) {
+                Ok(0) => break,
+                Ok(n) => {
+                    remaining = remaining.saturating_sub(n as u64);
+                    if tx.blocking_send(Ok(Bytes::copy_from_slice(&buf[..n]))).is_err() {
+                        break;
+                    }
+                }
+                Err(err) => {
+                    let _ = tx.blocking_send(Err(err));
+                    break;
+                }
+            }
+        }
+    });
+    Body::from_stream(ChunkReceiverStream(rx))
 }
 
 fn try_save_data_uri_image(src: &str, attachments_dir: &Path) -> Option<String> {

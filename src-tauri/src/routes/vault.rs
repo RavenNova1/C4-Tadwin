@@ -3,9 +3,11 @@ use crate::db::connection::{
     set_kv_in_db, write_persisted_vault_path_pointer, ALJAMI_DB_FILENAME,
 };
 use crate::db::masail::{
-    create_masala_backup_in_db, delete_masala_in_db, get_backlinks_for_masala_in_db,
-    get_masala_in_db, link_unlinked_mention_in_db, list_masala_backups_in_db, list_masail_in_db,
-    restore_masala_backup_in_db, restore_masala_in_db, save_masala_in_db, search_masail_in_db,
+    create_masala_backup_with_opts, delete_masala_backup_in_db, delete_masala_in_db,
+    get_backlinks_for_masala_in_db, get_masala_backup_in_db, get_masala_in_db,
+    link_unlinked_mention_in_db, list_all_snapshots_in_db, list_masala_backups_in_db,
+    list_masail_in_db, restore_masala_backup_in_db, restore_masala_in_db, save_masala_in_db,
+    search_masail_in_db, update_masala_backup_meta_in_db,
 };
 use crate::db::snapshots::{
     apply_vault_import_payload, build_complete_vault_snapshot, build_zip_backup_bytes,
@@ -47,6 +49,17 @@ pub fn router() -> Router<AppState> {
             post(create_masala_backup),
         )
         .route("/api/vault/masail/:id/backups", get(list_masala_backups))
+        .route(
+            "/api/vault/masail/:id/backups/:filename",
+            get(get_masala_backup)
+                .patch(update_masala_backup)
+                .delete(delete_masala_backup),
+        )
+        .route("/api/vault/snapshots", get(list_all_snapshots))
+        .route(
+            "/api/vault/draft-scratchpad",
+            get(get_draft_scratchpad).post(save_draft_scratchpad),
+        )
         .route(
             "/api/vault/masail/:id/restore-backup",
             post(restore_masala_backup),
@@ -247,8 +260,11 @@ async fn create_masala_backup(
     let body = body_opt.map(|b| b.0).unwrap_or_else(|| json!({}));
     let reason = body.get("reason").and_then(|v| v.as_str());
     let label = body.get("label").and_then(|v| v.as_str());
+    let pinned = body.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false);
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
-    let res = state.with_db(&target, |db| create_masala_backup_in_db(db, &id, reason, label))?;
+    let res = state.with_db(&target, |db| {
+        create_masala_backup_with_opts(db, &id, reason, label, pinned)
+    })?;
     Ok(Json(res))
 }
 
@@ -259,6 +275,63 @@ async fn list_masala_backups(
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     let backups = state.with_db(&target, |db| list_masala_backups_in_db(db, &id))?;
     Ok(Json(json!({ "backups": backups })))
+}
+
+async fn list_all_snapshots(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let target = ensure_vault_subdirs(&state.get_vault_path())?;
+    let snapshots = state.with_db(&target, |db| list_all_snapshots_in_db(db, 200))?;
+    Ok(Json(json!({ "snapshots": snapshots })))
+}
+
+async fn get_masala_backup(
+    State(state): State<AppState>,
+    AxumPath((id, filename)): AxumPath<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    let target = ensure_vault_subdirs(&state.get_vault_path())?;
+    let res = state.with_db(&target, |db| get_masala_backup_in_db(db, &id, &filename))?;
+    Ok(Json(res))
+}
+
+async fn update_masala_backup(
+    State(state): State<AppState>,
+    AxumPath((id, filename)): AxumPath<(String, String)>,
+    Json(body): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    let label_opt = body.get("label").map(|v| v.as_str());
+    let pinned_opt = body.get("pinned").and_then(|v| v.as_bool());
+    let target = ensure_vault_subdirs(&state.get_vault_path())?;
+    let res = state.with_db(&target, |db| {
+        update_masala_backup_meta_in_db(db, &id, &filename, label_opt, pinned_opt)
+    })?;
+    Ok(Json(res))
+}
+
+async fn delete_masala_backup(
+    State(state): State<AppState>,
+    AxumPath((id, filename)): AxumPath<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    let target = ensure_vault_subdirs(&state.get_vault_path())?;
+    let res = state.with_db(&target, |db| delete_masala_backup_in_db(db, &id, &filename))?;
+    Ok(Json(res))
+}
+
+async fn get_draft_scratchpad(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let target = ensure_vault_subdirs(&state.get_vault_path())?;
+    let val = state.with_db(&target, |db| get_kv_in_db(db, "global_draft_scratchpad"))?;
+    Ok(Json(val.unwrap_or_else(|| json!({ "doc": null, "plainText": "" }))))
+}
+
+async fn save_draft_scratchpad(
+    State(state): State<AppState>,
+    Json(mut body): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    let target = ensure_vault_subdirs(&state.get_vault_path())?;
+    let att_dir = target.join("Attachments");
+    if let Some(doc_val) = body.get_mut("doc") {
+        crate::media::extract_base64_images_from_doc(doc_val, &att_dir);
+    }
+    state.with_db(&target, |db| set_kv_in_db(db, "global_draft_scratchpad", &body))?;
+    Ok(Json(json!({ "success": true })))
 }
 
 async fn restore_masala_backup(
@@ -667,21 +740,24 @@ async fn create_universal_backup(State(state): State<AppState>) -> ApiResult<Jso
     fs::create_dir_all(&backups_dir)?;
 
     let snapshot = build_complete_vault_snapshot(&state, &target, true)?;
-    let bytes = serde_json::to_vec_pretty(&snapshot)
+    let raw_bytes = serde_json::to_vec(&snapshot)
         .map_err(|e| AppError::internal(format!("تعذر إنشاء النسخة الشاملة: {e}")))?;
+    let compressed = zstd::bulk::compress(&raw_bytes, 15)
+        .map_err(|e| AppError::internal(format!("تعذر ضغط النسخة الشاملة: {e}")))?;
 
     let ts = local_ymd_hms_now();
-    let filename = format!("aljami_universal_backup_{ts}.json");
+    let filename = format!("aljami_universal_backup_{ts}.json.zst");
     let dest = backups_dir.join(&filename);
-    fs::write(&dest, &bytes)?;
+    fs::write(&dest, &compressed)?;
 
     Ok(Json(json!({
         "success": true,
         "filename": filename,
-        "bytes": bytes.len(),
+        "compressed": true,
+        "rawBytes": raw_bytes.len(),
+        "bytes": compressed.len(),
         "downloadUrl": format!("/api/vault/download-backup/{filename}"),
         "fullPath": dest.to_string_lossy().to_string(),
-        "snapshot": snapshot
     })))
 }
 
@@ -696,13 +772,16 @@ async fn get_db_stats(State(state): State<AppState>) -> ApiResult<Json<Value>> {
 async fn optimize_db(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     let db_path = target.join(ALJAMI_DB_FILENAME);
-    let size_before = fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+    let wal_path = target.join("aljami.db-wal");
+    let size_before = fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0)
+        + fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
     let (rows_compressed, bytes_saved, stats) = state.with_db(&target, |db| {
         let (rows, saved) = crate::db::compression::compress_existing_rows_in_db(db, true)?;
         let st = crate::db::compression::get_db_compression_stats(db, &target)?;
         Ok((rows, saved, st))
     })?;
-    let size_after = fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+    let size_after = fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0)
+        + fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
     Ok(Json(json!({
         "success": true,
         "rowsCompressed": rows_compressed,

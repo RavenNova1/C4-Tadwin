@@ -21,22 +21,31 @@ import {
   Sparkles,
   Trash2,
   Type,
+  ClipboardCopy,
+  Link2,
 } from 'lucide-react';
 import {
   BlockTurnTarget,
   collectVisibleBlocks,
+  copyBlockNodeToClipboard,
   deleteBlockAtPos,
   duplicateBlockAtPos,
   getBlockArabicLabel,
+  insertCitationInsideToggleBody,
   insertParagraphAfterBlockAtPos,
   isTextConvertibleBlock,
   liftBlockOutOfToggleAtPos,
   moveBlockIntoToggleAtPos,
   moveBlockToTopLevelSlot,
   moveBlockWithinContainerAtPos,
+  selectBlockAtPos,
   turnBlockIntoAtPos,
   wrapBlockInToggleAtPos,
 } from '../../utils/blockEditorHelpers';
+import { useEditorWorkspace, masalaQuickPeekCache } from './EditorWorkspaceContext';
+import { findCrossMasalaToggleMatches } from '../../utils/sectionTransclusionHelpers';
+import { formatToggleClipboardText } from '../../utils/editorHelpers';
+import { extractToggleBodyNodes } from '../../utils/toggleHelpers';
 
 interface NotionBlockOverlayProps {
   editor: Editor | null;
@@ -111,10 +120,18 @@ export const NotionBlockOverlay: React.FC<NotionBlockOverlayProps> = ({
   paperPadX,
   alwaysVisible = false,
 }) => {
+  const { currentMasalaId, masail } = useEditorWorkspace();
   const [hovered, setHovered] = useState<HoveredBlockState | null>(null);
   const [menuOpenPos, setMenuOpenPos] = useState<number | null>(null);
+  const [selectedBlockHighlight, setSelectedBlockHighlight] = useState<{
+    pos: number;
+    topPx: number;
+    heightPx: number;
+    rightPx: number;
+  } | null>(null);
   const [turnMenuOpen, setTurnMenuOpen] = useState(false);
   const [dragState, setDragState] = useState<DragState | null>(null);
+  const [copiedBlockNotice, setCopiedBlockNotice] = useState(false);
 
   const hoveredRef = useRef<HoveredBlockState | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -127,19 +144,24 @@ export const NotionBlockOverlay: React.FC<NotionBlockOverlayProps> = ({
   const isMenuOpen = menuOpenPos !== null;
   const baseGutterRightPx = Math.max(8, Math.round(paperPadX - 48));
 
-  // Close block action menu on outside click or Escape
+  // Close block action menu and clear visual block highlight on outside click, cursor click, or Escape
   useEffect(() => {
-    if (!isMenuOpen) {
+    if (!isMenuOpen && !selectedBlockHighlight) {
       setTurnMenuOpen(false);
       return;
     }
     const handleOutside = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setMenuOpenPos(null);
-      }
+      const target = e.target as HTMLElement | null;
+      if (menuRef.current && target && menuRef.current.contains(target)) return;
+      if (target?.closest?.('[data-notion-block-gutter="true"]')) return;
+      setMenuOpenPos(null);
+      setSelectedBlockHighlight(null);
     };
     const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMenuOpenPos(null);
+      if (e.key === 'Escape') {
+        setMenuOpenPos(null);
+        setSelectedBlockHighlight(null);
+      }
     };
     window.addEventListener('mousedown', handleOutside);
     window.addEventListener('keydown', handleEsc);
@@ -147,7 +169,7 @@ export const NotionBlockOverlay: React.FC<NotionBlockOverlayProps> = ({
       window.removeEventListener('mousedown', handleOutside);
       window.removeEventListener('keydown', handleEsc);
     };
-  }, [isMenuOpen]);
+  }, [isMenuOpen, selectedBlockHighlight]);
 
   // Quietly hide margin controls while user is actively typing (re-appear on intentional mouse movement)
   useEffect(() => {
@@ -170,6 +192,7 @@ export const NotionBlockOverlay: React.FC<NotionBlockOverlayProps> = ({
     if (!enabled || readOnly || suppressed) {
       setHovered(null);
       setMenuOpenPos(null);
+      setSelectedBlockHighlight(null);
       setDragState(null);
       dragLiveRef.current = null;
     }
@@ -489,7 +512,20 @@ export const NotionBlockOverlay: React.FC<NotionBlockOverlayProps> = ({
         }
         setHovered(null);
       } else {
-        setMenuOpenPos((prev) => (prev === startBlock.pos ? null : startBlock.pos));
+        const opening = menuOpenPos !== startBlock.pos;
+        if (opening) {
+          selectBlockAtPos(editor, startBlock.pos);
+          setSelectedBlockHighlight({
+            pos: startBlock.pos,
+            topPx: startBlock.topPx,
+            heightPx: startBlock.heightPx,
+            rightPx: startBlock.rightPx,
+          });
+          setMenuOpenPos(startBlock.pos);
+        } else {
+          setMenuOpenPos(null);
+          setSelectedBlockHighlight(null);
+        }
       }
     };
 
@@ -503,6 +539,26 @@ export const NotionBlockOverlay: React.FC<NotionBlockOverlayProps> = ({
   }
 
   const activeBlock = hovered;
+  const menuToggleMatches =
+    menuOpenPos !== null && activeBlock && activeBlock.nodeType === 'toggle'
+      ? (() => {
+          const togglePmNode = editor.state.doc.nodeAt(activeBlock.pos);
+          if (!togglePmNode) return [];
+          const tTitle =
+            togglePmNode.firstChild?.type?.name === 'toggleTitle'
+              ? togglePmNode.firstChild.textContent
+              : String(togglePmNode.attrs?.title || '');
+          const bText = togglePmNode.childCount > 1 ? togglePmNode.child(1).textContent : '';
+          return findCrossMasalaToggleMatches({
+            toggleId: String(togglePmNode.attrs?.toggleId || ''),
+            toggleTitle: tTitle,
+            toggleBodyText: bText,
+            currentMasalaId,
+            masail,
+            getDoc: (id) => masalaQuickPeekCache.get(id)?.content,
+          });
+        })()
+      : [];
 
   const turnTargets: Array<{
     id: BlockTurnTarget;
@@ -530,6 +586,21 @@ export const NotionBlockOverlay: React.FC<NotionBlockOverlayProps> = ({
 
   return (
     <>
+      {/* Subtle Light Highlight Overlay When User Clicks the 6-Dot Handle */}
+      {selectedBlockHighlight && !dragState && (
+        <div
+          aria-hidden="true"
+          data-testid="notion-block-selected-highlight"
+          style={{
+            top: `${Math.max(2, selectedBlockHighlight.topPx - 2)}px`,
+            height: `${Math.max(24, selectedBlockHighlight.heightPx + 4)}px`,
+            left: '28px',
+            right: `${Math.max(16, selectedBlockHighlight.rightPx + 22)}px`,
+          }}
+          className="pointer-events-none absolute z-[5] rounded-lg bg-amber-500/[0.055] ring-1 ring-amber-600/20 transition-all duration-150"
+        />
+      )}
+
       {/* Blended Ghost Margin Controls (+ and ⋮⋮) — works for top-level AND blocks inside toggles */}
       {activeBlock && !dragState && (
         <div
@@ -725,6 +796,55 @@ export const NotionBlockOverlay: React.FC<NotionBlockOverlayProps> = ({
             >
               <CornerUpRight size={13} className="text-teal-700/85" />
               <span>إخراج من المطوية</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            data-testid="notion-block-copy-btn"
+            onClick={() => {
+              const node = editor.state.doc.nodeAt(activeBlock.pos);
+              if (node) {
+                const plain =
+                  node.type.name === 'toggle'
+                    ? formatToggleClipboardText(
+                        node.firstChild?.textContent || '',
+                        extractToggleBodyNodes(node.toJSON())
+                      )
+                    : node.textContent || '';
+                void copyBlockNodeToClipboard(editor, node, plain).then((ok) => {
+                  if (ok) {
+                    setCopiedBlockNotice(true);
+                    setTimeout(() => setCopiedBlockNotice(false), 1200);
+                  }
+                });
+              }
+              setMenuOpenPos(null);
+            }}
+            className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-xs font-medium text-stone-700 hover:bg-stone-100/85 transition-colors cursor-pointer"
+          >
+            <span className="flex items-center gap-2">
+              <ClipboardCopy size={13} className="text-teal-700" />
+              <span>{copiedBlockNotice ? 'تم النسخ!' : 'نسخ الكتلة'}</span>
+            </span>
+            <kbd dir="ltr" className="text-[9.5px] font-mono text-stone-400">
+              Ctrl+C
+            </kbd>
+          </button>
+
+          {menuToggleMatches.length > 0 && (
+            <button
+              type="button"
+              data-testid="notion-block-cite-match-btn"
+              onClick={() => {
+                insertCitationInsideToggleBody(editor, activeBlock.pos, menuToggleMatches[0], 'link');
+                setMenuOpenPos(null);
+                setSelectedBlockHighlight(null);
+              }}
+              className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs font-medium text-teal-800 bg-teal-50/70 hover:bg-teal-100/80 transition-colors cursor-pointer"
+            >
+              <Link2 size={13} className="text-teal-700 shrink-0" />
+              <span className="truncate">إحالة للنظير ({menuToggleMatches[0].masalaTitle})</span>
             </button>
           )}
 

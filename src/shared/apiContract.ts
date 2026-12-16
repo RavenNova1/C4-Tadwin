@@ -59,6 +59,9 @@ export const API_ENDPOINTS = {
     search: (q: string) => `/api/vault/search?q=${encodeURIComponent(q)}`,
     createMasalaBackup: (id: string) => `/api/vault/masail/${encodeURIComponent(id)}/create-backup`,
     listMasalaBackups: (id: string) => `/api/vault/masail/${encodeURIComponent(id)}/backups`,
+    masalaBackupDetail: (id: string, filename: string) =>
+      `/api/vault/masail/${encodeURIComponent(id)}/backups/${encodeURIComponent(filename)}`,
+    allSnapshots: '/api/vault/snapshots',
     restoreMasalaBackup: (id: string) =>
       `/api/vault/masail/${encodeURIComponent(id)}/restore-backup`,
     backlinks: (id: string) => `/api/vault/masail/${encodeURIComponent(id)}/backlinks`,
@@ -78,6 +81,8 @@ export const API_ENDPOINTS = {
       `/api/vault/upload-media-chunk?uploadId=${encodeURIComponent(params.uploadId)}&chunkIndex=${params.chunkIndex}&totalChunks=${params.totalChunks}&filename=${encodeURIComponent(params.filename)}`,
     mediaFiles: '/api/vault/media-files',
     attachmentsAudit: '/api/vault/attachments/audit',
+    attachmentsImages: '/api/vault/attachments/images',
+    replaceOptimizedAttachment: '/api/vault/attachments/replace-optimized',
     deleteAttachment: (filename: string) =>
       `/api/vault/attachments/${encodeURIComponent(filename)}`,
     backup: '/api/vault/backup',
@@ -103,10 +108,19 @@ export const API_ENDPOINTS = {
     universal: '/api/backup/universal',
   },
 
-  // 3. Quran Tadabbur (SQLite `quran_tadabbur`)
+  // 3. Quran Tadabbur & Tilawa (SQLite `quran_tadabbur` + `kv_store`)
   quran: {
     tadabburList: '/api/quran/tadabbur',
     tadabburBySurah: (surahNumber: number) => `/api/quran/tadabbur/${surahNumber}`,
+  },
+  tilawa: {
+    data: '/api/tilawa/data',
+    ffmpegStatus: '/api/tilawa/ffmpeg-status',
+    compress: '/api/tilawa/compress',
+    stitchOpus: '/api/tilawa/stitch-opus',
+  },
+  misc: {
+    data: '/api/misc/data',
   },
 
   // 4. Sahabah & Tabiin Memorizer
@@ -155,6 +169,7 @@ export const API_ENDPOINTS = {
     },
     diagnostics: '/api/ai/diagnostics',
     chat: '/api/ai/chat',
+    chatStream: '/api/ai/chat/stream',
     shamelaSearch: '/api/ai/shamela/search',
   },
 
@@ -299,10 +314,31 @@ export interface DeleteAttachmentResponse {
   error?: string;
 }
 
+export interface AttachmentImageItem {
+  filename: string;
+  size: number;
+  mimeType: string;
+  url: string;
+}
+
+export interface ReplaceOptimizedAttachmentResponse {
+  success: boolean;
+  skipped?: boolean;
+  oldFilename: string;
+  newFilename: string;
+  oldSize: number;
+  newSize: number;
+  savedBytes: number;
+  updatedRows: number;
+  error?: string;
+}
+
 export interface DbCompressionStatsResponse {
   success: boolean;
   algorithm: 'zstd';
   dbSizeBytes: number;
+  walSizeBytes?: number;
+  activeDataBytes?: number;
   freelistBytes: number;
   totalBlobs: number;
   compressedBlobs: number;
@@ -358,6 +394,13 @@ export interface CreateMasalaBackupResponse {
   timestamp: string;
   size: number;
   reason: BackupReason;
+  pinned?: boolean;
+}
+
+export interface GetMasalaBackupDetailResponse {
+  success: boolean;
+  summary: MasalaBackupSummary;
+  masala: Masala;
 }
 
 export interface ListMasalaBackupsResponse {
@@ -519,10 +562,22 @@ export interface ReadingQueueItem {
   updatedAt: string;
 }
 
+export type FinishedBookSection = 'books' | 'under_ten' | 'excerpts';
+
+export interface FinishedBookItem {
+  id: string;
+  title: string;
+  author: string;
+  section: FinishedBookSection;
+  note?: string;
+  finishedAt?: string;
+}
+
 export interface BookmarkData {
   bookmarks: Record<string, BookmarkItem>;
   logs: ReadingLog[];
   readingQueue?: ReadingQueueItem[];
+  finishedBooks?: FinishedBookItem[];
   manualOrder?: Record<string, string[]>;
 }
 

@@ -1,6 +1,12 @@
 import path from 'path';
 import crypto from 'crypto';
 import {
+  applySnapshotDelta,
+  computeSnapshotContentHash,
+  encodeSnapshotDelta,
+  isDeltaPayload,
+} from './snapshotDelta';
+import {
   BackupSnapshotMeta,
   MasalaBackupSummary,
   buildSnapshotFilename,
@@ -85,7 +91,17 @@ export function extractMasalaSummary(masala: any) {
     wordCount,
     isSummary: true,
     folderId: masala.folderId ?? null,
+    ...(Array.isArray(masala.secondaryFolderIds) && masala.secondaryFolderIds.length > 0
+      ? { secondaryFolderIds: masala.secondaryFolderIds }
+      : {}),
     tags: Array.isArray(masala.tags) ? masala.tags : [],
+    ...(masala.hasDraft ? { hasDraft: true } : {}),
+    ...(typeof masala.draftWordCount === 'number' && masala.draftWordCount > 0
+      ? { draftWordCount: masala.draftWordCount }
+      : {}),
+    ...(Array.isArray(masala.draftNotes) && masala.draftNotes.length > 0
+      ? { draftNotes: masala.draftNotes }
+      : {}),
     isFavorite: Boolean(masala.isFavorite),
     isArchived: Boolean(masala.isArchived),
     isDeleted: Boolean(masala.isDeleted),
@@ -202,12 +218,13 @@ export function hydrateMasalaRow(row: any, includeContent = true): any {
 
 export function upsertMasalaInOpenDb(db: SqliteDatabaseLike, masala: any): void {
   const row = serializeMasalaRow(masala);
+  const summaryJson = JSON.stringify(extractMasalaSummary(masala));
   db.prepare(
     `INSERT INTO masail (
        id, title, plain_text, content_json, folder_id, tags_json,
        is_favorite, is_archived, is_deleted, deleted_at,
-       created_at, updated_at, last_edited_at, word_count, extra_json
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       created_at, updated_at, last_edited_at, word_count, extra_json, summary_json
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        title = excluded.title,
        plain_text = excluded.plain_text,
@@ -222,7 +239,8 @@ export function upsertMasalaInOpenDb(db: SqliteDatabaseLike, masala: any): void 
        updated_at = excluded.updated_at,
        last_edited_at = excluded.last_edited_at,
        word_count = excluded.word_count,
-       extra_json = excluded.extra_json`
+       extra_json = excluded.extra_json,
+       summary_json = excluded.summary_json`
   ).run(
     row.id,
     row.title,
@@ -238,13 +256,25 @@ export function upsertMasalaInOpenDb(db: SqliteDatabaseLike, masala: any): void 
     row.updated_at,
     row.last_edited_at,
     row.word_count,
-    row.extra_json
+    row.extra_json,
+    summaryJson
   );
 
-  db.prepare('DELETE FROM masail_fts WHERE id = ?').run(row.id);
-  db.prepare(
-    'INSERT INTO masail_fts (id, title, plain_text, tags_text) VALUES (?, ?, ?, ?)'
-  ).run(row.id, row.title, row.plain_text, row.tags_text);
+  const existingFts = db
+    .prepare('SELECT title, plain_text, tags_text FROM masail_fts WHERE id = ?')
+    .get(row.id) as { title?: string; plain_text?: string; tags_text?: string } | undefined;
+  const ftsUnchanged =
+    existingFts &&
+    (existingFts.title || '') === (row.title || '') &&
+    (existingFts.plain_text || '') === (row.plain_text || '') &&
+    (existingFts.tags_text || '') === (row.tags_text || '');
+
+  if (!ftsUnchanged) {
+    db.prepare('DELETE FROM masail_fts WHERE id = ?').run(row.id);
+    db.prepare(
+      'INSERT INTO masail_fts (id, title, plain_text, tags_text) VALUES (?, ?, ?, ?)'
+    ).run(row.id, row.title, row.plain_text, row.tags_text);
+  }
 }
 
 export function rebuildFtsIndex(db: SqliteDatabaseLike): void {
@@ -272,23 +302,50 @@ export function listMasailFromDb(
   const db = openVaultDatabase(vaultPath);
   const summaryOnly = Boolean(options?.summaryOnly);
 
-  const rows = summaryOnly
-    ? db
-        .prepare(
-          `SELECT id, title, plain_text, folder_id, tags_json, is_favorite, is_archived,
-                  is_deleted, deleted_at, created_at, updated_at, last_edited_at, word_count, extra_json
-           FROM masail`
-        )
-        .all()
-    : db
-        .prepare(
-          `SELECT id, title, plain_text, content_json, folder_id, tags_json, is_favorite, is_archived,
-                  is_deleted, deleted_at, created_at, updated_at, last_edited_at, word_count, extra_json
-           FROM masail`
-        )
-        .all();
+  let items: any[];
+  if (summaryOnly) {
+    const fastRows = db.prepare('SELECT id, summary_json FROM masail').all() as Array<{
+      id: string;
+      summary_json: string | null;
+    }>;
+    items = [];
+    const legacyIds: string[] = [];
+    for (const r of fastRows) {
+      if (r.summary_json) {
+        try {
+          const parsed = JSON.parse(r.summary_json);
+          if (parsed && typeof parsed === 'object') {
+            items.push(parsed);
+            continue;
+          }
+        } catch {
+          // fallback
+        }
+      }
+      legacyIds.push(r.id);
+    }
+    if (legacyIds.length > 0) {
+      const stmt = db.prepare(
+        `SELECT id, title, plain_text, folder_id, tags_json, is_favorite, is_archived,
+                is_deleted, deleted_at, created_at, updated_at, last_edited_at, word_count, extra_json
+         FROM masail WHERE id = ?`
+      );
+      for (const lid of legacyIds) {
+        const row = stmt.get(lid);
+        if (row) items.push(hydrateMasalaRow(row, false));
+      }
+    }
+  } else {
+    const rows = db
+      .prepare(
+        `SELECT id, title, plain_text, content_json, folder_id, tags_json, is_favorite, is_archived,
+                is_deleted, deleted_at, created_at, updated_at, last_edited_at, word_count, extra_json
+         FROM masail`
+      )
+      .all();
+    items = rows.map((r) => hydrateMasalaRow(r, true));
+  }
 
-  const items = rows.map((r) => hydrateMasalaRow(r, !summaryOnly));
   items.sort(
     (a: any, b: any) =>
       new Date(b.lastEditedAt || b.updatedAt || b.createdAt || 0).getTime() -
@@ -578,10 +635,92 @@ export function restoreMasalaFromDb(vaultPath: string, id: string): any | null {
  * Creates a SQLite-persisted snapshot of an existing Masala inside `aljami.db` (`snapshots` table)
  * instead of creating hundreds of loose `Backups/snap_*.json` files.
  */
+function decodeSnapshotRowValue(
+  db: SqliteDatabaseLike,
+  masalaId: string,
+  backupFilename: string,
+  depth = 0
+): any | null {
+  if (depth > 4) {
+    throw createVaultStatusError('تجاوز عمق سلسلة الفروقات المسموح به', 500);
+  }
+  const row = db
+    .prepare('SELECT base_filename, payload_json FROM snapshots WHERE backup_filename = ? AND masala_id = ?')
+    .get(backupFilename, masalaId);
+  if (!row || typeof row.payload_json !== 'string') return null;
+
+  let parsed: any;
+  try {
+    parsed = JSON.parse(row.payload_json);
+  } catch {
+    throw createVaultStatusError('بيانات اللقطة تالفة ولا يمكن قراءتها', 500);
+  }
+
+  if (isDeltaPayload(parsed)) {
+    const baseFname = row.base_filename || parsed.base;
+    if (!baseFname) throw createVaultStatusError('اللقطة المرجعية الأساسية مفقودة', 500);
+    const baseDoc = decodeSnapshotRowValue(db, masalaId, baseFname, depth + 1);
+    if (!baseDoc) throw createVaultStatusError('اللقطة المرجعية الأساسية مفقودة', 500);
+    const rebuilt = applySnapshotDelta(baseDoc, parsed);
+    if (!rebuilt) throw createVaultStatusError('تعذر إعادة بناء اللقطة من الفروقات', 500);
+    return rebuilt;
+  }
+
+  return parsed;
+}
+
+function deleteSnapshotRowSafe(db: SqliteDatabaseLike, masalaId: string, targetFilename: string): void {
+  const children = db
+    .prepare('SELECT backup_filename FROM snapshots WHERE masala_id = ? AND base_filename = ? ORDER BY timestamp ASC')
+    .all(masalaId, targetFilename) as Array<{ backup_filename: string }>;
+
+  if (children.length > 0) {
+    const rebuiltChildren: Array<{ fname: string; doc: any }> = [];
+    for (const c of children) {
+      const fullDoc = decodeSnapshotRowValue(db, masalaId, c.backup_filename, 0);
+      if (fullDoc) rebuiltChildren.push({ fname: c.backup_filename, doc: fullDoc });
+    }
+    if (rebuiltChildren.length > 0) {
+      const newBase = rebuiltChildren[0];
+      const newBaseStr = JSON.stringify(newBase.doc);
+      const newBaseStored = Buffer.byteLength(newBaseStr, 'utf-8');
+      db.prepare(
+        'UPDATE snapshots SET base_filename = NULL, stored_size = ?, payload_json = ? WHERE backup_filename = ? AND masala_id = ?'
+      ).run(newBaseStored, newBaseStr, newBase.fname, masalaId);
+
+      for (const child of rebuiltChildren.slice(1)) {
+        const delta = encodeSnapshotDelta(newBase.doc, child.doc, newBase.fname);
+        if (delta) {
+          const deltaStr = JSON.stringify(delta);
+          const deltaStored = Buffer.byteLength(deltaStr, 'utf-8');
+          db.prepare(
+            'UPDATE snapshots SET base_filename = ?, stored_size = ?, payload_json = ? WHERE backup_filename = ? AND masala_id = ?'
+          ).run(newBase.fname, deltaStored, deltaStr, child.fname, masalaId);
+        } else {
+          const fullStr = JSON.stringify(child.doc);
+          const fullStored = Buffer.byteLength(fullStr, 'utf-8');
+          db.prepare(
+            'UPDATE snapshots SET base_filename = NULL, stored_size = ?, payload_json = ? WHERE backup_filename = ? AND masala_id = ?'
+          ).run(fullStored, fullStr, child.fname, masalaId);
+        }
+      }
+    }
+  }
+
+  db.prepare('DELETE FROM snapshots WHERE backup_filename = ? AND masala_id = ?').run(
+    targetFilename,
+    masalaId
+  );
+}
+
+/**
+ * Creates a SQLite-persisted snapshot of an existing Masala inside `aljami.db` (`snapshots` table)
+ * using Git-style single-hop deltas against the newest Keyframe whenever smaller.
+ */
 export async function createMasalaDiskBackup(
   vaultPath: string,
   masalaId: string,
-  options?: { reason?: unknown; label?: unknown; now?: Date }
+  options?: { reason?: unknown; label?: unknown; pinned?: boolean; now?: Date }
 ): Promise<MasalaBackupSummary> {
   if (!isValidMasalaId(masalaId)) {
     throw createVaultStatusError('معرّف المسألة غير صالح لإنشاء نسخة احتياطية', 400);
@@ -595,11 +734,34 @@ export async function createMasalaDiskBackup(
   }
 
   const cleanDoc = stripInternalBackupMeta(masalaDoc);
+  const reason = normalizeBackupReason(options?.reason);
+  const contentHash = computeSnapshotContentHash(cleanDoc);
+
+  if (reason === 'auto_guard') {
+    const latest = db
+      .prepare(
+        `SELECT backup_filename, timestamp, size, COALESCE(stored_size, 0) AS stored_size, content_hash
+         FROM snapshots WHERE masala_id = ?
+         ORDER BY timestamp DESC, backup_filename DESC LIMIT 1`
+      )
+      .get(masalaId);
+    if (latest && latest.content_hash && latest.content_hash === contentHash) {
+      return {
+        backupFilename: latest.backup_filename,
+        masalaId,
+        timestamp: latest.timestamp,
+        size: Number(latest.size || 0),
+        storedSize: Number(latest.stored_size || 0),
+        reason: 'auto_guard',
+      };
+    }
+  }
+
   const now =
     options?.now instanceof Date && !Number.isNaN(options.now.getTime()) ? options.now : new Date();
   const timestamp = now.toISOString();
-  const reason = normalizeBackupReason(options?.reason);
   const label = normalizeBackupLabel(options?.label);
+  const pinned = Boolean(options?.pinned);
 
   let backupFilename = buildSnapshotFilename(masalaId, now);
   const collision = db
@@ -619,21 +781,55 @@ export async function createMasalaDiskBackup(
     reason,
     timestamp,
     masalaId,
+    ...(pinned ? { pinned: true } : {}),
     ...(label ? { label } : {}),
     originalTitle: typeof cleanDoc.title === 'string' ? cleanDoc.title : undefined,
     wordCount,
   };
 
-  const payloadJson = JSON.stringify({
+  const fullDoc = {
     ...cleanDoc,
     _backupMeta: meta,
-  });
-  const size = Buffer.byteLength(payloadJson, 'utf-8');
+  };
+  const payloadJson = JSON.stringify(fullDoc);
+  const logicalSize = Buffer.byteLength(payloadJson, 'utf-8');
+
+  let chosenBase: string | null = null;
+  let chosenPayload = payloadJson;
+  let chosenStored = logicalSize;
+
+  const keyframe = db
+    .prepare(
+      `SELECT k.backup_filename
+       FROM snapshots k
+       WHERE k.masala_id = ?
+         AND k.base_filename IS NULL
+         AND (SELECT COUNT(*) FROM snapshots c WHERE c.base_filename = k.backup_filename) < 15
+       ORDER BY k.timestamp DESC, k.backup_filename DESC
+       LIMIT 1`
+    )
+    .get(masalaId) as { backup_filename: string } | undefined;
+
+  if (keyframe?.backup_filename) {
+    const baseDoc = decodeSnapshotRowValue(db, masalaId, keyframe.backup_filename, 0);
+    if (baseDoc) {
+      const deltaObj = encodeSnapshotDelta(baseDoc, fullDoc, keyframe.backup_filename);
+      if (deltaObj) {
+        const deltaStr = JSON.stringify(deltaObj);
+        const deltaBytes = Buffer.byteLength(deltaStr, 'utf-8');
+        if (deltaBytes < logicalSize) {
+          chosenBase = keyframe.backup_filename;
+          chosenPayload = deltaStr;
+          chosenStored = deltaBytes;
+        }
+      }
+    }
+  }
 
   db.prepare(
     `INSERT INTO snapshots (
-       backup_filename, masala_id, timestamp, reason, label, title, word_count, size, payload_json
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       backup_filename, masala_id, timestamp, reason, label, title, word_count, size, stored_size, pinned, base_filename, content_hash, payload_json
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     backupFilename,
     masalaId,
@@ -642,16 +838,43 @@ export async function createMasalaDiskBackup(
     label ?? null,
     meta.originalTitle ?? null,
     wordCount,
-    size,
-    payloadJson
+    logicalSize,
+    chosenStored,
+    pinned ? 1 : 0,
+    chosenBase,
+    contentHash,
+    chosenPayload
   );
+
+  if (reason === 'auto_guard') {
+    const stale = db
+      .prepare(
+        `SELECT backup_filename FROM snapshots
+         WHERE masala_id = ?
+           AND reason = 'auto_guard'
+           AND COALESCE(pinned, 0) = 0
+           AND backup_filename NOT IN (
+             SELECT backup_filename FROM snapshots
+             WHERE masala_id = ? AND reason = 'auto_guard' AND COALESCE(pinned, 0) = 0
+             ORDER BY timestamp DESC, backup_filename DESC
+             LIMIT 12
+           )`
+      )
+      .all(masalaId, masalaId) as Array<{ backup_filename: string }>;
+    for (const row of stale) {
+      deleteSnapshotRowSafe(db, masalaId, row.backup_filename);
+    }
+  }
 
   return {
     backupFilename,
     masalaId,
     timestamp,
-    size,
+    size: logicalSize,
+    storedSize: chosenStored,
+    isDelta: Boolean(chosenBase),
     reason,
+    pinned,
     ...(label ? { label } : {}),
     title: meta.originalTitle,
     wordCount,
@@ -659,7 +882,7 @@ export async function createMasalaDiskBackup(
 }
 
 /**
- * Lists all snapshots for a specific Masala from `aljami.db` (`snapshots` table), newest first.
+ * Lists all snapshots for a specific Masala from `aljami.db` (`snapshots` table), pinned then newest first.
  */
 export async function listMasalaDiskBackups(
   vaultPath: string,
@@ -674,10 +897,10 @@ export async function listMasalaDiskBackups(
 
   const rows = db
     .prepare(
-      `SELECT backup_filename, masala_id, timestamp, reason, label, title, word_count, size
+      `SELECT backup_filename, masala_id, timestamp, reason, label, title, word_count, size, COALESCE(stored_size, 0) AS stored_size, base_filename, COALESCE(pinned, 0) AS pinned
        FROM snapshots
        WHERE masala_id = ?
-       ORDER BY timestamp DESC, backup_filename DESC`
+       ORDER BY COALESCE(pinned, 0) DESC, timestamp DESC, backup_filename DESC`
     )
     .all(masalaId);
 
@@ -686,15 +909,152 @@ export async function listMasalaDiskBackups(
     masalaId: row.masala_id,
     timestamp: row.timestamp,
     size: Number(row.size || 0),
+    ...(Number(row.stored_size || 0) > 0 ? { storedSize: Number(row.stored_size) } : {}),
+    isDelta: Boolean(row.base_filename),
     reason: normalizeBackupReason(row.reason),
+    pinned: Boolean(row.pinned),
     ...(row.label ? { label: row.label } : {}),
     ...(row.title ? { title: row.title } : {}),
     ...(typeof row.word_count === 'number' ? { wordCount: row.word_count } : {}),
   }));
 }
 
+export async function listAllVaultSnapshots(
+  vaultPath: string,
+  limit = 200
+): Promise<MasalaBackupSummary[]> {
+  const targetVault = await ensureVaultSubdirs(vaultPath);
+  const db = openVaultDatabase(targetVault);
+  const cap = Math.max(1, Math.min(400, limit));
+
+  const rows = db
+    .prepare(
+      `SELECT s.backup_filename, s.masala_id, s.timestamp, s.reason, s.label, s.title, s.word_count, s.size, COALESCE(s.stored_size, 0) AS stored_size, s.base_filename, COALESCE(s.pinned, 0) AS pinned, m.title AS live_title
+       FROM snapshots s
+       LEFT JOIN masail m ON m.id = s.masala_id
+       ORDER BY COALESCE(s.pinned, 0) DESC, s.timestamp DESC, s.backup_filename DESC
+       LIMIT ?`
+    )
+    .all(cap);
+
+  return rows.map((row) => ({
+    backupFilename: row.backup_filename,
+    masalaId: row.masala_id,
+    timestamp: row.timestamp,
+    size: Number(row.size || 0),
+    ...(Number(row.stored_size || 0) > 0 ? { storedSize: Number(row.stored_size) } : {}),
+    isDelta: Boolean(row.base_filename),
+    reason: normalizeBackupReason(row.reason),
+    pinned: Boolean(row.pinned),
+    ...(row.label ? { label: row.label } : {}),
+    ...(row.title ? { title: row.title } : {}),
+    ...(row.live_title || row.title ? { masalaTitle: row.live_title || row.title } : {}),
+    ...(typeof row.word_count === 'number' ? { wordCount: row.word_count } : {}),
+  }));
+}
+
+export async function getMasalaDiskBackup(
+  vaultPath: string,
+  masalaId: string,
+  backupFilename: string
+): Promise<{ summary: MasalaBackupSummary; masala: any }> {
+  if (!isValidMasalaId(masalaId) || !isValidSnapshotFilenameForMasala(backupFilename, masalaId)) {
+    throw createVaultStatusError('معرّف اللقطة أو المسألة غير صالح', 400);
+  }
+  const targetVault = await ensureVaultSubdirs(vaultPath);
+  const db = openVaultDatabase(targetVault);
+  const row = db
+    .prepare(
+      `SELECT backup_filename, masala_id, timestamp, reason, label, title, word_count, size, COALESCE(stored_size, 0) AS stored_size, base_filename, COALESCE(pinned, 0) AS pinned
+       FROM snapshots
+       WHERE backup_filename = ? AND masala_id = ?`
+    )
+    .get(backupFilename, masalaId);
+  if (!row) {
+    throw createVaultStatusError('اللقطة المطلوبة غير موجودة', 404);
+  }
+  const parsed = decodeSnapshotRowValue(db, masalaId, backupFilename, 0);
+  if (!parsed) {
+    throw createVaultStatusError('اللقطة المطلوبة غير موجودة', 404);
+  }
+  const clean = { ...stripInternalBackupMeta(parsed), id: masalaId };
+  return {
+    summary: {
+      backupFilename: row.backup_filename,
+      masalaId: row.masala_id,
+      timestamp: row.timestamp,
+      size: Number(row.size || 0),
+      ...(Number(row.stored_size || 0) > 0 ? { storedSize: Number(row.stored_size) } : {}),
+      isDelta: Boolean(row.base_filename),
+      reason: normalizeBackupReason(row.reason),
+      pinned: Boolean(row.pinned),
+      ...(row.label ? { label: row.label } : {}),
+      ...(row.title ? { title: row.title } : {}),
+      ...(typeof row.word_count === 'number' ? { wordCount: row.word_count } : {}),
+    },
+    masala: clean,
+  };
+}
+
+export async function updateMasalaDiskBackupMeta(
+  vaultPath: string,
+  masalaId: string,
+  backupFilename: string,
+  patch: { label?: string | null; pinned?: boolean }
+): Promise<void> {
+  if (!isValidMasalaId(masalaId) || !isValidSnapshotFilenameForMasala(backupFilename, masalaId)) {
+    throw createVaultStatusError('معرّف اللقطة غير صالح', 400);
+  }
+  const targetVault = await ensureVaultSubdirs(vaultPath);
+  const db = openVaultDatabase(targetVault);
+  const existing = db
+    .prepare('SELECT 1 FROM snapshots WHERE backup_filename = ? AND masala_id = ?')
+    .get(backupFilename, masalaId);
+  if (!existing) {
+    throw createVaultStatusError('اللقطة المطلوبة غير موجودة', 404);
+  }
+  if (patch.label !== undefined) {
+    const clean = patch.label === null ? null : normalizeBackupLabel(patch.label) ?? null;
+    db.prepare('UPDATE snapshots SET label = ? WHERE backup_filename = ? AND masala_id = ?').run(
+      clean,
+      backupFilename,
+      masalaId
+    );
+  }
+  if (typeof patch.pinned === 'boolean') {
+    db.prepare('UPDATE snapshots SET pinned = ? WHERE backup_filename = ? AND masala_id = ?').run(
+      patch.pinned ? 1 : 0,
+      backupFilename,
+      masalaId
+    );
+  }
+}
+
+export async function deleteMasalaDiskBackup(
+  vaultPath: string,
+  masalaId: string,
+  backupFilename: string
+): Promise<void> {
+  if (!isValidMasalaId(masalaId) || !isValidSnapshotFilenameForMasala(backupFilename, masalaId)) {
+    throw createVaultStatusError('معرّف اللقطة غير صالح', 400);
+  }
+  const targetVault = await ensureVaultSubdirs(vaultPath);
+  const db = openVaultDatabase(targetVault);
+  const row = db
+    .prepare('SELECT COALESCE(pinned, 0) AS pinned FROM snapshots WHERE backup_filename = ? AND masala_id = ?')
+    .get(backupFilename, masalaId);
+  if (!row) {
+    throw createVaultStatusError('اللقطة المطلوبة غير موجودة', 404);
+  }
+  if (Number(row.pinned) !== 0) {
+    throw createVaultStatusError('لا يمكن حذف لقطة مثبّتة قبل فك تثبيتها', 400);
+  }
+  deleteSnapshotRowSafe(db, masalaId, backupFilename);
+}
+
 /**
  * Atomically restores a Masala document from a validated snapshot in `aljami.db` (`snapshots` table).
+ * Automatically creates a pre-restore safety snapshot of the live Masala first.
  */
 export async function restoreMasalaDiskBackup(
   vaultPath: string,
@@ -711,19 +1071,18 @@ export async function restoreMasalaDiskBackup(
   const targetVault = await ensureVaultSubdirs(vaultPath);
   const db = openVaultDatabase(targetVault);
 
-  const row = db
-    .prepare(`SELECT payload_json FROM snapshots WHERE backup_filename = ? AND masala_id = ?`)
-    .get(backupFilename, masalaId);
-
-  if (!row || typeof row.payload_json !== 'string') {
+  const snapshot = decodeSnapshotRowValue(db, masalaId, backupFilename, 0);
+  if (!snapshot) {
     throw createVaultStatusError('ملف النسخة الاحتياطية المطلوب غير موجود', 404);
   }
 
-  let snapshot: any;
   try {
-    snapshot = JSON.parse(row.payload_json);
+    await createMasalaDiskBackup(targetVault, masalaId, {
+      reason: 'pre_restore',
+      label: 'حفظ تلقائي قبل الاستعادة',
+    });
   } catch {
-    throw createVaultStatusError('بيانات النسخة الاحتياطية تالفة ولا يمكن قراءتها', 500);
+    // Non-fatal if live Masala is absent
   }
 
   const restored = {

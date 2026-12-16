@@ -1,6 +1,6 @@
 import type { Editor } from '@tiptap/react';
-import { TextSelection } from '@tiptap/pm/state';
-import type { Fragment, Node as PmNode, Schema } from '@tiptap/pm/model';
+import { NodeSelection, TextSelection } from '@tiptap/pm/state';
+import { DOMSerializer, type Fragment, type Node as PmNode, type Schema } from '@tiptap/pm/model';
 
 export interface TopLevelBlockRange {
   index: number;
@@ -164,6 +164,8 @@ export function getBlockArabicLabel(nodeTypeName: string, attrs?: Record<string,
       return 'ملف صوتي';
     case 'videoBlock':
       return 'فيديو';
+    case 'externalFile':
+      return 'ملف خارجي';
     case 'embedBlock':
     case 'bookmarkBlock':
       return 'تضمين / رابط';
@@ -756,4 +758,171 @@ export function turnTopLevelBlockInto(
   const targetRange = getTopLevelBlockRanges(editor.state.doc)[blockIndex];
   if (!targetRange) return false;
   return turnBlockIntoAtPos(editor, targetRange.pos, target);
+}
+
+/**
+ * Selects a ProseMirror block cleanly (via NodeSelection when selectable, otherwise TextSelection
+ * across the block's inline range) so Ctrl+C immediately copies the entire toggle/block cleanly.
+ */
+export function selectBlockAtPos(editor: Editor | null, blockPos: number): boolean {
+  if (!editor || editor.isDestroyed) return false;
+  const { state, view } = editor;
+  const node = state.doc.nodeAt(blockPos);
+  if (!node) return false;
+
+  try {
+    if (NodeSelection.isSelectable(node)) {
+      const tr = state.tr.setSelection(NodeSelection.create(state.doc, blockPos));
+      view.dispatch(tr);
+      view.focus();
+      return true;
+    }
+  } catch {
+    // Fall back to full text selection across block boundaries
+  }
+
+  try {
+    const from = Math.min(state.doc.content.size, blockPos + 1);
+    const to = Math.max(from, Math.min(state.doc.content.size, blockPos + node.nodeSize - 1));
+    const tr = state.tr.setSelection(TextSelection.create(state.doc, from, to));
+    view.dispatch(tr);
+    view.focus();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Serializes a ProseMirror node (e.g. a full `toggle` with its nested `toggleBody`) into both
+ * rich ProseMirror HTML (preserving attributes like `data-toggle-id`) and plain text on the clipboard.
+ */
+export async function copyBlockNodeToClipboard(
+  editor: Editor | null,
+  node: PmNode | null | undefined,
+  fallbackPlainText: string
+): Promise<boolean> {
+  if (!editor || editor.isDestroyed || !node) return false;
+  const plain = (fallbackPlainText || node.textContent || '').trim();
+  let html = '';
+
+  try {
+    if (typeof document !== 'undefined') {
+      const container = document.createElement('div');
+      const domNode = DOMSerializer.fromSchema(editor.schema).serializeNode(node);
+      container.appendChild(domNode);
+      html = container.innerHTML;
+    }
+  } catch {
+    html = '';
+  }
+
+  try {
+    if (
+      html &&
+      typeof ClipboardItem !== 'undefined' &&
+      typeof navigator !== 'undefined' &&
+      navigator.clipboard?.write
+    ) {
+      await navigator.clipboard.write([
+        new ClipboardItem({
+          'text/html': new Blob([html], { type: 'text/html' }),
+          'text/plain': new Blob([plain || node.textContent || ''], { type: 'text/plain' }),
+        }),
+      ]);
+      return true;
+    }
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(plain || node.textContent || '');
+      return true;
+    }
+  } catch {
+    // Fallback below
+  }
+
+  if (typeof document !== 'undefined') {
+    const ta = document.createElement('textarea');
+    ta.value = plain || node.textContent || '';
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      return document.execCommand('copy');
+    } finally {
+      document.body.removeChild(ta);
+    }
+  }
+  return false;
+}
+
+/**
+ * Inserts a citation (`masalaLink` chip or live `sectionTransclusion`) inside a toggle's `toggleBody`
+ * referencing its matched toggle in another Masala (`targetToggleId` survives edits in either toggle).
+ */
+export function insertCitationInsideToggleBody(
+  editor: Editor | null,
+  togglePos: number,
+  match: {
+    masalaId: string;
+    masalaTitle: string;
+    toggleId?: string;
+    toggleTitle: string;
+  },
+  mode: 'link' | 'transclusion' = 'link'
+): boolean {
+  if (!editor || editor.isDestroyed) return false;
+  const toggleNode = editor.state.doc.nodeAt(togglePos);
+  if (!toggleNode || toggleNode.type.name !== 'toggle' || toggleNode.childCount < 2) {
+    return false;
+  }
+
+  const titleNode = toggleNode.firstChild;
+  const bodyNode = toggleNode.child(1);
+  if (!titleNode || !bodyNode || bodyNode.type.name !== 'toggleBody') {
+    return false;
+  }
+
+  const bodyStart = togglePos + 1 + titleNode.nodeSize;
+  const bodyEndContentPos = bodyStart + bodyNode.nodeSize - 1;
+
+  if (mode === 'transclusion') {
+    return editor
+      .chain()
+      .focus()
+      .insertContentAt(bodyEndContentPos, {
+        type: 'sectionTransclusion',
+        attrs: {
+          masalaId: match.masalaId,
+          masalaTitle: match.masalaTitle,
+          sectionTitle: match.toggleTitle,
+          targetToggleId: match.toggleId || '',
+          collapsed: false,
+        },
+      })
+      .run();
+  }
+
+  return editor
+    .chain()
+    .focus()
+    .insertContentAt(bodyEndContentPos, {
+      type: 'paragraph',
+      content: [
+        { type: 'text', text: 'انظر نظيره في: ' },
+        {
+          type: 'masalaLink',
+          attrs: {
+            masalaId: match.masalaId,
+            title: match.masalaTitle,
+            targetKind: 'section',
+            targetLabel: match.toggleTitle,
+            targetBlockText: match.toggleTitle,
+            targetToggleId: match.toggleId || '',
+          },
+        },
+        { type: 'text', text: ' ' },
+      ],
+    })
+    .run();
 }

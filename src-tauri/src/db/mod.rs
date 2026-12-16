@@ -5,5 +5,6 @@ pub mod hadith_codec;
 pub mod hadith_v3;
 pub mod masail;
 pub mod quran;
+pub mod snapshot_delta;
 pub mod snapshots;
 pub mod vibevault;

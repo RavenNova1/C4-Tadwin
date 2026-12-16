@@ -6,6 +6,7 @@ import {
   type CreateMasalaBackupResponse,
   type CreateVaultBackupResponse,
   type DeleteMasalaResponse,
+  type GetMasalaBackupDetailResponse,
   type ImportVaultResponse,
   type LinkMentionResponse,
   type OpenFolderResponse,
@@ -19,7 +20,9 @@ import {
   type UploadMediaResponse,
   type VaultMediaFileItem,
   type AttachmentsAuditResponse,
+  type AttachmentImageItem,
   type DeleteAttachmentResponse,
+  type ReplaceOptimizedAttachmentResponse,
   type DbCompressionStatsResponse,
   type OptimizeDbResponse,
   type VaultStatusResponse,
@@ -277,6 +280,25 @@ export const vaultService = {
     return (await res.json()) as AttachmentsAuditResponse;
   },
 
+  async listImageAttachments(): Promise<AttachmentImageItem[]> {
+    const res = await fetch(API_ENDPOINTS.vault.attachmentsImages, { cache: 'no-store' });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data?.images) ? (data.images as AttachmentImageItem[]) : [];
+  },
+
+  async replaceOptimizedAttachment(
+    oldFilename: string,
+    base64Data: string
+  ): Promise<ReplaceOptimizedAttachmentResponse> {
+    const res = await fetch(API_ENDPOINTS.vault.replaceOptimizedAttachment, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ oldFilename, base64Data }),
+    });
+    return (await res.json()) as ReplaceOptimizedAttachmentResponse;
+  },
+
   async deleteAttachment(filename: string): Promise<DeleteAttachmentResponse> {
     const res = await fetch(API_ENDPOINTS.vault.deleteAttachment(filename), {
       method: 'DELETE',
@@ -306,12 +328,13 @@ export const vaultService = {
   async createMasalaBackup(
     masalaId: string,
     reason: BackupReason = 'pre_ai_edit',
-    label?: string
+    label?: string,
+    pinned: boolean = false
   ): Promise<CreateMasalaBackupResponse> {
     const res = await fetch(API_ENDPOINTS.vault.createMasalaBackup(masalaId), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ reason, ...(label ? { label } : {}) }),
+      body: JSON.stringify({ reason, ...(label ? { label } : {}), ...(pinned ? { pinned: true } : {}) }),
     });
     const data = await res.json();
     if (!res.ok) {
@@ -321,10 +344,57 @@ export const vaultService = {
   },
 
   async listMasalaBackups(masalaId: string): Promise<MasalaBackupSummary[]> {
-    const res = await fetch(API_ENDPOINTS.vault.listMasalaBackups(masalaId));
+    const res = await fetch(API_ENDPOINTS.vault.listMasalaBackups(masalaId), { cache: 'no-store' });
     if (!res.ok) return [];
     const data = await res.json();
     return Array.isArray(data?.backups) ? (data.backups as MasalaBackupSummary[]) : [];
+  },
+
+  async listAllVaultSnapshots(): Promise<MasalaBackupSummary[]> {
+    const res = await fetch(API_ENDPOINTS.vault.allSnapshots, { cache: 'no-store' });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data?.snapshots) ? (data.snapshots as MasalaBackupSummary[]) : [];
+  },
+
+  async getMasalaBackupDetail(
+    masalaId: string,
+    backupFilename: string
+  ): Promise<GetMasalaBackupDetailResponse> {
+    const res = await fetch(API_ENDPOINTS.vault.masalaBackupDetail(masalaId, backupFilename), {
+      cache: 'no-store',
+    });
+    const data = await res.json();
+    if (!res.ok || !data?.masala) {
+      throw new Error(data?.error || 'تعذّر تحميل تفاصيل اللقطة');
+    }
+    return data as GetMasalaBackupDetailResponse;
+  },
+
+  async updateMasalaBackupMeta(
+    masalaId: string,
+    backupFilename: string,
+    patch: { label?: string | null; pinned?: boolean }
+  ): Promise<void> {
+    const res = await fetch(API_ENDPOINTS.vault.masalaBackupDetail(masalaId, backupFilename), {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error(data?.error || 'تعذّر تحديث اللقطة');
+    }
+  },
+
+  async deleteMasalaBackup(masalaId: string, backupFilename: string): Promise<void> {
+    const res = await fetch(API_ENDPOINTS.vault.masalaBackupDetail(masalaId, backupFilename), {
+      method: 'DELETE',
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error(data?.error || 'تعذّر حذف اللقطة');
+    }
   },
 
   async restoreMasalaBackup(masalaId: string, backupFilename: string): Promise<Masala> {

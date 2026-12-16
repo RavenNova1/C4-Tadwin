@@ -38,10 +38,11 @@ export function shouldAttemptWebpConversion(base64Data: string): boolean {
 export async function optimizeImagePayloadToWebp(
   base64Data: string,
   filename?: string,
-  quality: number = 0.88
+  quality: number = 0.88,
+  maxDimension?: number
 ): Promise<OptimizedImagePayload> {
   if (
-    !shouldAttemptWebpConversion(base64Data) ||
+    (!shouldAttemptWebpConversion(base64Data) && !maxDimension) ||
     typeof document === 'undefined' ||
     typeof Image === 'undefined'
   ) {
@@ -56,9 +57,23 @@ export async function optimizeImagePayloadToWebp(
       el.src = base64Data;
     });
 
-    const w = img.naturalWidth || img.width;
-    const h = img.naturalHeight || img.height;
-    if (!w || !h) {
+    const nw = img.naturalWidth || img.width;
+    const nh = img.naturalHeight || img.height;
+    if (!nw || !nh) {
+      return { base64Data, filename, converted: false };
+    }
+
+    let w = nw;
+    let h = nh;
+    let downscaled = false;
+    if (maxDimension && maxDimension > 0 && Math.max(nw, nh) > maxDimension) {
+      const scale = maxDimension / Math.max(nw, nh);
+      w = Math.max(1, Math.round(nw * scale));
+      h = Math.max(1, Math.round(nh * scale));
+      downscaled = true;
+    }
+
+    if (!downscaled && !shouldAttemptWebpConversion(base64Data)) {
       return { base64Data, filename, converted: false };
     }
 
@@ -75,7 +90,7 @@ export async function optimizeImagePayloadToWebp(
     if (
       typeof webpDataUrl === 'string' &&
       webpDataUrl.startsWith('data:image/webp') &&
-      webpDataUrl.length < base64Data.length * 0.88
+      (downscaled || webpDataUrl.length < base64Data.length * 0.88)
     ) {
       return {
         base64Data: webpDataUrl,

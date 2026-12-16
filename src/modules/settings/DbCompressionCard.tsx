@@ -47,13 +47,18 @@ export const DbCompressionCard: React.FC = () => {
       const res = await vaultService.optimizeDb();
       if (res?.success) {
         if (res.stats) setStats(res.stats);
-        const reclaimed = Math.max(0, (res.dbSizeBefore ?? 0) - (res.dbSizeAfter ?? 0));
+        else await loadStats();
+        const before = res.dbSizeBefore ?? 0;
+        const after = res.dbSizeAfter ?? res.stats?.dbSizeBytes ?? 0;
+        const reclaimed = Math.max(0, before - after);
         setNotice({
           kind: 'success',
           text:
-            res.rowsCompressed > 0 || reclaimed > 0
-              ? `تم ضغط ${res.rowsCompressed} سجلات بـ Zstd وتنظيف القاعدة (حجم القاعدة الآن: ${formatBytes(res.dbSizeAfter)}).`
-              : `قاعدة البيانات مضغوطة ومُحسَّنة بالكامل بالفعل (${formatBytes(res.dbSizeAfter)}).`,
+            reclaimed > 0
+              ? `تمت إعادة الحساب وتنظيف القاعدة (VACUUM): من ${formatBytes(before)} إلى ${formatBytes(after)} — تم استرداد ${formatBytes(reclaimed)}.`
+              : res.rowsCompressed > 0
+                ? `تم ضغط ${res.rowsCompressed} سجل وإعادة فحص الحجم الفعلي (${formatBytes(after)}).`
+                : `تمت إعادة فحص القاعدة بالكامل — الحجم الفعلي مضغوط ومُحسَّن (${formatBytes(after)}).`,
         });
       } else {
         setNotice({ kind: 'error', text: res?.error || 'تعذر تحسين قاعدة البيانات.' });
@@ -68,20 +73,20 @@ export const DbCompressionCard: React.FC = () => {
   return (
     <div
       data-testid="db-compression-card"
-      className="p-5 rounded-2xl bg-slate-950 border border-slate-800 space-y-4"
+      className="p-5 rounded-2xl bg-[#E9E5DC] border border-[#D5CEC2] space-y-4"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1">
-          <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
-            <Minimize2 className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span>ضغط النصوص التلقائي وتحسين قاعدة البيانات (Zstd + VACUUM)</span>
+          <h3 className="text-sm font-bold text-stone-900 flex items-center gap-2">
+            <Minimize2 className="w-4 h-4 text-stone-600 shrink-0" />
+            <span>إعادة حساب الحجم وضغط القاعدة (Zstd + VACUUM)</span>
           </h3>
-          <p className="text-xs text-slate-400 leading-relaxed max-w-2xl">
-            يُضغط محتوى المسائل واللقطات تلقائياً في{' '}
-            <code dir="ltr" className="text-emerald-300 font-mono">
+          <p className="text-[13px] text-stone-700 leading-relaxed max-w-2xl">
+            يُضغط محتوى المسائل واللقطات واللوحات تلقائياً في{' '}
+            <code dir="ltr" className="text-stone-800 font-mono bg-stone-200/60 px-1 py-0.5 rounded">
               aljami.db
             </code>{' '}
-            بخوارزمية <strong className="text-slate-200">Zstd</strong> السريعة لتوفير ~70–80% من مساحة النصوص الطويلة دون أي تأثير على سرعة البحث أو الكتابة.
+            بخوارزمية <strong className="text-stone-800">Zstd</strong>، كما يتيح لك زر إعادة الحساب تفريغ الصفحات الفارغة (VACUUM) ودمج سجل WAL لإظهار الحجم الفعلي الأصغر على القرص.
           </p>
         </div>
 
@@ -90,18 +95,19 @@ export const DbCompressionCard: React.FC = () => {
             type="button"
             onClick={() => void loadStats()}
             disabled={loading}
-            title="تحديث الإحصائيات"
-            className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 transition cursor-pointer disabled:opacity-50"
+            title="إعادة قياس الإحصائيات"
+            className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg bg-[#F5F2EB] hover:bg-[#E3DDD2] border border-[#CFC8BB] text-stone-700 text-xs font-semibold transition cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>تحديث القياس</span>
           </button>
           <button
             type="button"
             data-testid="open-compression-blueprint-btn"
             onClick={() => setBlueprintOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-bold transition cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#F5F2EB] hover:bg-[#E3DDD2] border border-[#CFC8BB] text-stone-700 text-xs font-semibold transition cursor-pointer"
           >
-            <FileCode2 className="w-3.5 h-3.5 text-cyan-400" />
+            <FileCode2 className="w-3.5 h-3.5 text-stone-600" />
             <span>دليل الضغط للذكاء الاصطناعي</span>
           </button>
           <button
@@ -109,14 +115,14 @@ export const DbCompressionCard: React.FC = () => {
             data-testid="optimize-db-now-btn"
             onClick={() => void handleOptimizeNow()}
             disabled={optimizing}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold transition cursor-pointer disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-xs font-semibold transition cursor-pointer disabled:opacity-60"
           >
             {optimizing ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
             ) : (
               <Sparkles className="w-3.5 h-3.5" />
             )}
-            <span>{optimizing ? 'جارٍ الضغط والتنظيف...' : 'ضغط وتنظيف القاعدة'}</span>
+            <span>{optimizing ? 'جارٍ إعادة الحساب والضغط...' : 'إعادة الحساب وتقليص الحجم'}</span>
           </button>
         </div>
       </div>
@@ -126,27 +132,38 @@ export const DbCompressionCard: React.FC = () => {
           data-testid="db-compression-stats"
           className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs"
         >
-          <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800">
-            <div className="text-slate-400 text-[11px]">حجم القاعدة على القرص</div>
-            <div dir="ltr" className="text-white font-bold font-mono mt-0.5 text-right">
+          <div className="p-2.5 rounded-xl bg-[#F5F2EB] border border-[#D5CEC2]">
+            <div className="text-stone-600 text-xs">الحجم الفعلي على القرص</div>
+            <div dir="ltr" className="text-stone-900 font-bold font-mono mt-0.5 text-right">
               {formatBytes(stats.dbSizeBytes)}
+              {(stats.walSizeBytes ?? 0) > 0 && (
+                <span className="text-[10.5px] font-normal text-amber-700 ml-1">
+                  (+{formatBytes(stats.walSizeBytes ?? 0)} WAL)
+                </span>
+              )}
             </div>
           </div>
-          <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800">
-            <div className="text-slate-400 text-[11px]">السجلات المضغوطة</div>
-            <div className="text-emerald-400 font-bold font-mono mt-0.5">
-              {stats.compressedBlobs} / {stats.totalBlobs}
+          <div className="p-2.5 rounded-xl bg-[#F5F2EB] border border-[#D5CEC2]">
+            <div className="text-stone-600 text-xs">بيانات فعّالة / سجلات مضغوطة</div>
+            <div className="text-emerald-700 font-bold font-mono mt-0.5">
+              {stats.activeDataBytes ? `${formatBytes(stats.activeDataBytes)} • ` : ''}
+              {stats.compressedBlobs}/{stats.totalBlobs}
             </div>
           </div>
-          <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800">
-            <div className="text-slate-400 text-[11px]">مساحة النصوص الموفرة</div>
-            <div dir="ltr" className="text-emerald-300 font-bold font-mono mt-0.5 text-right">
+          <div className="p-2.5 rounded-xl bg-[#F5F2EB] border border-[#D5CEC2]">
+            <div className="text-stone-600 text-xs">مساحة النصوص الموفرة</div>
+            <div dir="ltr" className="text-emerald-700 font-bold font-mono mt-0.5 text-right">
               {formatBytes(stats.savedBytes)} ({stats.savedPercent}%)
             </div>
           </div>
-          <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800">
-            <div className="text-slate-400 text-[11px]">فراغات قابلة للاسترداد</div>
-            <div dir="ltr" className="text-slate-300 font-bold font-mono mt-0.5 text-right">
+          <div className="p-2.5 rounded-xl bg-[#F5F2EB] border border-[#D5CEC2]">
+            <div className="text-stone-600 text-xs">فراغات قابلة للاسترداد</div>
+            <div
+              dir="ltr"
+              className={`font-bold font-mono mt-0.5 text-right ${
+                stats.freelistBytes > 4096 ? 'text-amber-700' : 'text-stone-700'
+              }`}
+            >
               {formatBytes(stats.freelistBytes)}
             </div>
           </div>
@@ -158,8 +175,8 @@ export const DbCompressionCard: React.FC = () => {
           data-testid="db-compression-notice"
           className={`px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 border ${
             notice.kind === 'success'
-              ? 'bg-emerald-950/60 border-emerald-800/80 text-emerald-300'
-              : 'bg-rose-950/60 border-rose-800/80 text-rose-300'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
           }`}
         >
           {notice.kind === 'success' ? (

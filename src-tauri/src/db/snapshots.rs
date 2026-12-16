@@ -255,10 +255,6 @@ pub fn seed_unified_vault_if_fresh(state: &AppState, vault_path: &Path) -> ApiRe
     let seed_folders = get_seed_json("Folders/folder_tree.json")
         .filter(|v| v.is_array())
         .unwrap_or_else(|| json!([]));
-    let seed_sahabah =
-        get_seed_json("Sahabah/sahabah_data.json").unwrap_or_else(|| json!({ "groups": [], "stats": {} }));
-    let seed_tabiin =
-        get_seed_json("Sahabah/tabiin_data.json").unwrap_or_else(|| json!({ "groups": [], "stats": {} }));
     let seed_bookmarks =
         get_seed_json("Bookmarks/my_bookmarks.json").unwrap_or_else(|| json!({ "bookmarks": {}, "logs": [] }));
 
@@ -290,8 +286,6 @@ pub fn seed_unified_vault_if_fresh(state: &AppState, vault_path: &Path) -> ApiRe
         }
         set_kv_in_db(&tx, "settings", &seed_settings)?;
         set_kv_in_db(&tx, "folders", &seed_folders)?;
-        set_kv_in_db(&tx, "sahabah", &seed_sahabah)?;
-        set_kv_in_db(&tx, "tabiin", &seed_tabiin)?;
         set_kv_in_db(&tx, "bookmarks", &seed_bookmarks)?;
         set_kv_in_db(
             &tx,
@@ -497,17 +491,67 @@ pub fn build_complete_vault_snapshot(
     include_attachments_b64: bool,
 ) -> ApiResult<Value> {
     let target = ensure_vault_subdirs(vault_path)?;
-    let (mut masail, folders, settings, sahabah, tabiin, sahabah_trees, bookmarks, vibevault, quran_tadabbur) = state.with_db(&target, |db| {
+    let (
+        mut masail,
+        folders,
+        settings,
+        sahabah,
+        tabiin,
+        sahabah_trees,
+        bookmarks,
+        bookmarks_config,
+        tilawa_data,
+        misc_data,
+        global_draft_scratchpad,
+        vibevault_config,
+        external_file_search_roots,
+        workbench_standalone_files,
+        vibevault,
+        quran_tadabbur,
+    ) = state.with_db(&target, |db| {
         let masail = list_masail_in_db(db, false)?;
         let folders = get_kv_in_db(db, "folders")?.filter(|v| v.is_array()).unwrap_or_else(|| json!([]));
         let (_, settings) = merge_settings_in_db(db, &target, None, false)?;
-        let sahabah = get_kv_in_db(db, "sahabah")?.unwrap_or_else(|| json!({ "groups": [], "stats": {} }));
-        let tabiin = get_kv_in_db(db, "tabiin")?.unwrap_or_else(|| json!({ "groups": [], "stats": {} }));
+        let sahabah = get_kv_in_db(db, "sahabah")?
+            .or_else(|| get_seed_json("Sahabah/sahabah_data.json"))
+            .unwrap_or_else(|| json!({ "groups": [], "stats": {} }));
+        let tabiin = get_kv_in_db(db, "tabiin")?
+            .or_else(|| get_seed_json("Sahabah/tabiin_data.json"))
+            .unwrap_or_else(|| json!({ "groups": [], "stats": {} }));
         let sahabah_trees = get_kv_in_db(db, "sahabah_trees")?.unwrap_or(Value::Null);
         let bookmarks = get_kv_in_db(db, "bookmarks")?.unwrap_or_else(|| json!({ "bookmarks": {}, "logs": [] }));
+        let bookmarks_config = get_kv_in_db(db, "bookmarks_config")?.unwrap_or(Value::Null);
+        let tilawa_data = get_kv_in_db(db, "tilawa_data")?.unwrap_or(Value::Null);
+        let mut misc_data = get_kv_in_db(db, "misc_data")?.unwrap_or(Value::Null);
+        if let Some(misc_drawings) = get_kv_in_db(db, "misc_drawings")?.filter(|v| v.is_array()) {
+            if let Some(obj) = misc_data.as_object_mut() {
+                obj.insert("drawings".to_string(), misc_drawings);
+            }
+        }
+        let global_draft_scratchpad = get_kv_in_db(db, "global_draft_scratchpad")?.unwrap_or(Value::Null);
+        let vibevault_config = get_kv_in_db(db, "vibevault_config")?.unwrap_or(Value::Null);
+        let external_file_search_roots = get_kv_in_db(db, "external_file_search_roots")?.unwrap_or(Value::Null);
+        let workbench_standalone_files = get_kv_in_db(db, "workbench_standalone_files")?.unwrap_or(Value::Null);
         let vv = export_vv_snapshot(db)?;
         let qt = export_quran_all(db)?;
-        Ok((masail, folders, settings, sahabah, tabiin, sahabah_trees, bookmarks, vv, qt))
+        Ok((
+            masail,
+            folders,
+            settings,
+            sahabah,
+            tabiin,
+            sahabah_trees,
+            bookmarks,
+            bookmarks_config,
+            tilawa_data,
+            misc_data,
+            global_draft_scratchpad,
+            vibevault_config,
+            external_file_search_roots,
+            workbench_standalone_files,
+            vv,
+            qt,
+        ))
     })?;
 
     masail.sort_by(|a, b| {
@@ -586,6 +630,13 @@ pub fn build_complete_vault_snapshot(
         "tabiin": tabiin,
         "sahabahTrees": sahabah_trees,
         "bookmarks": bookmarks,
+        "bookmarksConfig": bookmarks_config,
+        "tilawaData": tilawa_data,
+        "miscData": misc_data,
+        "globalDraftScratchpad": global_draft_scratchpad,
+        "vibeVaultConfig": vibevault_config,
+        "externalFileSearchRoots": external_file_search_roots,
+        "workbenchStandaloneFiles": workbench_standalone_files,
         "vibeVault": vibevault,
         "quranTadabbur": quran_tadabbur,
         "attachments": Value::Object(attachments),
@@ -691,13 +742,43 @@ pub fn restore_or_merge_sqlite_buffer(
             source_bookmarks = get_kv_in_db(&probe, "bookmarks")?;
         }
 
-        let mut source_snapshots = Vec::new();
+        let mut source_snapshots: Vec<(
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<i64>,
+            i64,
+            i64,
+            i64,
+            Option<String>,
+            Option<String>,
+            String,
+        )> = Vec::new();
         if tables.contains("snapshots") {
-            let mut stmt = probe.prepare(
-                "SELECT backup_filename, masala_id, timestamp, reason, label, title, word_count, size, payload_json FROM snapshots",
-            )?;
+            let mut snap_cols: HashSet<String> = HashSet::new();
+            if let Ok(mut cstmt) = probe.prepare("PRAGMA table_info(snapshots)") {
+                if let Ok(crows) = cstmt.query_map([], |r| r.get::<_, String>(1)) {
+                    for c in crows.flatten() {
+                        snap_cols.insert(c);
+                    }
+                }
+            }
+            let stored_expr = if snap_cols.contains("stored_size") { "stored_size" } else { "NULL" };
+            let pinned_expr = if snap_cols.contains("pinned") { "COALESCE(pinned, 0)" } else { "0" };
+            let base_expr = if snap_cols.contains("base_filename") { "base_filename" } else { "NULL" };
+            let hash_expr = if snap_cols.contains("content_hash") { "content_hash" } else { "NULL" };
+            let sql = format!(
+                "SELECT backup_filename, masala_id, timestamp, reason, label, title, word_count, size, {stored_expr}, {pinned_expr}, {base_expr}, {hash_expr}, payload_json FROM snapshots"
+            );
+            let mut stmt = probe.prepare(&sql)?;
             source_snapshots = stmt
                 .query_map([], |r| {
+                    let payload = crate::db::compression::decode_col(r, 12)?.unwrap_or_default();
+                    let sz = r.get::<_, Option<i64>>(7)?.unwrap_or(0);
+                    let stored_sz = r.get::<_, Option<i64>>(8)?.unwrap_or(sz);
                     Ok((
                         r.get::<_, String>(0)?,
                         r.get::<_, String>(1)?,
@@ -706,8 +787,12 @@ pub fn restore_or_merge_sqlite_buffer(
                         r.get::<_, Option<String>>(4)?,
                         r.get::<_, Option<String>>(5)?,
                         r.get::<_, Option<i64>>(6)?,
-                        r.get::<_, Option<i64>>(7)?.unwrap_or(0),
-                        crate::db::compression::decode_col(r, 8)?.unwrap_or_default(),
+                        sz,
+                        stored_sz,
+                        r.get::<_, i64>(9).unwrap_or(0),
+                        r.get::<_, Option<String>>(10)?,
+                        r.get::<_, Option<String>>(11)?,
+                        payload,
                     ))
                 })?
                 .filter_map(|r| r.ok())
@@ -805,12 +890,27 @@ pub fn restore_or_merge_sqlite_buffer(
             if !source_snapshots.is_empty() {
                 let mut stmt = tx.prepare(
                     "INSERT OR REPLACE INTO snapshots
-                       (backup_filename, masala_id, timestamp, reason, label, title, word_count, size, payload_json)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                       (backup_filename, masala_id, timestamp, reason, label, title, word_count, size, stored_size, pinned, base_filename, content_hash, payload_json)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 )?;
-                for (bf, mid, ts, reason, lbl, ttl, wc, sz, pj) in &source_snapshots {
+                for (bf, mid, ts, reason, lbl, ttl, wc, sz, stored_sz, pinned_i, base_fn, chash, pj) in &source_snapshots {
                     let pj_val = crate::db::compression::compress_str_to_sqlite_val(pj);
-                    stmt.execute(params![bf, mid, ts, reason, lbl, ttl, wc, sz, pj_val])?;
+                    let final_stored = crate::db::masail::sqlite_val_byte_len(&pj_val).max(*stored_sz);
+                    stmt.execute(params![
+                        bf,
+                        mid,
+                        ts,
+                        reason,
+                        lbl,
+                        ttl,
+                        wc,
+                        sz,
+                        final_stored,
+                        pinned_i,
+                        base_fn,
+                        chash,
+                        pj_val
+                    ])?;
                 }
             }
             if let Some(ref vv) = source_vv {
@@ -870,6 +970,13 @@ pub fn apply_vault_import_payload(
     let mut imported_tabiin: Option<Value> = None;
     let mut imported_sahabah_trees: Option<Value> = None;
     let mut imported_bookmarks: Option<Value> = None;
+    let mut imported_bookmarks_cfg: Option<Value> = None;
+    let mut imported_tilawa: Option<Value> = None;
+    let mut imported_misc: Option<Value> = None;
+    let mut imported_global_draft: Option<Value> = None;
+    let mut imported_vv_cfg: Option<Value> = None;
+    let mut imported_ext_roots: Option<Value> = None;
+    let mut imported_wb_files: Option<Value> = None;
     let mut imported_vv: Option<Value> = None;
     let mut imported_qt: Option<Vec<Value>> = None;
     let mut imported_attachments: Map<String, Value> = Map::new();
@@ -899,6 +1006,27 @@ pub fn apply_vault_import_payload(
         }
         if let Some(s) = obj.get("bookmarks").filter(|v| v.is_object()) {
             imported_bookmarks = Some(s.clone());
+        }
+        if let Some(s) = obj.get("bookmarksConfig").filter(|v| v.is_object()) {
+            imported_bookmarks_cfg = Some(s.clone());
+        }
+        if let Some(s) = obj.get("tilawaData").filter(|v| v.is_object()) {
+            imported_tilawa = Some(s.clone());
+        }
+        if let Some(s) = obj.get("miscData").filter(|v| v.is_object()) {
+            imported_misc = Some(s.clone());
+        }
+        if let Some(s) = obj.get("globalDraftScratchpad").filter(|v| v.is_object()) {
+            imported_global_draft = Some(s.clone());
+        }
+        if let Some(s) = obj.get("vibeVaultConfig").filter(|v| v.is_object()) {
+            imported_vv_cfg = Some(s.clone());
+        }
+        if let Some(a) = obj.get("externalFileSearchRoots").filter(|v| v.is_array()) {
+            imported_ext_roots = Some(a.clone());
+        }
+        if let Some(a) = obj.get("workbenchStandaloneFiles").filter(|v| v.is_array()) {
+            imported_wb_files = Some(a.clone());
         }
         if let Some(s) = obj.get("vibeVault").filter(|v| v.is_object()) {
             imported_vv = Some(s.clone());
@@ -942,6 +1070,9 @@ pub fn apply_vault_import_payload(
         for (idx, mut item) in imported_masail.into_iter().enumerate() {
             if let Some(content) = item.get_mut("content") {
                 att_restored += extract_base64_images_from_doc(content, &att_dir);
+            }
+            if let Some(draft_c) = item.get_mut("draftContent") {
+                att_restored += extract_base64_images_from_doc(draft_c, &att_dir);
             }
             let now = now_iso();
             let ms = crate::state::now_millis();
@@ -1004,6 +1135,34 @@ pub fn apply_vault_import_payload(
         }
         if let Some(ref bk) = imported_bookmarks {
             set_kv_in_db(&tx, "bookmarks", bk)?;
+        }
+        if let Some(ref bc) = imported_bookmarks_cfg {
+            set_kv_in_db(&tx, "bookmarks_config", bc)?;
+        }
+        if let Some(ref td) = imported_tilawa {
+            set_kv_in_db(&tx, "tilawa_data", td)?;
+        }
+        if let Some(ref md) = imported_misc {
+            let mut rest = md.clone();
+            if let Some(draw_val) = rest.as_object_mut().and_then(|o| o.remove("drawings")) {
+                set_kv_in_db(&tx, "misc_drawings", &draw_val)?;
+            }
+            set_kv_in_db(&tx, "misc_data", &rest)?;
+        }
+        if let Some(mut gd) = imported_global_draft {
+            if let Some(doc_val) = gd.get_mut("doc") {
+                att_restored += extract_base64_images_from_doc(doc_val, &att_dir);
+            }
+            set_kv_in_db(&tx, "global_draft_scratchpad", &gd)?;
+        }
+        if let Some(ref vc) = imported_vv_cfg {
+            set_kv_in_db(&tx, "vibevault_config", vc)?;
+        }
+        if let Some(ref er) = imported_ext_roots {
+            set_kv_in_db(&tx, "external_file_search_roots", er)?;
+        }
+        if let Some(ref wb) = imported_wb_files {
+            set_kv_in_db(&tx, "workbench_standalone_files", wb)?;
         }
         if let Some(ref vv) = imported_vv {
             import_vv_snapshot(&tx, vv, replace)?;
@@ -1160,6 +1319,22 @@ pub fn ensure_daily_auto_backup(
 
     let tmp_db_path = backups_dir.join(format!(".tmp_{ymd}_{}.db", now_millis()));
     export_sqlite_backup_file(state, &target, &tmp_db_path)?;
+
+    // Verify exported snapshot DB integrity before rotating daily backups
+    let check_ok = Connection::open_with_flags(
+        &tmp_db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .and_then(|c| c.query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0)))
+    .map(|res| res.eq_ignore_ascii_case("ok"))
+    .unwrap_or(false);
+    if !check_ok {
+        let _ = fs::remove_file(&tmp_db_path);
+        return Err(AppError::internal(
+            "فشل فحص سلامة قاعدة البيانات قبل النسخ الاحتياطي التلقائي",
+        ));
+    }
+
     let raw_bytes = fs::read(&tmp_db_path)?;
     let _ = fs::remove_file(&tmp_db_path);
 
@@ -1205,9 +1380,28 @@ pub fn restore_auto_backup(state: &AppState, vault_path: &Path, filename: &str) 
         ));
     }
 
-    let safety_name = format!("aljami_pre_restore_{}.db", local_ymd_hms_compact_now());
+    let safety_name = format!("aljami_pre_restore_{}.db.zst", local_ymd_hms_compact_now());
     let safety_path = backups_dir.join(&safety_name);
-    export_sqlite_backup_file(state, &target, &safety_path)?;
+    let tmp_safety = backups_dir.join(format!(".tmp_prerestore_{}.db", now_millis()));
+    export_sqlite_backup_file(state, &target, &tmp_safety)?;
+    let safety_raw = fs::read(&tmp_safety)?;
+    let _ = fs::remove_file(&tmp_safety);
+    let safety_comp = zstd::bulk::compress(&safety_raw, 15)
+        .map_err(|e| AppError::internal(format!("فشل ضغط نسخة الأمان: {e}")))?;
+    fs::write(&safety_path, &safety_comp)?;
+
+    // Prune older pre-restore files, keeping at most 3
+    if let Ok(rd) = fs::read_dir(&backups_dir) {
+        let mut pre_files: Vec<String> = rd
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.starts_with("aljami_pre_restore_") && (n.ends_with(".db") || n.ends_with(".db.zst")))
+            .collect();
+        pre_files.sort_by(|a, b| b.cmp(a));
+        for stale in pre_files.iter().skip(3) {
+            let _ = fs::remove_file(backups_dir.join(stale));
+        }
+    }
 
     let (mc, fc, sah, bk) = restore_or_merge_sqlite_buffer(state, &target, &db_buf, true)?;
     Ok(json!({
@@ -1228,6 +1422,18 @@ pub fn import_zip_archive_bytes(
     replace: bool,
 ) -> ApiResult<(usize, usize, usize, bool, bool)> {
     let target = ensure_vault_subdirs(vault_path)?;
+    // Support Zstd-compressed .db.zst or .json.zst backups transparently
+    if bytes.len() >= 4 && bytes[..4] == [0x28, 0xB5, 0x2F, 0xFD] {
+        let decoded = zstd::stream::decode_all(bytes)
+            .map_err(|e| AppError::bad_request(format!("تعذر فك ضغط الملف المضغوط بـ Zstd: {e}")))?;
+        if is_sqlite_buffer(&decoded) {
+            let (mc, fc, sah, bk) = restore_or_merge_sqlite_buffer(state, &target, &decoded, replace)?;
+            return Ok((mc, fc, 0, sah, bk));
+        }
+        if let Ok(val) = serde_json::from_slice::<Value>(&decoded) {
+            return apply_vault_import_payload(state, vault_path, &val, replace);
+        }
+    }
     if is_sqlite_buffer(bytes) {
         let (mc, fc, sah, bk) = restore_or_merge_sqlite_buffer(state, &target, bytes, replace)?;
         return Ok((mc, fc, 0, sah, bk));
@@ -1409,19 +1615,27 @@ pub fn import_zip_archive_bytes(
     ))
 }
 
+fn is_already_compressed_attachment(name: &str) -> bool {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "webp" | "jpg" | "jpeg" | "png" | "gif" | "avif" | "opus" | "ogg" | "mp3" | "mp4" | "m4a" | "webm" | "pdf" | "zip" | "zst"
+    )
+}
+
 pub fn build_zip_backup_bytes(state: &AppState, vault_path: &Path) -> ApiResult<Vec<u8>> {
     use std::io::Write;
     let target = ensure_vault_subdirs(vault_path)?;
     let temp_db = std::env::temp_dir().join(format!("aljami_zip_{}.db", crate::state::now_millis()));
     export_sqlite_backup_file(state, &target, &temp_db)?;
-    let snapshot = build_complete_vault_snapshot(state, &target, false)?;
-    let snap_json = serde_json::to_string_pretty(&snapshot).unwrap_or_else(|_| "{}".to_string());
 
     let buf = Vec::new();
     let cursor = std::io::Cursor::new(buf);
     let mut zip_w = zip::ZipWriter::new(cursor);
-    let opts = zip::write::SimpleFileOptions::default()
+    let deflate_opts = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
+    let store_opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Stored);
 
     let db_bytes = fs::read(&temp_db).map_err(|e| {
         let _ = fs::remove_file(&temp_db);
@@ -1429,7 +1643,7 @@ pub fn build_zip_backup_bytes(state: &AppState, vault_path: &Path) -> ApiResult<
     })?;
     let _ = fs::remove_file(&temp_db);
     zip_w
-        .start_file(ALJAMI_DB_FILENAME, opts)
+        .start_file(ALJAMI_DB_FILENAME, deflate_opts)
         .map_err(|e| AppError::internal(format!("فشل بدء أرشفة قاعدة البيانات: {e}")))?;
     zip_w
         .write_all(&db_bytes)
@@ -1444,8 +1658,13 @@ pub fn build_zip_backup_bytes(state: &AppState, vault_path: &Path) -> ApiResult<
             }
             if ent.metadata().map(|m| m.is_file()).unwrap_or(false) {
                 let data = fs::read(ent.path())?;
+                let file_opts = if is_already_compressed_attachment(&name) {
+                    store_opts
+                } else {
+                    deflate_opts
+                };
                 zip_w
-                    .start_file(format!("Attachments/{name}"), opts)
+                    .start_file(format!("Attachments/{name}"), file_opts)
                     .map_err(|e| AppError::internal(format!("فشل أرشفة المرفق {name}: {e}")))?;
                 zip_w
                     .write_all(&data)
@@ -1454,12 +1673,6 @@ pub fn build_zip_backup_bytes(state: &AppState, vault_path: &Path) -> ApiResult<
         }
     }
 
-    zip_w
-        .start_file("AL_JAMI_FULL_BACKUP.json", opts)
-        .map_err(|e| AppError::internal(format!("فشل أرشفة فهرس النسخة: {e}")))?;
-    zip_w
-        .write_all(snap_json.as_bytes())
-        .map_err(|e| AppError::internal(format!("فشل كتابة فهرس النسخة: {e}")))?;
     let finished = zip_w
         .finish()
         .map_err(|e| AppError::internal(format!("فشل ضغط الأرشيف: {e}")))?;

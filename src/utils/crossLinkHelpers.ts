@@ -143,8 +143,26 @@ export function detectWikiLinkTrigger(textBeforeCaret: string): WikiLinkTriggerS
   if (!textBeforeCaret) {
     return { active: false, query: '', triggerLength: 0 };
   }
-  const idx = textBeforeCaret.lastIndexOf('[[');
+  let idx = textBeforeCaret.lastIndexOf('[[');
+  // In Arabic RTL layouts, users sometimes press `]]` to open a wikilink when no `[[` exists yet
   if (idx === -1) {
+    const rtlIdx = textBeforeCaret.lastIndexOf(']]');
+    if (rtlIdx !== -1 && (rtlIdx === 0 || /\s/.test(textBeforeCaret[rtlIdx - 1]))) {
+      const rtlAfter = textBeforeCaret.slice(rtlIdx + 2);
+      if (
+        !rtlAfter.includes(']') &&
+        !rtlAfter.includes('[') &&
+        !rtlAfter.includes('\n') &&
+        !rtlAfter.includes('\r') &&
+        rtlAfter.length <= 80
+      ) {
+        return {
+          active: true,
+          query: rtlAfter,
+          triggerLength: 2 + rtlAfter.length,
+        };
+      }
+    }
     return { active: false, query: '', triggerLength: 0 };
   }
   const after = textBeforeCaret.slice(idx + 2);
@@ -170,7 +188,8 @@ export function detectWikiEmbedTrigger(textBeforeCaret: string): WikiEmbedTrigge
       sectionQuery: '',
     };
   }
-  const idx = textBeforeCaret.lastIndexOf('[[');
+  const openIdx = textBeforeCaret.lastIndexOf('[[');
+  const idx = openIdx !== -1 ? openIdx : textBeforeCaret.lastIndexOf(']]');
   const isEmbed = idx > 0 && textBeforeCaret[idx - 1] === '!';
   const hashIdx = base.query.indexOf('#');
   const caretIdx = isEmbed ? -1 : base.query.indexOf('^');

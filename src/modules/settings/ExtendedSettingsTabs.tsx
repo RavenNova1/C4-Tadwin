@@ -58,25 +58,25 @@ export const MediaImagesSettingsTab: React.FC<TabProps> = ({ settings, onUpdateS
 
   return (
     <div className="space-y-6" data-testid="settings-section-media-images">
-      <div className="border-b border-slate-800 pb-3">
-        <h2 className="text-base font-extrabold text-white flex items-center gap-2">
-          <Film className="w-4 h-4 text-orange-400" />
+      <div className="border-b border-[#D5CEC2] pb-3">
+        <h2 className="text-lg font-bold text-stone-900 flex items-center gap-2">
+          <Film className="w-4 h-4 text-stone-600" />
           <span>7. إعدادات الصوت والفيديو والصور (Media &amp; Images)</span>
         </h2>
-        <p className="text-xs text-slate-400 mt-1">
+        <p className="text-[13px] text-stone-700 leading-relaxed mt-1">
           تحكم كامل في سرعة التشغيل الافتراضية، مدة القفز بالثواني، التكرار (Loop / A→B)، عرض الفيديو والصور، وشريط المصدر الرمادي.
         </p>
       </div>
 
       {/* Playback Speed & Skip Interval */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-        <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
+        <div className="p-4 rounded-xl bg-[#E9E5DC] border border-[#D5CEC2] space-y-3">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-extrabold text-white flex items-center gap-1.5">
-              <Volume2 className="w-3.5 h-3.5 text-orange-400" />
+            <span className="text-sm font-bold text-stone-900 flex items-center gap-1.5">
+              <Volume2 className="w-3.5 h-3.5 text-stone-600" />
               <span>سرعة التشغيل الافتراضية للصوت والفيديو</span>
             </span>
-            <span className="text-orange-400 font-mono text-xs font-bold" dir="ltr">
+            <span className="text-stone-600 font-mono text-[13px] font-semibold" dir="ltr">
               {currentSpeed}x
             </span>
           </div>
@@ -89,25 +89,25 @@ export const MediaImagesSettingsTab: React.FC<TabProps> = ({ settings, onUpdateS
                 onClick={() => onUpdateSettings({ defaultMediaSpeed: spd })}
                 className={`py-2 px-1.5 rounded-lg text-xs font-mono font-bold border transition cursor-pointer ${
                   currentSpeed === spd
-                    ? 'bg-orange-600 text-white border-orange-500 shadow-xs'
-                    : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white hover:border-slate-700'
+                    ? 'bg-stone-900 text-white border-stone-900 shadow-2xs'
+                    : 'bg-[#F5F2EB] border-[#D5CEC2] text-stone-700 hover:text-stone-900 hover:border-[#CFC8BB]'
                 }`}
               >
                 {spd}x
               </button>
             ))}
           </div>
-          <p className="text-[11px] text-slate-500">
+          <p className="text-xs text-stone-600">
             تُطبّق تلقائياً على مشغلات MP3 و MP4 مع إمكانية تغيير السرعة لكل مقطع على حدة.
           </p>
         </div>
 
-        <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
+        <div className="p-4 rounded-xl bg-[#E9E5DC] border border-[#D5CEC2] space-y-3">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-extrabold text-white">
+            <span className="text-sm font-bold text-stone-900">
               مدة القفز عند التقديم والترجيع (-/+ ثوانٍ)
             </span>
-            <span className="text-orange-400 font-mono text-xs font-bold">
+            <span className="text-stone-600 font-mono text-[13px] font-semibold">
               {currentSkip} ثوانٍ
             </span>
           </div>
@@ -120,15 +120,15 @@ export const MediaImagesSettingsTab: React.FC<TabProps> = ({ settings, onUpdateS
                 onClick={() => onUpdateSettings({ mediaSkipSeconds: sec })}
                 className={`py-2 px-2 rounded-lg text-xs font-mono font-bold border transition cursor-pointer ${
                   currentSkip === sec
-                    ? 'bg-orange-600 text-white border-orange-500 shadow-xs'
-                    : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white hover:border-slate-700'
+                    ? 'bg-stone-900 text-white border-stone-900 shadow-2xs'
+                    : 'bg-[#F5F2EB] border-[#D5CEC2] text-stone-700 hover:text-stone-900 hover:border-[#CFC8BB]'
                 }`}
               >
                 {sec}s
               </button>
             ))}
           </div>
-          <p className="text-[11px] text-slate-500">
+          <p className="text-xs text-stone-600">
             يُغيّر أزرار التقديم والترجيع فوراً داخل جميع مشغلات الصوت والفيديو (-{currentSkip} / +{currentSkip}).
           </p>
         </div>
@@ -136,9 +136,9 @@ export const MediaImagesSettingsTab: React.FC<TabProps> = ({ settings, onUpdateS
 
       {/* Default Width Presets for Video & Images */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-        <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
-          <span className="text-xs font-extrabold text-white flex items-center gap-1.5">
-            <Film className="w-3.5 h-3.5 text-amber-400" />
+        <div className="p-4 rounded-xl bg-[#E9E5DC] border border-[#D5CEC2] space-y-3">
+          <span className="text-sm font-bold text-stone-900 flex items-center gap-1.5">
+            <Film className="w-3.5 h-3.5 text-stone-600" />
             <span>العرض الافتراضي لمشغّل الفيديو (MP4)</span>
           </span>
           <div className="grid grid-cols-3 gap-2">
@@ -155,20 +155,20 @@ export const MediaImagesSettingsTab: React.FC<TabProps> = ({ settings, onUpdateS
                 onClick={() => onUpdateSettings({ defaultVideoWidth: opt.id })}
                 className={`p-2.5 rounded-xl border text-center transition cursor-pointer ${
                   currentVideoWidth === opt.id
-                    ? 'bg-amber-600/25 border-amber-500 text-amber-200'
-                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                    ? 'bg-stone-900 border-stone-900 text-white'
+                    : 'bg-[#F5F2EB] border-[#D5CEC2] text-stone-600 hover:text-stone-900'
                 }`}
               >
-                <span className="text-xs font-bold block">{opt.label}</span>
-                <span className="text-[10px] font-mono text-slate-400">{opt.desc}</span>
+                <span className="text-[13px] font-semibold block">{opt.label}</span>
+                <span className="text-xs font-mono text-stone-600">{opt.desc}</span>
               </button>
             ))}
           </div>
         </div>
 
-        <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
-          <span className="text-xs font-extrabold text-white flex items-center gap-1.5">
-            <ImageIcon className="w-3.5 h-3.5 text-emerald-400" />
+        <div className="p-4 rounded-xl bg-[#E9E5DC] border border-[#D5CEC2] space-y-3">
+          <span className="text-sm font-bold text-stone-900 flex items-center gap-1.5">
+            <ImageIcon className="w-3.5 h-3.5 text-emerald-700" />
             <span>العرض الافتراضي للصور المرفقة</span>
           </span>
           <div className="grid grid-cols-3 gap-2">
@@ -185,12 +185,12 @@ export const MediaImagesSettingsTab: React.FC<TabProps> = ({ settings, onUpdateS
                 onClick={() => onUpdateSettings({ defaultImageWidth: opt.id })}
                 className={`p-2.5 rounded-xl border text-center transition cursor-pointer ${
                   currentImageWidth === opt.id
-                    ? 'bg-emerald-600/25 border-emerald-500 text-emerald-200'
-                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                    ? 'bg-stone-900 border-stone-900 text-white'
+                    : 'bg-[#F5F2EB] border-[#D5CEC2] text-stone-600 hover:text-stone-900'
                 }`}
               >
-                <span className="text-xs font-bold block">{opt.label}</span>
-                <span className="text-[10px] font-mono text-slate-400">{opt.desc}</span>
+                <span className="text-[13px] font-semibold block">{opt.label}</span>
+                <span className="text-xs font-mono text-stone-600">{opt.desc}</span>
               </button>
             ))}
           </div>
@@ -199,12 +199,12 @@ export const MediaImagesSettingsTab: React.FC<TabProps> = ({ settings, onUpdateS
 
       {/* Media Toggles */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-        <label className="p-4 rounded-xl bg-slate-950 border border-slate-800 hover:border-slate-700 flex items-start justify-between gap-3 cursor-pointer">
+        <label className="p-4 rounded-xl bg-[#E9E5DC] border border-[#D5CEC2] hover:border-[#CFC8BB] flex items-start justify-between gap-3 cursor-pointer">
           <div>
-            <span className="text-xs font-extrabold text-white block">
+            <span className="text-sm font-bold text-stone-900 block">
               إظهار شريط المصدر الرمادي الصغير أسفل الصور والوسائط
             </span>
-            <span className="text-[11px] text-slate-400 block mt-0.5">
+            <span className="text-xs text-stone-600 block mt-0.5">
               يتيح كتابة مصدر الصورة أو المقطع الصوتي/المرئي بخط هادئ أسفلها (بدون حاشية)
             </span>
           </div>
@@ -213,16 +213,16 @@ export const MediaImagesSettingsTab: React.FC<TabProps> = ({ settings, onUpdateS
             type="checkbox"
             checked={settings.showMediaSourceBar !== false}
             onChange={(e) => onUpdateSettings({ showMediaSourceBar: e.target.checked })}
-            className="w-4 h-4 mt-0.5 accent-orange-500 rounded cursor-pointer shrink-0"
+            className="w-4 h-4 mt-0.5 accent-stone-900 rounded cursor-pointer shrink-0"
           />
         </label>
 
-        <label className="p-4 rounded-xl bg-slate-950 border border-slate-800 hover:border-slate-700 flex items-start justify-between gap-3 cursor-pointer">
+        <label className="p-4 rounded-xl bg-[#E9E5DC] border border-[#D5CEC2] hover:border-[#CFC8BB] flex items-start justify-between gap-3 cursor-pointer">
           <div>
-            <span className="text-xs font-extrabold text-white block">
+            <span className="text-sm font-bold text-stone-900 block">
               تفعيل التكرار الكامل (Loop) تلقائياً للوسائط الجديدة
             </span>
-            <span className="text-[11px] text-slate-400 block mt-0.5">
+            <span className="text-xs text-stone-600 block mt-0.5">
               عند إدراج ملف صوتي MP3 أو فيديو MP4 جديد يُضبط خيار التكرار على الوضع النشط
             </span>
           </div>
@@ -231,16 +231,16 @@ export const MediaImagesSettingsTab: React.FC<TabProps> = ({ settings, onUpdateS
             type="checkbox"
             checked={Boolean(settings.mediaDefaultLoop)}
             onChange={(e) => onUpdateSettings({ mediaDefaultLoop: e.target.checked })}
-            className="w-4 h-4 mt-0.5 accent-orange-500 rounded cursor-pointer shrink-0"
+            className="w-4 h-4 mt-0.5 accent-stone-900 rounded cursor-pointer shrink-0"
           />
         </label>
 
-        <label className="p-4 rounded-xl bg-slate-950 border border-slate-800 hover:border-slate-700 flex items-start justify-between gap-3 cursor-pointer md:col-span-2">
+        <label className="p-4 rounded-xl bg-[#E9E5DC] border border-[#D5CEC2] hover:border-[#CFC8BB] flex items-start justify-between gap-3 cursor-pointer md:col-span-2">
           <div>
-            <span className="text-xs font-extrabold text-white block">
+            <span className="text-sm font-bold text-stone-900 block">
               فتح لوحة التكرار المقطعي (A→B) والعلامات الزمنية تلقائياً
             </span>
-            <span className="text-[11px] text-slate-400 block mt-0.5">
+            <span className="text-xs text-stone-600 block mt-0.5">
               مفيد لمراجعة المتون الصوتية أو تكرار مقاطع محددة من ثانية إلى ثانية دون الحاجة لفتح القائمة في كل مرة
             </span>
           </div>
@@ -249,9 +249,50 @@ export const MediaImagesSettingsTab: React.FC<TabProps> = ({ settings, onUpdateS
             type="checkbox"
             checked={Boolean(settings.autoExpandMediaAdvancedTray)}
             onChange={(e) => onUpdateSettings({ autoExpandMediaAdvancedTray: e.target.checked })}
-            className="w-4 h-4 mt-0.5 accent-orange-500 rounded cursor-pointer shrink-0"
+            className="w-4 h-4 mt-0.5 accent-stone-900 rounded cursor-pointer shrink-0"
           />
         </label>
+
+        {/* Default PDF Viewer Mode */}
+        <div className="p-4 rounded-xl bg-[#E9E5DC] border border-[#D5CEC2] space-y-3 md:col-span-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div>
+              <span className="text-sm font-bold text-stone-900 flex items-center gap-1.5">
+                <BookOpen className="w-3.5 h-3.5 text-rose-700" />
+                <span>الوضع الافتراضي لفتح ملفات PDF المربوطة داخل المسائل</span>
+              </span>
+              <span className="text-xs text-stone-600 block mt-0.5">
+                اختر بين القارئ المدمج داخل التطبيق (مع العرض المجاور للكتابة) أو برنامج PDF الافتراضي في ويندوز — ويمكنك التبديل لكل بطاقة على حدة.
+              </span>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <button
+              id="setting-pdf-mode-in-app"
+              type="button"
+              onClick={() => onUpdateSettings({ defaultPdfOpenMode: 'in-app' })}
+              className={`py-2.5 px-3 rounded-lg text-[13px] font-semibold border text-right transition cursor-pointer ${
+                (settings.defaultPdfOpenMode ?? 'in-app') === 'in-app'
+                  ? 'bg-stone-900 text-white border-stone-900 shadow-2xs'
+                  : 'bg-[#F5F2EB] border-[#D5CEC2] text-stone-700 hover:text-stone-900 hover:border-[#CFC8BB]'
+              }`}
+            >
+              العارض المدمج داخل التطبيق (Split View / نافذة)
+            </button>
+            <button
+              id="setting-pdf-mode-external"
+              type="button"
+              onClick={() => onUpdateSettings({ defaultPdfOpenMode: 'external' })}
+              className={`py-2.5 px-3 rounded-lg text-[13px] font-semibold border text-right transition cursor-pointer ${
+                settings.defaultPdfOpenMode === 'external'
+                  ? 'bg-stone-900 text-white border-stone-900 shadow-2xs'
+                  : 'bg-[#F5F2EB] border-[#D5CEC2] text-stone-700 hover:text-stone-900 hover:border-[#CFC8BB]'
+              }`}
+            >
+              البرنامج الافتراضي في ويندوز (Adobe / Edge)
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -347,19 +388,19 @@ export const EditorReadingSettingsTab: React.FC<TabProps> = ({ settings, onUpdat
 
   return (
     <div className="space-y-6" data-testid="settings-section-editor-reading">
-      <div className="border-b border-slate-800 pb-3">
-        <h2 className="text-base font-extrabold text-white flex items-center gap-2">
-          <BookOpenCheck className="w-4 h-4 text-indigo-400" />
+      <div className="border-b border-[#D5CEC2] pb-3">
+        <h2 className="text-lg font-bold text-stone-900 flex items-center gap-2">
+          <BookOpenCheck className="w-4 h-4 text-stone-600" />
           <span>8. سلوك المحرر والحواشي والقراءة (Editor &amp; Reading)</span>
         </h2>
-        <p className="text-xs text-slate-400 mt-1">
+        <p className="text-[13px] text-stone-700 leading-relaxed mt-1">
           خصّص تجربة الكتابة والقراءة ومعاينة الحواشي والقوائم المطوية ووضع العرض الافتراضي.
         </p>
       </div>
 
       {/* Default Reading Layout Mode */}
-      <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
-        <span className="text-xs font-extrabold text-white block">
+      <div className="p-4 rounded-xl bg-[#E9E5DC] border border-[#D5CEC2] space-y-3">
+        <span className="text-sm font-bold text-stone-900 block">
           وضع العرض الافتراضي للمسألة عند الفتح
         </span>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -382,20 +423,20 @@ export const EditorReadingSettingsTab: React.FC<TabProps> = ({ settings, onUpdat
               onClick={() => onUpdateSettings({ defaultReadingViewMode: mode.id })}
               className={`p-3.5 rounded-xl border text-right transition cursor-pointer ${
                 defaultView === mode.id
-                  ? 'bg-indigo-950/60 border-indigo-500 text-indigo-200'
-                  : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
+                  ? 'bg-[#E3DDD2] border-stone-900 text-stone-900'
+                  : 'bg-[#F5F2EB] border-[#D5CEC2] text-stone-700 hover:border-[#CFC8BB]'
               }`}
             >
-              <div className="text-xs font-extrabold">{mode.label}</div>
-              <div className="text-[11px] text-slate-400 mt-1">{mode.desc}</div>
+              <div className="text-sm font-bold">{mode.label}</div>
+              <div className="text-xs text-stone-600 mt-1">{mode.desc}</div>
             </button>
           ))}
         </div>
       </div>
 
       {/* Nested Toggle Indentation */}
-      <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
-        <span className="text-xs font-extrabold text-white block">
+      <div className="p-4 rounded-xl bg-[#E9E5DC] border border-[#D5CEC2] space-y-3">
+        <span className="text-sm font-bold text-stone-900 block">
           مسافة الإزاحة للمطويات المتداخلة (Toggle Indentation)
         </span>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -418,25 +459,25 @@ export const EditorReadingSettingsTab: React.FC<TabProps> = ({ settings, onUpdat
               onClick={() => onUpdateSettings({ toggleIndentDensity: opt.id })}
               className={`p-3 rounded-xl border text-right transition cursor-pointer ${
                 (settings.toggleIndentDensity ?? 'normal') === opt.id
-                  ? 'bg-indigo-950/60 border-indigo-500 text-indigo-200'
-                  : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
+                  ? 'bg-[#E3DDD2] border-stone-900 text-stone-900'
+                  : 'bg-[#F5F2EB] border-[#D5CEC2] text-stone-700 hover:border-[#CFC8BB]'
               }`}
             >
-              <div className="text-xs font-extrabold">{opt.label}</div>
-              <div className="text-[11px] text-slate-400 mt-0.5">{opt.desc}</div>
+              <div className="text-sm font-bold">{opt.label}</div>
+              <div className="text-xs text-stone-600 mt-0.5">{opt.desc}</div>
             </button>
           ))}
         </div>
       </div>
 
       {/* Quick Ink Color & Shortcut Card */}
-      <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3.5">
+      <div className="p-4 rounded-xl bg-[#E9E5DC] border border-[#D5CEC2] space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <span className="text-xs font-extrabold text-white block">
+            <span className="text-sm font-bold text-stone-900 block">
               اختصار التلوين السريع للنص المحدد (Quick Ink Shortcut)
             </span>
-            <span className="text-[11px] text-slate-400 block mt-0.5">
+            <span className="text-xs text-stone-600 block mt-0.5">
               ظلّل أي سطر أو عبارة في المحرر واضغط الاختصار (أو زر النقطة الملوّنة) لتلوينها فوراً باللون المختار.
             </span>
           </div>
@@ -462,10 +503,10 @@ export const EditorReadingSettingsTab: React.FC<TabProps> = ({ settings, onUpdat
                 }
               }}
               dir="ltr"
-              className={`px-3 py-1.5 rounded-lg font-mono text-xs font-bold border transition-colors cursor-pointer ${
+              className={`px-3 py-1.5 rounded-lg font-mono text-[13px] font-semibold border transition-colors cursor-pointer ${
                 recordingShortcut
-                  ? 'bg-amber-600 border-amber-400 text-white animate-pulse'
-                  : 'bg-slate-900 border-slate-700 text-amber-300 hover:border-slate-500'
+                  ? 'bg-stone-900 border-stone-900 text-white animate-pulse'
+                  : 'bg-[#F5F2EB] border-[#CFC8BB] text-stone-700 hover:border-stone-400'
               }`}
             >
               {recordingShortcut ? 'اضغط الاختصار الآن...' : quickInkShortcut}
@@ -474,7 +515,7 @@ export const EditorReadingSettingsTab: React.FC<TabProps> = ({ settings, onUpdat
               <button
                 type="button"
                 onClick={() => onUpdateSettings({ quickInkShortcut: DEFAULT_QUICK_INK_SHORTCUT })}
-                className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-[11px] text-slate-300 hover:text-white cursor-pointer"
+                className="px-2.5 py-1.5 rounded-lg bg-[#F5F2EB] border border-[#CFC8BB] text-xs text-stone-700 hover:text-stone-900 cursor-pointer"
               >
                 افتراضي (Alt+C)
               </button>
@@ -494,16 +535,16 @@ export const EditorReadingSettingsTab: React.FC<TabProps> = ({ settings, onUpdat
                 onClick={() => onUpdateSettings({ quickInkColor: swatch.color })}
                 className={`w-7 h-7 rounded-lg flex items-center justify-center transition-transform hover:scale-110 cursor-pointer ${
                   isSelected
-                    ? 'ring-2 ring-amber-400 ring-offset-2 ring-offset-slate-950 scale-105'
+                    ? 'ring-2 ring-stone-900 ring-offset-2 ring-offset-[#FAF9F6] scale-105'
                     : 'ring-1 ring-white/15'
                 }`}
                 style={{ backgroundColor: swatch.color }}
               >
-                {isSelected && <Check size={13} className="text-white drop-shadow" />}
+                {isSelected && <Check size={13} className="text-stone-900 drop-shadow" />}
               </button>
             );
           })}
-          <label className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 cursor-pointer mr-1">
+          <label className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-[#F5F2EB] border border-[#CFC8BB] cursor-pointer mr-1">
             <input
               type="color"
               value={quickInkColor}
@@ -511,7 +552,7 @@ export const EditorReadingSettingsTab: React.FC<TabProps> = ({ settings, onUpdat
               aria-label="اختيار لون مخصص لاختصار التلوين"
               className="w-5 h-5 rounded cursor-pointer border-0 bg-transparent p-0"
             />
-            <span dir="ltr" className="text-[11px] font-mono text-slate-300">
+            <span dir="ltr" className="text-xs font-mono text-stone-700">
               {quickInkColor}
             </span>
           </label>
@@ -527,18 +568,18 @@ export const EditorReadingSettingsTab: React.FC<TabProps> = ({ settings, onUpdat
           return (
             <label
               key={item.id}
-              className="p-4 rounded-xl bg-slate-950 border border-slate-800 hover:border-slate-700 flex items-start justify-between gap-3 cursor-pointer"
+              className="p-4 rounded-xl bg-[#E9E5DC] border border-[#D5CEC2] hover:border-[#CFC8BB] flex items-start justify-between gap-3 cursor-pointer"
             >
               <div>
-                <span className="text-xs font-extrabold text-white block">{item.label}</span>
-                <span className="text-[11px] text-slate-400 block mt-0.5">{item.desc}</span>
+                <span className="text-sm font-bold text-stone-900 block">{item.label}</span>
+                <span className="text-xs text-stone-600 block mt-0.5">{item.desc}</span>
               </div>
               <input
                 id={item.id}
                 type="checkbox"
                 checked={isChecked}
                 onChange={(e) => onUpdateSettings({ [item.key]: e.target.checked })}
-                className="w-4 h-4 mt-0.5 accent-indigo-500 rounded cursor-pointer shrink-0"
+                className="w-4 h-4 mt-0.5 accent-stone-900 rounded cursor-pointer shrink-0"
               />
             </label>
           );
@@ -566,40 +607,40 @@ export const ModulesExportSettingsTab: React.FC<TabProps> = ({ settings, onUpdat
 
   return (
     <div className="space-y-6" data-testid="settings-section-modules-export">
-      <div className="border-b border-slate-800 pb-3">
-        <h2 className="text-base font-extrabold text-white flex items-center gap-2">
-          <Layers className="w-4 h-4 text-emerald-400" />
+      <div className="border-b border-[#D5CEC2] pb-3">
+        <h2 className="text-lg font-bold text-stone-900 flex items-center gap-2">
+          <Layers className="w-4 h-4 text-emerald-700" />
           <span>9. الأقسام العلوية وتفضيلات التصدير والاختصارات</span>
         </h2>
-        <p className="text-xs text-slate-400 mt-1">
+        <p className="text-[13px] text-stone-700 leading-relaxed mt-1">
           اختر الأقسام التي تظهر في الشريط العلوي للبرنامج واضبط خيارات التصدير الافتراضية وتعرّف على اختصارات لوحة المفاتيح.
         </p>
       </div>
 
       {/* Header Modules Visibility */}
       <div className="space-y-3">
-        <h3 className="text-xs font-extrabold text-emerald-400 flex items-center gap-1.5">
+        <h3 className="text-sm font-bold text-emerald-700 flex items-center gap-1.5">
           <Bookmark className="w-3.5 h-3.5" />
           <span>أقسام وأزرار الشريط العلوي للتطبيق</span>
         </h3>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
           {/* Master AI Assistant Toggle (Disabled by default) */}
-          <label className="p-4 rounded-xl bg-slate-950 border border-amber-500/30 hover:border-amber-500/50 flex items-start justify-between gap-3 cursor-pointer md:col-span-2">
+          <label className="p-4 rounded-xl bg-[#E9E5DC] border border-[#CFC8BB] hover:border-stone-300 flex items-start justify-between gap-3 cursor-pointer md:col-span-2">
             <div>
-              <span className="text-xs font-extrabold text-white flex items-center gap-2">
-                <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+              <span className="text-sm font-bold text-stone-900 flex items-center gap-2">
+                <Sparkles className="w-3.5 h-3.5 text-stone-600" />
                 <span>تفعيل المساعد العلمي الذكي (AI Assistant)</span>
                 <span
-                  className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
+                  className={`text-xs px-2 py-0.5 rounded-full font-bold ${
                     settings.ai?.enabled === true
-                      ? 'bg-emerald-950 text-emerald-300 border border-emerald-700/60'
-                      : 'bg-slate-800 text-slate-400 border border-slate-700'
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      : 'bg-[#E3DDD2] text-stone-600 border border-[#CFC8BB]'
                   }`}
                 >
                   {settings.ai?.enabled === true ? 'مفعّل' : 'معطّل'}
                 </span>
               </span>
-              <span className="text-[11px] text-slate-400 block mt-1">
+              <span className="text-xs text-stone-600 block mt-1">
                 عند تعطيله يُخفى زر ولوحة المساعد العلمي بالكامل من المحرر. يمكنك تفعيله أو تعطيله في أي وقت وتُحفظ حالتك تلقائياً.
               </span>
             </div>
@@ -614,7 +655,7 @@ export const ModulesExportSettingsTab: React.FC<TabProps> = ({ settings, onUpdat
                 );
                 onUpdateSettings({ ai: nextAi });
               }}
-              className="w-4 h-4 mt-0.5 accent-amber-500 rounded cursor-pointer shrink-0"
+              className="w-4 h-4 mt-0.5 accent-stone-900 rounded cursor-pointer shrink-0"
             />
           </label>
 
@@ -638,6 +679,12 @@ export const ModulesExportSettingsTab: React.FC<TabProps> = ({ settings, onUpdat
               desc: 'تصفح المصحف الشريف كاملاً بدون اتصال وتدوين الفوائد والتدبر بجانب كل سورة',
             },
             {
+              id: 'toggle-module-tilawa',
+              key: 'showTilawaTab' as const,
+              label: 'إظهار تبويب "تلاوة" (الخط الزمني لمقاطع الحفظ ودمج القرّاء)',
+              desc: 'حفظ المقاطع المختارة على خط زمني لكل سورة ودمج القراء وتشغيلها مع ضغط Opus 16kbps خارج القاعدة',
+            },
+            {
               id: 'toggle-module-sahabah',
               key: 'showSahabahTab' as const,
               label: 'إظهار تبويب "حافظ الصحابة" (الاختبار والمراجعة)',
@@ -656,44 +703,38 @@ export const ModulesExportSettingsTab: React.FC<TabProps> = ({ settings, onUpdat
               desc: 'مساحة تتبع إصدارات الأكواد ومقارنة الفروقات وحفظ المقتطفات داخل aljami.db',
             },
             {
-              id: 'toggle-header-backup-btns',
-              key: 'showHeaderBackupButtons' as const,
-              label: 'إظهار أزرار "نسخ احتياطي شامل" و"استعادة نسخة" بالأعلى',
-              desc: 'تبقى متوفرة دائماً داخل تبويب الخزانة بالإعدادات حتى لو أخفيتها من الأعلى',
-            },
-            {
-              id: 'toggle-header-spotlight-btn',
-              key: 'showHeaderSpotlightButton' as const,
-              label: 'إظهار زر "بحث شامل" في الشريط العلوي',
-              desc: 'يبقى الاختصار Ctrl+K يعمل في كل وقت حتى عند إخفاء الزر',
+              id: 'toggle-module-misc',
+              key: 'showMiscTab' as const,
+              label: 'إظهار تبويب "Misc" (التقويم المزدوج والمسودة السريعة)',
+              desc: 'تقويم هجري/ميلادي بعلامات وعدّادات للمناسبات والألعاب ومسودة سريعة بإعدادات شاملة',
             },
           ].map((mod) => (
             <label
               key={mod.id}
-              className="p-4 rounded-xl bg-slate-950 border border-slate-800 hover:border-slate-700 flex items-start justify-between gap-3 cursor-pointer"
+              className="p-4 rounded-xl bg-[#E9E5DC] border border-[#D5CEC2] hover:border-[#CFC8BB] flex items-start justify-between gap-3 cursor-pointer"
             >
               <div>
-                <span className="text-xs font-extrabold text-white block">{mod.label}</span>
-                <span className="text-[11px] text-slate-400 block mt-0.5">{mod.desc}</span>
+                <span className="text-sm font-bold text-stone-900 block">{mod.label}</span>
+                <span className="text-xs text-stone-600 block mt-0.5">{mod.desc}</span>
               </div>
               <input
                 id={mod.id}
                 type="checkbox"
                 checked={settings[mod.key] !== false}
                 onChange={(e) => onUpdateSettings({ [mod.key]: e.target.checked })}
-                className="w-4 h-4 mt-0.5 accent-emerald-500 rounded cursor-pointer shrink-0"
+                className="w-4 h-4 mt-0.5 accent-stone-900 rounded cursor-pointer shrink-0"
               />
             </label>
           ))}
         </div>
 
         {/* Reset Main Header Tab Order */}
-        <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between gap-3">
+        <div className="p-4 rounded-xl bg-[#E9E5DC] border border-[#D5CEC2] flex flex-wrap items-center justify-between gap-3">
           <div>
-            <span className="text-xs font-extrabold text-white block">
+            <span className="text-sm font-bold text-stone-900 block">
               ترتيب تبويبات الشريط العلوي (السحب والإفلات)
             </span>
-            <span className="text-[11px] text-slate-400 block mt-0.5">
+            <span className="text-xs text-stone-600 block mt-0.5">
               يمكنك سحب وإفلات أي تبويب رئيسي في الشريط العلوي مباشرة لإعادة ترتيبه، أو استعادة الترتيب الافتراضي هنا.
             </span>
           </div>
@@ -701,9 +742,9 @@ export const ModulesExportSettingsTab: React.FC<TabProps> = ({ settings, onUpdat
             id="reset-main-tab-order-btn"
             type="button"
             onClick={() => onUpdateSettings({ mainTabOrder: [...DEFAULT_MAIN_TAB_ORDER] })}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold transition cursor-pointer shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#E3DDD2] hover:bg-[#DAD3C6] border border-[#CFC8BB] text-stone-800 text-[13px] font-semibold transition cursor-pointer shrink-0"
           >
-            <RefreshCw className="w-3.5 h-3.5 text-amber-400" />
+            <RefreshCw className="w-3.5 h-3.5 text-stone-600" />
             <span>إعادة ترتيب التبويبات الافتراضي</span>
           </button>
         </div>
@@ -711,17 +752,17 @@ export const ModulesExportSettingsTab: React.FC<TabProps> = ({ settings, onUpdat
 
       {/* Export Defaults */}
       <div className="space-y-3">
-        <h3 className="text-xs font-extrabold text-amber-400 flex items-center gap-1.5">
+        <h3 className="text-sm font-bold text-stone-600 flex items-center gap-1.5">
           <FileOutput className="w-3.5 h-3.5" />
           <span>التفضيلات الافتراضية عند تصدير المسألة (PDF / Word / HTML / Markdown)</span>
         </h3>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-          <label className="p-4 rounded-xl bg-slate-950 border border-slate-800 hover:border-slate-700 flex items-start justify-between gap-3 cursor-pointer">
+          <label className="p-4 rounded-xl bg-[#E9E5DC] border border-[#D5CEC2] hover:border-[#CFC8BB] flex items-start justify-between gap-3 cursor-pointer">
             <div>
-              <span className="text-xs font-extrabold text-white block">
+              <span className="text-sm font-bold text-stone-900 block">
                 تضمين فهرس الفصول والعناوين (Table of Contents)
               </span>
-              <span className="text-[11px] text-slate-400 block mt-0.5">
+              <span className="text-xs text-stone-600 block mt-0.5">
                 إدراج جدول محتويات تفاعلي بالروابط السريعة في أعلى الملفات المصدّرة
               </span>
             </div>
@@ -730,16 +771,16 @@ export const ModulesExportSettingsTab: React.FC<TabProps> = ({ settings, onUpdat
               type="checkbox"
               checked={settings.exportIncludeToc !== false}
               onChange={(e) => onUpdateSettings({ exportIncludeToc: e.target.checked })}
-              className="w-4 h-4 mt-0.5 accent-amber-500 rounded cursor-pointer shrink-0"
+              className="w-4 h-4 mt-0.5 accent-stone-900 rounded cursor-pointer shrink-0"
             />
           </label>
 
-          <label className="p-4 rounded-xl bg-slate-950 border border-slate-800 hover:border-slate-700 flex items-start justify-between gap-3 cursor-pointer">
+          <label className="p-4 rounded-xl bg-[#E9E5DC] border border-[#D5CEC2] hover:border-[#CFC8BB] flex items-start justify-between gap-3 cursor-pointer">
             <div>
-              <span className="text-xs font-extrabold text-white block">
+              <span className="text-sm font-bold text-stone-900 block">
                 تضمين قسم الهوامش والحواشي العلمية في نهاية الملف
               </span>
-              <span className="text-[11px] text-slate-400 block mt-0.5">
+              <span className="text-xs text-stone-600 block mt-0.5">
                 جمع كافة الحواشي المرقمة [1]، [2]... وترتيبها تلقائياً في ذيل المستند المصدّر
               </span>
             </div>
@@ -748,16 +789,16 @@ export const ModulesExportSettingsTab: React.FC<TabProps> = ({ settings, onUpdat
               type="checkbox"
               checked={settings.exportIncludeFootnotes !== false}
               onChange={(e) => onUpdateSettings({ exportIncludeFootnotes: e.target.checked })}
-              className="w-4 h-4 mt-0.5 accent-amber-500 rounded cursor-pointer shrink-0"
+              className="w-4 h-4 mt-0.5 accent-stone-900 rounded cursor-pointer shrink-0"
             />
           </label>
 
-          <label className="p-4 rounded-xl bg-slate-950 border border-slate-800 hover:border-slate-700 flex items-start justify-between gap-3 cursor-pointer">
+          <label className="p-4 rounded-xl bg-[#E9E5DC] border border-[#D5CEC2] hover:border-[#CFC8BB] flex items-start justify-between gap-3 cursor-pointer">
             <div>
-              <span className="text-xs font-extrabold text-white block">
+              <span className="text-sm font-bold text-stone-900 block">
                 إدراج ترويسة البسملة (﷽ — بسم الله الرحمن الرحيم)
               </span>
-              <span className="text-[11px] text-slate-400 block mt-0.5">
+              <span className="text-xs text-stone-600 block mt-0.5">
                 تُضاف في صدر التصدير عند التفعيل (معطّلة افتراضياً)
               </span>
             </div>
@@ -766,12 +807,12 @@ export const ModulesExportSettingsTab: React.FC<TabProps> = ({ settings, onUpdat
               type="checkbox"
               checked={Boolean(settings.exportShowBismillahHeader)}
               onChange={(e) => onUpdateSettings({ exportShowBismillahHeader: e.target.checked })}
-              className="w-4 h-4 mt-0.5 accent-amber-500 rounded cursor-pointer shrink-0"
+              className="w-4 h-4 mt-0.5 accent-stone-900 rounded cursor-pointer shrink-0"
             />
           </label>
 
-          <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
-            <span className="text-xs font-extrabold text-white block">
+          <div className="p-4 rounded-xl bg-[#E9E5DC] border border-[#D5CEC2] space-y-2">
+            <span className="text-sm font-bold text-stone-900 block">
               مقاس صفحة التصدير (PDF Page Size)
             </span>
             <select
@@ -780,7 +821,7 @@ export const ModulesExportSettingsTab: React.FC<TabProps> = ({ settings, onUpdat
               onChange={(e) =>
                 onUpdateSettings({ exportPageSize: e.target.value as AppSettings['exportPageSize'] })
               }
-              className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:border-amber-500"
+              className="w-full bg-[#F5F2EB] border border-[#CFC8BB] rounded-lg px-3 py-1.5 text-xs text-stone-900 focus:outline-none focus:border-stone-400"
             >
               <option value="a4">A4 قياسي (210 × 297 مم — افتراضي)</option>
               <option value="b5">B5 مقاس الكتب التراثية (176 × 250 مم)</option>
@@ -788,15 +829,15 @@ export const ModulesExportSettingsTab: React.FC<TabProps> = ({ settings, onUpdat
             </select>
           </div>
 
-          <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
-            <span className="text-xs font-extrabold text-white block">
+          <div className="p-4 rounded-xl bg-[#E9E5DC] border border-[#D5CEC2] space-y-2">
+            <span className="text-sm font-bold text-stone-900 block">
               خط مستقل للملفات المصدّرة (Export Font)
             </span>
             <select
               id="select-export-font-family"
               value={settings.exportFontFamily ?? ''}
               onChange={(e) => onUpdateSettings({ exportFontFamily: e.target.value })}
-              className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:border-amber-500"
+              className="w-full bg-[#F5F2EB] border border-[#CFC8BB] rounded-lg px-3 py-1.5 text-xs text-stone-900 focus:outline-none focus:border-stone-400"
             >
               <option value="">نفس خط المحرر الحالي ({settings.fontFamily})</option>
               <option value="Amiri">Amiri (الأميري التراثي)</option>
@@ -807,8 +848,8 @@ export const ModulesExportSettingsTab: React.FC<TabProps> = ({ settings, onUpdat
             </select>
           </div>
 
-          <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
-            <span className="text-xs font-extrabold text-white block">
+          <div className="p-4 rounded-xl bg-[#E9E5DC] border border-[#D5CEC2] space-y-2">
+            <span className="text-sm font-bold text-stone-900 block">
               اسم المُعدّ أو الباحث في التصدير (اختياري)
             </span>
             <input
@@ -817,7 +858,7 @@ export const ModulesExportSettingsTab: React.FC<TabProps> = ({ settings, onUpdat
               value={settings.exportAuthorName ?? ''}
               onChange={(e) => onUpdateSettings({ exportAuthorName: e.target.value })}
               placeholder="اتركه فارغاً لعدم الإدراج"
-              className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+              className="w-full bg-[#F5F2EB] border border-[#CFC8BB] rounded-lg px-3 py-1.5 text-xs text-stone-900 placeholder:text-stone-600 focus:outline-none focus:border-stone-400"
             />
           </div>
         </div>
@@ -825,13 +866,13 @@ export const ModulesExportSettingsTab: React.FC<TabProps> = ({ settings, onUpdat
 
       {/* Hadith Workspace Defaults */}
       <div className="space-y-3">
-        <h3 className="text-xs font-extrabold text-sky-400 flex items-center gap-1.5">
+        <h3 className="text-sm font-bold text-stone-600 flex items-center gap-1.5">
           <BookOpen className="w-3.5 h-3.5" />
           <span>تفضيلات وحدة الحديث والتخريج (Hadith Defaults)</span>
         </h3>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-          <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-2 md:col-span-2">
-            <span className="text-xs font-extrabold text-white block">
+          <div className="p-4 rounded-xl bg-[#E9E5DC] border border-[#D5CEC2] space-y-2 md:col-span-2">
+            <span className="text-sm font-bold text-stone-900 block">
               نطاق البحث الافتراضي عند فتح وحدة الحديث
             </span>
             <div className="grid grid-cols-2 gap-2.5">
@@ -844,10 +885,10 @@ export const ModulesExportSettingsTab: React.FC<TabProps> = ({ settings, onUpdat
                   id={`setting-hadith-scope-${s.id}`}
                   type="button"
                   onClick={() => onUpdateSettings({ hadithDefaultSearchScope: s.id })}
-                  className={`py-2 px-3 rounded-lg border text-xs font-bold transition cursor-pointer ${
+                  className={`py-2 px-3 rounded-lg border text-[13px] font-semibold transition cursor-pointer ${
                     (settings.hadithDefaultSearchScope ?? 'all') === s.id
-                      ? 'bg-sky-950/60 border-sky-500 text-sky-200'
-                      : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
+                      ? 'bg-[#E3DDD2] border-stone-900 text-stone-900'
+                      : 'bg-[#F5F2EB] border-[#D5CEC2] text-stone-700 hover:border-[#CFC8BB]'
                   }`}
                 >
                   {s.label}
@@ -856,12 +897,12 @@ export const ModulesExportSettingsTab: React.FC<TabProps> = ({ settings, onUpdat
             </div>
           </div>
 
-          <label className="p-4 rounded-xl bg-slate-950 border border-slate-800 hover:border-slate-700 flex items-start justify-between gap-3 cursor-pointer">
+          <label className="p-4 rounded-xl bg-[#E9E5DC] border border-[#D5CEC2] hover:border-[#CFC8BB] flex items-start justify-between gap-3 cursor-pointer">
             <div>
-              <span className="text-xs font-extrabold text-white block">
+              <span className="text-sm font-bold text-stone-900 block">
                 تضمين التخريج والكتاب تلقائياً عند النسخ أو الإدراج
               </span>
-              <span className="text-[11px] text-slate-400 block mt-0.5">
+              <span className="text-xs text-stone-600 block mt-0.5">
                 إرفاق بيانات المصدر والباب عند إدراج الحديث في المسألة
               </span>
             </div>
@@ -870,16 +911,16 @@ export const ModulesExportSettingsTab: React.FC<TabProps> = ({ settings, onUpdat
               type="checkbox"
               checked={settings.hadithInsertIncludeTakhreej !== false}
               onChange={(e) => onUpdateSettings({ hadithInsertIncludeTakhreej: e.target.checked })}
-              className="w-4 h-4 mt-0.5 accent-sky-500 rounded cursor-pointer shrink-0"
+              className="w-4 h-4 mt-0.5 accent-stone-900 rounded cursor-pointer shrink-0"
             />
           </label>
 
-          <label className="p-4 rounded-xl bg-slate-950 border border-slate-800 hover:border-slate-700 flex items-start justify-between gap-3 cursor-pointer">
+          <label className="p-4 rounded-xl bg-[#E9E5DC] border border-[#D5CEC2] hover:border-[#CFC8BB] flex items-start justify-between gap-3 cursor-pointer">
             <div>
-              <span className="text-xs font-extrabold text-white block">
+              <span className="text-sm font-bold text-stone-900 block">
                 تفعيل مقارنة فروق الألفاظ بين الروايات افتراضياً
               </span>
-              <span className="text-[11px] text-slate-400 block mt-0.5">
+              <span className="text-xs text-stone-600 block mt-0.5">
                 تمييز الزيادات والفروق اللفظية في نافذة التخريج تلقائياً
               </span>
             </div>
@@ -888,25 +929,25 @@ export const ModulesExportSettingsTab: React.FC<TabProps> = ({ settings, onUpdat
               type="checkbox"
               checked={settings.hadithCompareDiffDefault !== false}
               onChange={(e) => onUpdateSettings({ hadithCompareDiffDefault: e.target.checked })}
-              className="w-4 h-4 mt-0.5 accent-sky-500 rounded cursor-pointer shrink-0"
+              className="w-4 h-4 mt-0.5 accent-stone-900 rounded cursor-pointer shrink-0"
             />
           </label>
         </div>
       </div>
 
       {/* Keyboard Shortcuts Guide */}
-      <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-3">
-        <div className="flex items-center gap-2 text-xs font-extrabold text-sky-400">
+      <div className="p-4 rounded-2xl bg-[#E9E5DC] border border-[#D5CEC2] space-y-3">
+        <div className="flex items-center gap-2 text-sm font-bold text-stone-600">
           <Keyboard className="w-4 h-4" />
           <span>دليل اختصارات لوحة المفاتيح السريعة</span>
         </div>
-        <div className="divide-y divide-slate-800/80">
+        <div className="divide-y divide-stone-200/80">
           {shortcuts.map((s) => (
             <div key={s.keys} className="py-2.5 flex items-center justify-between gap-4 text-xs">
-              <span className="text-slate-300">{s.desc}</span>
+              <span className="text-stone-700">{s.desc}</span>
               <kbd
                 dir="ltr"
-                className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-amber-300 font-mono text-[11px] font-bold shrink-0"
+                className="px-2.5 py-1 rounded-lg bg-[#F5F2EB] border border-[#CFC8BB] text-stone-700 font-mono text-xs font-bold shrink-0"
               >
                 {s.keys}
               </kbd>
@@ -953,7 +994,7 @@ export const SettingsPortabilityCard: React.FC<TabProps> = ({ settings, onUpdate
   };
 
   return (
-    <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
+    <div className="p-4 rounded-xl bg-[#E9E5DC] border border-[#D5CEC2] space-y-3">
       <input
         ref={fileInputRef}
         type="file"
@@ -963,11 +1004,11 @@ export const SettingsPortabilityCard: React.FC<TabProps> = ({ settings, onUpdate
       />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <span className="text-xs font-extrabold text-white flex items-center gap-2">
-            <FileJson className="w-4 h-4 text-sky-400" />
+          <span className="text-sm font-bold text-stone-900 flex items-center gap-2">
+            <FileJson className="w-4 h-4 text-stone-600" />
             <span>نقل إعدادات الواجهة والخطوط بين الأجهزة (JSON)</span>
           </span>
-          <p className="text-[11px] text-slate-400 mt-0.5">
+          <p className="text-xs text-stone-600 mt-0.5">
             صدّر تفضيلات الخطوط والمسافات والوسائط كملف خفيف مستقل لاستعادتها فوراً على أي حاسوب آخر.
           </p>
         </div>
@@ -976,7 +1017,7 @@ export const SettingsPortabilityCard: React.FC<TabProps> = ({ settings, onUpdate
             id="settings-export-json-btn"
             type="button"
             onClick={handleExportSettings}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-950/70 hover:bg-sky-900/70 border border-sky-700/70 text-sky-200 text-xs font-bold transition cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F5F2EB] hover:bg-[#E3DDD2] border border-[#CFC8BB] text-stone-700 text-[13px] font-semibold transition cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             <span>تصدير الإعدادات</span>
@@ -985,9 +1026,9 @@ export const SettingsPortabilityCard: React.FC<TabProps> = ({ settings, onUpdate
             id="settings-import-json-btn"
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold transition cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#E3DDD2] hover:bg-[#DAD3C6] border border-[#CFC8BB] text-stone-800 text-[13px] font-semibold transition cursor-pointer"
           >
-            <Upload className="w-3.5 h-3.5 text-emerald-400" />
+            <Upload className="w-3.5 h-3.5 text-emerald-700" />
             <span>استيراد إعدادات</span>
           </button>
         </div>
@@ -995,10 +1036,10 @@ export const SettingsPortabilityCard: React.FC<TabProps> = ({ settings, onUpdate
 
       {status && (
         <div
-          className={`flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-bold border ${
+          className={`flex items-center gap-2 px-3 py-2 rounded-lg text-[13px] font-semibold border ${
             status.type === 'ok'
-              ? 'bg-emerald-950/70 border-emerald-700/70 text-emerald-300'
-              : 'bg-rose-950/70 border-rose-700/70 text-rose-300'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
           }`}
         >
           {status.type === 'ok' ? <Check className="w-3.5 h-3.5 shrink-0" /> : <AlertCircle className="w-3.5 h-3.5 shrink-0" />}
@@ -1092,13 +1133,13 @@ export const AiShamelaSettingsTab: React.FC<TabProps> = ({ settings, onUpdateSet
 
   return (
     <div className="space-y-6" data-testid="settings-section-ai-shamela">
-      <div className="border-b border-slate-800 pb-3 flex flex-wrap items-center justify-between gap-3">
+      <div className="border-b border-[#D5CEC2] pb-3 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-base font-extrabold text-white flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-amber-400" />
+          <h2 className="text-lg font-bold text-stone-900 flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-stone-600" />
             <span>11. المساعد العلمي المحلي والمكتبة الشاملة (AI &amp; Shamela MCP)</span>
           </h2>
-          <p className="text-xs text-slate-400 mt-1">
+          <p className="text-[13px] text-stone-700 leading-relaxed mt-1">
             ربط محركات الذكاء الاصطناعي المحلية (LM Studio / Ollama) وخادم المكتبة الشاملة (MCP) للتحقيق العلمي المباشر.
           </p>
         </div>
@@ -1106,8 +1147,8 @@ export const AiShamelaSettingsTab: React.FC<TabProps> = ({ settings, onUpdateSet
         <label
           className={`flex items-center gap-2.5 px-3.5 py-2 rounded-xl border cursor-pointer transition ${
             aiConfig.enabled
-              ? 'bg-emerald-950/50 border-emerald-600/60 text-emerald-200'
-              : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-slate-600'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-[#E9E5DC] border-[#CFC8BB] text-stone-700 hover:border-stone-400'
           }`}
         >
           <input
@@ -1115,9 +1156,9 @@ export const AiShamelaSettingsTab: React.FC<TabProps> = ({ settings, onUpdateSet
             type="checkbox"
             checked={aiConfig.enabled}
             onChange={(e) => patchAi({ enabled: e.target.checked })}
-            className="accent-amber-500 w-4 h-4 cursor-pointer"
+            className="accent-stone-900 w-4 h-4 cursor-pointer"
           />
-          <span className="text-xs font-extrabold">
+          <span className="text-sm font-bold">
             {aiConfig.enabled ? 'المساعد العلمي مفعّل' : 'المساعد العلمي معطّل'}
           </span>
         </label>
@@ -1126,20 +1167,20 @@ export const AiShamelaSettingsTab: React.FC<TabProps> = ({ settings, onUpdateSet
       {!aiConfig.enabled && (
         <div
           data-testid="ai-disabled-banner"
-          className="p-4 rounded-xl bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between gap-3"
+          className="p-4 rounded-xl bg-[#E9E5DC] border border-[#D5CEC2] flex flex-wrap items-center justify-between gap-3"
         >
           <div className="space-y-1">
-            <div className="text-xs font-extrabold text-slate-200">
+            <div className="text-sm font-bold text-stone-800">
               المساعد العلمي معطّل حالياً ومخفي من شريط المحرر
             </div>
-            <p className="text-[11px] text-slate-400">
+            <p className="text-xs text-stone-600">
               لتفعيل زر «المساعد العلمي» واللوحة الجانبية في المحرر، اضغط على زر التفعيل. تُحفظ هذه الإعدادات تلقائياً عند إغلاق التطبيق وإعادة فتحه.
             </p>
           </div>
           <button
             type="button"
             onClick={() => patchAi({ enabled: true })}
-            className="px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-extrabold transition cursor-pointer shrink-0"
+            className="px-3.5 py-1.5 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-sm font-bold transition cursor-pointer shrink-0"
           >
             تفعيل المساعد العلمي الآن
           </button>
@@ -1158,27 +1199,27 @@ export const AiShamelaSettingsTab: React.FC<TabProps> = ({ settings, onUpdateSet
               onClick={() => handleProviderChange(providerId)}
               className={`p-3.5 rounded-xl border text-right transition cursor-pointer ${
                 active
-                  ? 'bg-amber-950/35 border-amber-500/70 text-white'
-                  : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                  ? 'bg-[#E3DDD2] border-stone-900 text-stone-900'
+                  : 'bg-[#E9E5DC] border-[#D5CEC2] text-stone-700 hover:border-[#CFC8BB]'
               }`}
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-extrabold">{preset.label}</span>
-                <span className="text-[10px] px-2 py-0.5 rounded bg-slate-900 text-slate-300 border border-slate-800">
+                <span className="text-sm font-bold">{preset.label}</span>
+                <span className="text-xs px-2 py-0.5 rounded bg-[#F5F2EB] text-stone-700 border border-[#D5CEC2]">
                   {preset.isLocal ? 'محلي' : 'سحابي'}
                 </span>
               </div>
-              <p className="text-[11px] text-slate-400 mt-1.5 leading-relaxed">{preset.description}</p>
+              <p className="text-xs text-stone-600 mt-1.5 leading-relaxed">{preset.description}</p>
             </button>
           );
         })}
       </div>
 
       {/* Endpoint & Model Discovery */}
-      <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-4">
+      <div className="p-4 rounded-xl bg-[#E9E5DC] border border-[#D5CEC2] space-y-4">
         <div className="space-y-1.5">
-          <label className="text-xs font-extrabold text-white flex items-center gap-1.5">
-            <Server className="w-3.5 h-3.5 text-sky-400" />
+          <label className="text-sm font-bold text-stone-900 flex items-center gap-1.5">
+            <Server className="w-3.5 h-3.5 text-stone-600" />
             <span>عنوان الخادم (Endpoint URL)</span>
           </label>
           <input
@@ -1187,10 +1228,10 @@ export const AiShamelaSettingsTab: React.FC<TabProps> = ({ settings, onUpdateSet
             value={aiConfig.endpoint}
             onChange={(e) => patchAi({ endpoint: e.target.value })}
             placeholder={getDefaultEndpointForProvider(aiConfig.provider)}
-            className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs font-mono text-sky-300 focus:outline-none focus:border-amber-500"
+            className="w-full bg-[#F5F2EB] border border-[#D5CEC2] rounded-lg px-3 py-2 text-xs font-mono text-stone-700 focus:outline-none focus:border-stone-400"
           />
           {aiConfig.provider === 'gemini' && (
-            <p className="text-[11px] text-amber-300/90">
+            <p className="text-xs text-stone-700">
               تتم إدارة مفاتيح الخدمة السحابية بأمان عبر متغيرات بيئة الخادم فقط (`GEMINI_API_KEY`).
             </p>
           )}
@@ -1198,22 +1239,22 @@ export const AiShamelaSettingsTab: React.FC<TabProps> = ({ settings, onUpdateSet
 
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-extrabold text-white">النموذج النشط (Dynamic Discovery)</span>
+            <span className="text-sm font-bold text-stone-900">النموذج النشط (Dynamic Discovery)</span>
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={handleRefreshModels}
                 disabled={isRefreshingModels}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition cursor-pointer disabled:opacity-60"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#E3DDD2] hover:bg-[#DAD3C6] text-stone-800 text-[13px] font-semibold transition cursor-pointer disabled:opacity-60"
               >
-                <RefreshCw className={`w-3.5 h-3.5 text-sky-400 ${isRefreshingModels ? 'animate-spin' : ''}`} />
+                <RefreshCw className={`w-3.5 h-3.5 text-stone-600 ${isRefreshingModels ? 'animate-spin' : ''}`} />
                 <span>تحديث الموديلات</span>
               </button>
               <button
                 type="button"
                 onClick={handleRunDiagnostics}
                 disabled={isTestingConnection}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold transition cursor-pointer disabled:opacity-60"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-[13px] font-semibold transition cursor-pointer disabled:opacity-60"
               >
                 <Activity className={`w-3.5 h-3.5 ${isTestingConnection ? 'animate-pulse' : ''}`} />
                 <span>فحص الاتصال</span>
@@ -1226,7 +1267,7 @@ export const AiShamelaSettingsTab: React.FC<TabProps> = ({ settings, onUpdateSet
               dir="ltr"
               value={aiConfig.selectedModel}
               onChange={(e) => patchAi({ selectedModel: e.target.value })}
-              className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs font-mono text-emerald-300 focus:outline-none focus:border-amber-500"
+              className="w-full bg-[#F5F2EB] border border-[#D5CEC2] rounded-lg px-3 py-2 text-xs font-mono text-emerald-700 focus:outline-none focus:border-stone-400"
             >
               {aiConfig.availableModels.map((modelId) => (
                 <option key={modelId} value={modelId}>
@@ -1241,16 +1282,16 @@ export const AiShamelaSettingsTab: React.FC<TabProps> = ({ settings, onUpdateSet
               value={aiConfig.selectedModel}
               onChange={(e) => patchAi({ selectedModel: e.target.value })}
               placeholder="اضغط «تحديث الموديلات» لاكتشاف النماذج المحمّلة تلقائياً..."
-              className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs font-mono text-slate-200 focus:outline-none focus:border-amber-500"
+              className="w-full bg-[#F5F2EB] border border-[#D5CEC2] rounded-lg px-3 py-2 text-xs font-mono text-stone-800 focus:outline-none focus:border-stone-400"
             />
           )}
 
           {modelsFeedback && (
             <div
-              className={`flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-bold border ${
+              className={`flex items-center gap-2 px-3 py-2 rounded-lg text-[13px] font-semibold border ${
                 modelsFeedback.type === 'ok'
-                  ? 'bg-emerald-950/70 border-emerald-700/70 text-emerald-300'
-                  : 'bg-rose-950/70 border-rose-700/70 text-rose-300'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-rose-50 border-rose-200 text-rose-800'
               }`}
             >
               {modelsFeedback.type === 'ok' ? (
@@ -1263,21 +1304,21 @@ export const AiShamelaSettingsTab: React.FC<TabProps> = ({ settings, onUpdateSet
           )}
 
           {diagnostics && (
-            <div className="p-3 rounded-lg bg-slate-900 border border-slate-800 space-y-2 text-xs">
-              <div className="font-extrabold text-white">{diagnostics.message}</div>
+            <div className="p-3 rounded-lg bg-[#F5F2EB] border border-[#D5CEC2] space-y-2 text-xs">
+              <div className="font-extrabold text-stone-900">{diagnostics.message}</div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <div className="px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800">
-                  <span className={diagnostics.engineOk ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+                <div className="px-2.5 py-1.5 rounded bg-[#E9E5DC] border border-[#D5CEC2]">
+                  <span className={diagnostics.engineOk ? 'text-emerald-700 font-bold' : 'text-rose-700 font-bold'}>
                     {diagnostics.checks.engine.label}: {diagnostics.engineOk ? 'متصل' : 'غير متصل'}
                   </span>
                 </div>
-                <div className="px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800">
-                  <span className={diagnostics.modelOk ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
+                <div className="px-2.5 py-1.5 rounded bg-[#E9E5DC] border border-[#D5CEC2]">
+                  <span className={diagnostics.modelOk ? 'text-emerald-700 font-bold' : 'text-stone-600 font-bold'}>
                     {diagnostics.checks.model.label}: {diagnostics.detectedModels.length}
                   </span>
                 </div>
-                <div className="px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800">
-                  <span className={diagnostics.shamelaOk ? 'text-emerald-400 font-bold' : 'text-slate-400 font-bold'}>
+                <div className="px-2.5 py-1.5 rounded bg-[#E9E5DC] border border-[#D5CEC2]">
+                  <span className={diagnostics.shamelaOk ? 'text-emerald-700 font-bold' : 'text-stone-600 font-bold'}>
                     {diagnostics.checks.shamela.label}: {diagnostics.shamelaOk ? 'نشط' : 'غير متصل'}
                   </span>
                 </div>
@@ -1287,11 +1328,11 @@ export const AiShamelaSettingsTab: React.FC<TabProps> = ({ settings, onUpdateSet
         </div>
 
         {/* Temperature & Max Tokens */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-900">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-[#D5CEC2]">
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-bold text-slate-300">درجة الدقة والإبداع (Temperature)</span>
-              <span className="font-mono text-amber-400 font-bold" dir="ltr">
+              <span className="font-bold text-stone-700">درجة الدقة والإبداع (Temperature)</span>
+              <span className="font-mono text-stone-600 font-bold" dir="ltr">
                 {aiConfig.temperature}
               </span>
             </div>
@@ -1302,14 +1343,14 @@ export const AiShamelaSettingsTab: React.FC<TabProps> = ({ settings, onUpdateSet
               step={0.1}
               value={aiConfig.temperature}
               onChange={(e) => patchAi({ temperature: parseFloat(e.target.value) })}
-              className="w-full accent-amber-500"
+              className="w-full accent-stone-900"
             />
           </div>
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-bold text-slate-300">الحد الأقصى للرموز (Max Tokens)</span>
-              <span className="font-mono text-amber-400 font-bold" dir="ltr">
+              <span className="font-bold text-stone-700">الحد الأقصى للرموز (Max Tokens)</span>
+              <span className="font-mono text-stone-600 font-bold" dir="ltr">
                 {aiConfig.maxTokens}
               </span>
             </div>
@@ -1320,17 +1361,17 @@ export const AiShamelaSettingsTab: React.FC<TabProps> = ({ settings, onUpdateSet
               step={256}
               value={aiConfig.maxTokens}
               onChange={(e) => patchAi({ maxTokens: parseInt(e.target.value, 10) })}
-              className="w-full accent-amber-500"
+              className="w-full accent-stone-900"
             />
           </div>
         </div>
       </div>
 
       {/* Shamela MCP Configuration */}
-      <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
+      <div className="p-4 rounded-xl bg-[#E9E5DC] border border-[#D5CEC2] space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs font-extrabold text-white flex items-center gap-1.5">
-            <BookOpen className="w-4 h-4 text-emerald-400" />
+          <span className="text-sm font-bold text-stone-900 flex items-center gap-1.5">
+            <BookOpen className="w-4 h-4 text-emerald-700" />
             <span>جسر المكتبة الشاملة (Shamela MCP)</span>
           </span>
           <label className="flex items-center gap-2 cursor-pointer">
@@ -1338,9 +1379,9 @@ export const AiShamelaSettingsTab: React.FC<TabProps> = ({ settings, onUpdateSet
               type="checkbox"
               checked={aiConfig.enableShamelaMcp}
               onChange={(e) => patchAi({ enableShamelaMcp: e.target.checked })}
-              className="accent-emerald-500 w-4 h-4"
+              className="accent-stone-900 w-4 h-4"
             />
-            <span className="text-xs font-bold text-slate-300">تفعيل البحث الموثق</span>
+            <span className="text-[13px] font-semibold text-stone-700">تفعيل البحث الموثق</span>
           </label>
         </div>
         <input
@@ -1349,21 +1390,21 @@ export const AiShamelaSettingsTab: React.FC<TabProps> = ({ settings, onUpdateSet
           value={aiConfig.shamelaMcpEndpoint || 'http://localhost:3100'}
           onChange={(e) => patchAi({ shamelaMcpEndpoint: e.target.value })}
           placeholder="http://localhost:3100"
-          className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs font-mono text-emerald-300 focus:outline-none focus:border-emerald-500"
+          className="w-full bg-[#F5F2EB] border border-[#D5CEC2] rounded-lg px-3 py-2 text-xs font-mono text-emerald-700 focus:outline-none focus:border-stone-400"
         />
       </div>
 
       {/* Persona Presets & System Prompt */}
-      <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
+      <div className="p-4 rounded-xl bg-[#E9E5DC] border border-[#D5CEC2] space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs font-extrabold text-white">شخصية المحقق العلمي (System Prompt)</span>
+          <span className="text-sm font-bold text-stone-900">شخصية المحقق العلمي (System Prompt)</span>
           <div className="flex flex-wrap items-center gap-1.5">
             {AI_PERSONA_PRESETS.map((persona) => (
               <button
                 key={persona.id}
                 type="button"
                 onClick={() => patchAi({ systemPrompt: persona.prompt })}
-                className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[11px] font-bold text-slate-300 transition cursor-pointer"
+                className="px-2.5 py-1 rounded-lg bg-[#F5F2EB] hover:bg-[#E3DDD2] border border-[#D5CEC2] text-xs font-bold text-stone-700 transition cursor-pointer"
               >
                 {persona.label}
               </button>
@@ -1374,7 +1415,7 @@ export const AiShamelaSettingsTab: React.FC<TabProps> = ({ settings, onUpdateSet
           rows={5}
           value={aiConfig.systemPrompt}
           onChange={(e) => patchAi({ systemPrompt: e.target.value })}
-          className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 leading-relaxed focus:outline-none focus:border-amber-500"
+          className="w-full bg-[#F5F2EB] border border-[#D5CEC2] rounded-lg px-3 py-2 text-xs text-stone-800 leading-relaxed focus:outline-none focus:border-stone-400"
         />
       </div>
     </div>

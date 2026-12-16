@@ -14,12 +14,16 @@ import {
 
 export const DEFAULT_MAIN_TAB_ORDER: readonly MainTabId[] = [
   'jami3',
-  'hadith',
-  'quran',
   'sahabah',
+  'quran',
+  'tilawa',
   'bookmarks',
+  'hadith',
   'vibevault',
+  'misc',
 ] as const;
+
+export const CURRENT_MAIN_TAB_ORDER_VERSION = 5;
 
 const VALID_MAIN_TAB_SET = new Set<string>(DEFAULT_MAIN_TAB_ORDER);
 
@@ -279,6 +283,7 @@ export function sanitizeAppSettings(
 
   // Known boolean flags
   const boolKeys: (keyof AppSettings)[] = [
+    'compactWorkspaceMode',
     'lowRamMode',
     'fullWidthEditor',
     'textAlignJustify',
@@ -316,9 +321,11 @@ export function sanitizeAppSettings(
     'showGraphTab',
     'showHadithTab',
     'showQuranTab',
+    'showTilawaTab',
     'showSahabahTab',
     'showBookmarksTab',
     'showVibeVaultTab',
+    'showMiscTab',
     'hadithInsertIncludeTakhreej',
     'hadithCompareDiffDefault',
     'showOpenTabsBar',
@@ -339,6 +346,11 @@ export function sanitizeAppSettings(
   merged.mainTabOrder = sanitizeMainTabOrder(
     src.mainTabOrder !== undefined ? src.mainTabOrder : defaults.mainTabOrder
   );
+  if (typeof src.mainTabOrderVersion === 'number' && Number.isFinite(src.mainTabOrderVersion)) {
+    merged.mainTabOrderVersion = Math.floor(src.mainTabOrderVersion);
+  } else {
+    delete merged.mainTabOrderVersion;
+  }
 
   if (typeof src.hadithDbPath === 'string') {
     const trimmed = src.hadithDbPath.trim();
@@ -391,12 +403,15 @@ export function sanitizeAppSettings(
 }
 
 export function serializeSettingsForExport(settings: AppSettings): string {
+  const safeSettings: AppSettings = settings.ai
+    ? { ...settings, ai: { ...settings.ai, apiKey: '' } }
+    : settings;
   return JSON.stringify(
     {
       format: 'aljami-settings',
       version: 1,
       exportedAt: new Date().toISOString(),
-      settings,
+      settings: safeSettings,
     },
     null,
     2
@@ -563,6 +578,67 @@ export function reconcileDiskAndLocalSettings(
 }
 
 /**
+ * One-time migration placing `tilawa` next to `quran`, `vibevault` ("Code") near the end,
+ * and `misc` ("Misc") immediately after `vibevault` ("Code").
+ */
+export function migrateMainTabOrderSettings(
+  settings: AppSettings
+): { settings: AppSettings; migrated: boolean } {
+  const prevVer = settings.mainTabOrderVersion ?? 1;
+  if (prevVer >= CURRENT_MAIN_TAB_ORDER_VERSION) {
+    return { settings, migrated: false };
+  }
+  const cur = sanitizeMainTabOrder(settings.mainTabOrder);
+  const withoutNew = cur.filter((id) => id !== 'tilawa' && id !== 'misc');
+  const legacyOrders: readonly (readonly MainTabId[])[] = [
+    ['jami3', 'hadith', 'quran', 'sahabah', 'bookmarks', 'vibevault'],
+    ['jami3', 'sahabah', 'quran', 'bookmarks', 'vibevault', 'hadith'],
+    ['jami3', 'sahabah', 'quran', 'bookmarks', 'hadith', 'vibevault'],
+  ];
+  const matchesLegacy = legacyOrders.some(
+    (legacy) =>
+      legacy.length === withoutNew.length &&
+      legacy.every((id, i) => withoutNew[i] === id)
+  );
+
+  let nextOrder: MainTabId[];
+  if (matchesLegacy) {
+    nextOrder = [...DEFAULT_MAIN_TAB_ORDER];
+  } else {
+    let base: MainTabId[] = [...cur];
+    if (prevVer < 4) {
+      base = base.filter((id) => id !== 'tilawa' && id !== 'vibevault');
+      const quranIdx = base.indexOf('quran');
+      if (quranIdx !== -1) {
+        base.splice(quranIdx + 1, 0, 'tilawa');
+      } else {
+        base.push('tilawa');
+      }
+      base = base.filter((id) => id !== 'misc');
+      base.push('vibevault', 'misc');
+    } else {
+      base = base.filter((id) => id !== 'misc');
+      const codeIdx = base.indexOf('vibevault');
+      if (codeIdx !== -1) {
+        base.splice(codeIdx + 1, 0, 'misc');
+      } else {
+        base.push('misc');
+      }
+    }
+    nextOrder = sanitizeMainTabOrder(base);
+  }
+
+  return {
+    settings: {
+      ...settings,
+      mainTabOrder: nextOrder,
+      mainTabOrderVersion: CURRENT_MAIN_TAB_ORDER_VERSION,
+    },
+    migrated: true,
+  };
+}
+
+/**
  * User-preference localStorage keys that must NEVER be wiped by "مسح الكاش المحلي".
  * Transient data caches (e.g., `aljami_bookmarks_data_v1`) are omitted so they can be purged cleanly.
  */
@@ -570,10 +646,17 @@ export const PRESERVED_LOCAL_STORAGE_KEYS = new Set<string>([
   SETTINGS_STORAGE_KEY,
   'aljami_open_tabs_v1',
   'aljami_expanded_folders_v1',
+  'aljami_folders_locked_v1',
   'aljami_auto_paste_on_draft',
+  'aljami_last_text_color',
+  'aljami_last_highlight_color',
   'aljami_recent_quick_open_v1',
   'aljami_recent_expanded_v1',
   'aljami_workbench_quick_open_v1',
+  'aljami_pdf_reader_tone_v1',
+  'aljami_pdf_split_width_pct_v1',
+  'aljami_pdf_export_prefs_v1',
+  'aljami_hadith_font_size_v1',
   'aljami_quran_split_ratio_v1',
   'aljami_quran_reader_prefs_v1',
   'aljami_obsidian_graph_settings_v1',
@@ -582,11 +665,15 @@ export const PRESERVED_LOCAL_STORAGE_KEYS = new Set<string>([
   'vibevault_settings_v2',
   'vibevault_theme_v1',
   'sahabah_quiz_compact_v1',
+  'jami_global_draft_doc_v1',
+  'jami_draft_paper_bg_v1',
+  'jami_draft_paper_font_delta_v1',
 ]);
 
 export const PRESERVED_LOCAL_STORAGE_PREFIXES: readonly string[] = [
   'sahabah_',
   'tabiin_',
+  'jami_',
 ];
 
 export interface MinimalStorageLike {

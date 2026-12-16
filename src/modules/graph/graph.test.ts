@@ -246,3 +246,37 @@ test('buildKnowledgeGraph strictly excludes archived Masail even when showArchiv
   assert.ok(!graph.nodes.some((n) => n.id === 'masala:m_arch'));
 });
 
+test('buildKnowledgeGraph creates contains edges for both primary and secondaryFolderIds', () => {
+  const sharedMasail: Masala[] = [
+    ...mockMasail,
+    {
+      id: 'm_shared_folders',
+      title: 'مسألة مشتركة بين مجلدين',
+      content: null,
+      plainText: 'مبحث مشترك',
+      folderId: 'f_root',
+      secondaryFolderIds: ['f_child', 'f_root'],
+      tags: [],
+      isFavorite: false,
+      isArchived: false,
+      isDeleted: false,
+      createdAt: '2026-01-06',
+      updatedAt: '2026-01-10',
+    },
+  ];
+
+  const graph = buildKnowledgeGraph({
+    masail: sharedMasail,
+    folders: mockFolders,
+    settings: { ...DEFAULT_GRAPH_SETTINGS, showFolders: true },
+  });
+
+  const containsEdges = graph.edges.filter(
+    (e) => e.kind === 'contains' && e.target === 'masala:m_shared_folders'
+  );
+  assert.deepEqual(
+    containsEdges.map((e) => e.source).sort(),
+    ['folder:f_child', 'folder:f_root']
+  );
+});
+

@@ -26,7 +26,7 @@ declare global {
       core?: TauriCoreApi;
     };
     __ALJAMI_RUST_DESKTOP__?: boolean;
-    __jamiHostDispatch?: (eventName: 'hibernate' | 'resume') => void;
+    __jamiHostDispatch?: (eventName: 'hibernate' | 'resume' | 'flush-before-close') => void;
   }
 }
 
@@ -34,7 +34,11 @@ const hibernateListeners = new Set<() => void>();
 const resumeListeners = new Set<() => void>();
 
 if (typeof window !== 'undefined' && !window.__jamiHostDispatch) {
-  window.__jamiHostDispatch = (eventName: 'hibernate' | 'resume') => {
+  window.__jamiHostDispatch = (eventName: 'hibernate' | 'resume' | 'flush-before-close') => {
+    if (eventName === 'flush-before-close') {
+      window.dispatchEvent(new CustomEvent('jami-flush-before-close'));
+      return;
+    }
     const targets = eventName === 'hibernate' ? hibernateListeners : resumeListeners;
     for (const cb of targets) {
       try {

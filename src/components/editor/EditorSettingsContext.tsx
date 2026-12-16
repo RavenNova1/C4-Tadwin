@@ -1,7 +1,11 @@
 import { createContext, useContext } from 'react';
 import { AppSettings } from '../../types';
 
-const FALLBACK_EDITOR_SETTINGS: Partial<AppSettings> = {
+export interface EditorContextSettings extends Partial<AppSettings> {
+  __isReadingMode?: boolean;
+}
+
+const FALLBACK_EDITOR_SETTINGS: EditorContextSettings = {
   defaultMediaSpeed: 1,
   mediaSkipSeconds: 5,
   mediaDefaultLoop: false,
@@ -11,10 +15,11 @@ const FALLBACK_EDITOR_SETTINGS: Partial<AppSettings> = {
   autoExpandMediaAdvancedTray: false,
   enableFootnoteHoverPreview: true,
   newToggleDefaultOpen: true,
+  __isReadingMode: false,
 };
 
-export const EditorSettingsContext = createContext<Partial<AppSettings>>(FALLBACK_EDITOR_SETTINGS);
+export const EditorSettingsContext = createContext<EditorContextSettings>(FALLBACK_EDITOR_SETTINGS);
 
-export function useEditorSettings(): Partial<AppSettings> {
+export function useEditorSettings(): EditorContextSettings {
   return useContext(EditorSettingsContext);
 }

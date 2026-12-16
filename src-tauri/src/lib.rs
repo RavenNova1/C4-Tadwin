@@ -15,14 +15,15 @@ use axum::{
     http::{header, StatusCode, Uri},
     middleware::{self, Next},
     response::Response,
-    Router,
+    routing::{get, post},
+    Json, Router,
 };
 use std::net::SocketAddr;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tokio::net::TcpListener;
 use tower_http::cors::{Any, CorsLayer};
 
@@ -144,6 +145,11 @@ fn serve_embedded_path(raw_path: &str) -> Response {
 
     let cache_ctrl = if resolved_name.starts_with("assets/") {
         "public, max-age=31536000, immutable"
+    } else if matches!(
+        resolved_name.as_str(),
+        "quran/quran.json" | "sahabah/renderer.js" | "sahabah/style.css" | "sahabah/bridge.js"
+    ) {
+        "public, max-age=86400"
     } else {
         "no-cache"
     };
@@ -176,6 +182,55 @@ fn is_trusted_local_origin(origin: &header::HeaderValue, _parts: &axum::http::re
     false
 }
 
+static MAIN_WINDOW: OnceLock<WebviewWindow> = OnceLock::new();
+
+async fn api_window_state() -> Json<serde_json::Value> {
+    let is_max = MAIN_WINDOW
+        .get()
+        .and_then(|w| w.is_maximized().ok())
+        .unwrap_or(true);
+    Json(serde_json::json!({
+        "isDesktop": MAIN_WINDOW.get().is_some(),
+        "isMaximized": is_max,
+    }))
+}
+
+async fn api_window_minimize() -> Json<serde_json::Value> {
+    if let Some(w) = MAIN_WINDOW.get() {
+        let _ = w.minimize();
+    }
+    Json(serde_json::json!({ "ok": true }))
+}
+
+async fn api_window_toggle_maximize() -> Json<serde_json::Value> {
+    let mut is_max = false;
+    if let Some(w) = MAIN_WINDOW.get() {
+        let currently = w.is_maximized().unwrap_or(false);
+        if currently {
+            let _ = w.unmaximize();
+            is_max = false;
+        } else {
+            let _ = w.maximize();
+            is_max = true;
+        }
+    }
+    Json(serde_json::json!({ "ok": true, "isMaximized": is_max }))
+}
+
+async fn api_window_close() -> Json<serde_json::Value> {
+    if let Some(w) = MAIN_WINDOW.get() {
+        let _ = w.close();
+    }
+    Json(serde_json::json!({ "ok": true }))
+}
+
+async fn api_window_start_dragging() -> Json<serde_json::Value> {
+    if let Some(w) = MAIN_WINDOW.get() {
+        let _ = w.start_dragging();
+    }
+    Json(serde_json::json!({ "ok": true }))
+}
+
 pub fn build_axum_router(state: AppState) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(tower_http::cors::AllowOrigin::predicate(is_trusted_local_origin))
@@ -185,11 +240,19 @@ pub fn build_axum_router(state: AppState) -> Router {
     Router::new()
         .merge(routes::vault::router())
         .merge(routes::media::router())
+        .merge(routes::files::router())
         .merge(routes::quran::router())
+        .merge(routes::tilawa::router())
         .merge(routes::hadith::router())
         .merge(routes::vibevault::router())
         .merge(routes::hub::router())
         .merge(routes::ai::router())
+        .merge(routes::fonts::router())
+        .route("/api/window/state", get(api_window_state))
+        .route("/api/window/minimize", post(api_window_minimize))
+        .route("/api/window/toggle-maximize", post(api_window_toggle_maximize))
+        .route("/api/window/close", post(api_window_close))
+        .route("/api/window/start-dragging", post(api_window_start_dragging))
         .fallback(static_fallback_handler)
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -296,6 +359,7 @@ fn create_main_window(
         .title("جامع المسائل وحافظ الصحابة")
         .inner_size(1380.0, 880.0)
         .min_inner_size(900.0, 620.0)
+        .decorations(false)
         .maximized(true)
         .visible(true)
         .focused(true)
@@ -304,9 +368,12 @@ fn create_main_window(
         .initialization_script("window.__ALJAMI_RUST_DESKTOP__ = true;")
         .build()?;
 
+    let _ = MAIN_WINDOW.set(win.clone());
+
     let hgen = hibernate_gen;
     let hstate = state;
     let win_clone = win.clone();
+    let closing_started = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
 
     win.on_window_event(move |event| match event {
         WindowEvent::Focused(false) => {
@@ -338,7 +405,22 @@ fn create_main_window(
                 "window.__jamiHostDispatch && window.__jamiHostDispatch('resume')",
             );
         }
-        WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => {
+        WindowEvent::CloseRequested { api, .. } => {
+            if !closing_started.swap(true, Ordering::SeqCst) {
+                api.prevent_close();
+                let _ = win_clone.eval(
+                    "window.__jamiHostDispatch && window.__jamiHostDispatch('flush-before-close')",
+                );
+                let hstate_close = hstate.clone();
+                let win_close = win_clone.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(220)).await;
+                    hstate_close.close_all_dbs();
+                    win_close.app_handle().exit(0);
+                });
+            }
+        }
+        WindowEvent::Destroyed => {
             hstate.close_all_dbs();
             win_clone.app_handle().exit(0);
         }

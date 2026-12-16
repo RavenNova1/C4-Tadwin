@@ -105,6 +105,81 @@ pub fn write_persisted_vault_path_pointer(vault_path: &Path) {
     let _ = fs::write(home.join(VAULT_POINTER_FILENAME), trimmed);
 }
 
+pub fn is_cargo_build_dir(dir: &Path) -> bool {
+    let comps: Vec<String> = dir
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+        .collect();
+    for i in 0..comps.len() {
+        if comps[i] == "target" {
+            let next = comps.get(i + 1).map(String::as_str);
+            let next2 = comps.get(i + 2).map(String::as_str);
+            if matches!(next, Some("debug" | "release"))
+                || matches!(next2, Some("debug" | "release" | "deps" | "examples"))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn is_system_install_dir(dir: &Path) -> bool {
+    let norm = dir
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    if cfg!(windows) {
+        if norm.contains("/windows/")
+            || norm.ends_with("/windows")
+            || norm.contains("/program files/")
+            || norm.ends_with("/program files")
+            || norm.contains("/program files (x86)/")
+            || norm.ends_with("/program files (x86)")
+            || norm.contains("/appdata/local/programs/")
+        {
+            return true;
+        }
+    }
+    norm.contains(".app/contents/macos")
+        || norm.starts_with("/usr/")
+        || norm.starts_with("/bin/")
+        || norm.starts_with("/sbin/")
+        || norm.starts_with("/opt/")
+        || norm.starts_with("/system/")
+}
+
+pub fn is_dir_writable(dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    let probe_name = format!(".aljami-write-probe-{}", std::process::id());
+    let probe = dir.join(probe_name);
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+pub fn detect_standalone_exe_vault_dir_from(exe_dir: Option<&Path>) -> Option<PathBuf> {
+    let dir = exe_dir?;
+    let resolved = normalize_win_path(fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()));
+    if is_cargo_build_dir(&resolved) || is_system_install_dir(&resolved) {
+        return None;
+    }
+    if !is_dir_writable(&resolved) {
+        return None;
+    }
+    Some(resolved)
+}
+
 pub fn detect_portable_vault_root() -> Option<PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
@@ -130,8 +205,13 @@ pub fn detect_portable_vault_root() -> Option<PathBuf> {
     None
 }
 
-pub fn resolve_initial_vault_path() -> (PathBuf, &'static str) {
-    if let Ok(env_val) = std::env::var("VAULT_PATH") {
+pub fn resolve_vault_path_with(
+    env_vault: Option<&str>,
+    portable_marker_root: Option<PathBuf>,
+    persisted_pointer: Option<PathBuf>,
+    standalone_exe_dir: Option<PathBuf>,
+) -> (PathBuf, &'static str) {
+    if let Some(env_val) = env_vault {
         let trimmed = env_val.trim();
         if !trimmed.is_empty() {
             let safe = resolve_safe_vault_path(Some(trimmed));
@@ -140,13 +220,29 @@ pub fn resolve_initial_vault_path() -> (PathBuf, &'static str) {
             }
         }
     }
-    if let Some(portable) = detect_portable_vault_root() {
+    if let Some(portable) = portable_marker_root {
         return (portable, "portable");
     }
-    if let Some(pointer) = read_persisted_vault_path_pointer() {
+    if let Some(pointer) = persisted_pointer {
         return (pointer, "persisted");
     }
+    if let Some(exe_dir) = standalone_exe_dir {
+        return (exe_dir, "exe_dir");
+    }
     (get_default_vault_path(), "default")
+}
+
+pub fn resolve_initial_vault_path() -> (PathBuf, &'static str) {
+    let env_val = std::env::var("VAULT_PATH").ok();
+    let exe_parent = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    resolve_vault_path_with(
+        env_val.as_deref(),
+        detect_portable_vault_root(),
+        read_persisted_vault_path_pointer(),
+        detect_standalone_exe_vault_dir_from(exe_parent.as_deref()),
+    )
 }
 
 pub fn ensure_vault_subdirs(vault_path: &Path) -> ApiResult<PathBuf> {
@@ -172,9 +268,9 @@ pub fn initialize_schema(db: &Connection) -> ApiResult<()> {
         PRAGMA synchronous = NORMAL;
         PRAGMA foreign_keys = ON;
         PRAGMA busy_timeout = 5000;
-        PRAGMA cache_size = -2000;
+        PRAGMA cache_size = -8000;
         PRAGMA mmap_size = 0;
-        PRAGMA temp_store = FILE;
+        PRAGMA temp_store = MEMORY;
         PRAGMA wal_autocheckpoint = 400;
 
         CREATE TABLE IF NOT EXISTS masail (
@@ -224,6 +320,10 @@ pub fn initialize_schema(db: &Connection) -> ApiResult<()> {
           title TEXT,
           word_count INTEGER,
           size INTEGER NOT NULL DEFAULT 0,
+          stored_size INTEGER NOT NULL DEFAULT 0,
+          pinned INTEGER NOT NULL DEFAULT 0,
+          base_filename TEXT,
+          content_hash TEXT,
           payload_json TEXT NOT NULL
         );
 
@@ -302,6 +402,27 @@ pub fn initialize_schema(db: &Connection) -> ApiResult<()> {
         .collect();
     if !cols.iter().any(|c| c == "extra_json") {
         db.execute("ALTER TABLE masail ADD COLUMN extra_json TEXT", [])?;
+    }
+    if !cols.iter().any(|c| c == "summary_json") {
+        db.execute("ALTER TABLE masail ADD COLUMN summary_json TEXT", [])?;
+    }
+
+    let mut snap_stmt = db.prepare("PRAGMA table_info(snapshots)")?;
+    let snap_cols: Vec<String> = snap_stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .filter_map(|r| r.ok())
+        .collect();
+    if !snap_cols.iter().any(|c| c == "pinned") {
+        db.execute("ALTER TABLE snapshots ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0", [])?;
+    }
+    if !snap_cols.iter().any(|c| c == "base_filename") {
+        db.execute("ALTER TABLE snapshots ADD COLUMN base_filename TEXT", [])?;
+    }
+    if !snap_cols.iter().any(|c| c == "content_hash") {
+        db.execute("ALTER TABLE snapshots ADD COLUMN content_hash TEXT", [])?;
+    }
+    if !snap_cols.iter().any(|c| c == "stored_size") {
+        db.execute("ALTER TABLE snapshots ADD COLUMN stored_size INTEGER NOT NULL DEFAULT 0", [])?;
     }
     Ok(())
 }
@@ -495,6 +616,8 @@ pub fn set_kv_in_db(db: &Connection, key: &str, value: &Value) -> ApiResult<()> 
     let json_str = serde_json::to_string(value).unwrap_or_else(|_| "null".to_string());
     let stored_val = if key.starts_with("meta_") {
         rusqlite::types::Value::Text(json_str)
+    } else if matches!(key, "misc_data" | "misc_drawings" | "tilawa_data") {
+        crate::db::compression::compress_str_to_sqlite_val_level(&json_str, 15)
     } else {
         crate::db::compression::compress_str_to_sqlite_val(&json_str)
     };
@@ -727,6 +850,7 @@ pub fn default_settings_json(vault_path: &Path) -> Value {
         "mediaDefaultLoop": false,
         "defaultVideoWidth": "full",
         "defaultImageWidth": "full",
+        "defaultPdfOpenMode": "in-app",
         "showMediaSourceBar": true,
         "autoExpandMediaAdvancedTray": false,
         "enableFootnoteHoverPreview": true,
@@ -813,4 +937,59 @@ pub fn merge_settings_in_db(
     }
 
     Ok((exists, out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        detect_standalone_exe_vault_dir_from, is_cargo_build_dir, is_system_install_dir,
+        resolve_vault_path_with,
+    };
+    use std::fs;
+    use std::path::PathBuf;
+
+    #[test]
+    fn standalone_exe_dir_filters_build_and_system_dirs_and_prefers_writable_app_dir() {
+        assert!(is_cargo_build_dir(PathBuf::from(r"C:\repo\src-tauri\target\release").as_path()));
+        assert!(is_cargo_build_dir(PathBuf::from(r"C:\repo\src-tauri\target\debug\deps").as_path()));
+        assert!(is_cargo_build_dir(
+            PathBuf::from(r"C:\repo\src-tauri\target\x86_64-pc-windows-msvc\release").as_path()
+        ));
+        assert!(!is_cargo_build_dir(PathBuf::from(r"C:\Users\Ali\Desktop\JamiApp").as_path()));
+
+        if cfg!(windows) {
+            assert!(is_system_install_dir(PathBuf::from(r"C:\Program Files\AlJami").as_path()));
+            assert!(is_system_install_dir(
+                PathBuf::from(r"C:\Users\Ali\AppData\Local\Programs\AlJami").as_path()
+            ));
+            assert!(!is_system_install_dir(
+                PathBuf::from(r"C:\Users\Ali\Downloads\AlJami").as_path()
+            ));
+        }
+
+        let unique = format!(
+            "aljami_conn_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        let tmp_dir = std::env::temp_dir().join(unique);
+        fs::create_dir_all(&tmp_dir).unwrap();
+
+        let standalone = detect_standalone_exe_vault_dir_from(Some(&tmp_dir));
+        assert!(standalone.is_some());
+
+        let (resolved, source) = resolve_vault_path_with(None, None, None, standalone.clone());
+        assert_eq!(source, "exe_dir");
+        assert_eq!(resolved, standalone.unwrap());
+
+        let (override_env, env_src) =
+            resolve_vault_path_with(Some(tmp_dir.to_string_lossy().as_ref()), None, None, Some(tmp_dir.clone()));
+        assert_eq!(env_src, "env");
+        assert_eq!(override_env, tmp_dir);
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
 }

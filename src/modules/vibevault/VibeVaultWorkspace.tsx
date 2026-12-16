@@ -75,7 +75,6 @@ export const VibeVaultWorkspace: React.FC = () => {
   const persistSettings = useCallback((next: VibeVaultSettings) => {
     try {
       localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(next));
-      localStorage.setItem('vibevault_theme_v1', next.theme);
     } catch {
       // ignore localStorage restrictions
     }

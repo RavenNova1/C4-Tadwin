@@ -1,7 +1,10 @@
 pub mod ai;
+pub mod files;
+pub mod fonts;
 pub mod hadith;
 pub mod hub;
 pub mod media;
 pub mod quran;
+pub mod tilawa;
 pub mod vault;
 pub mod vibevault;

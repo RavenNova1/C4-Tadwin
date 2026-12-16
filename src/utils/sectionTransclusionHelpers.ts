@@ -6,14 +6,20 @@ export interface DocumentSectionSummary {
   level: number;
   previewText: string;
   index: number;
+  toggleId?: string;
 }
 
 export interface SlicedSectionResult {
   found: boolean;
   kind: 'heading' | 'toggle' | 'document';
   sectionTitle: string;
+  toggleId?: string;
   nodes: any[];
   plainText: string;
+}
+
+export function createToggleId(): string {
+  return `tog_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 }
 
 export const MAX_TRANSCLUSION_DEPTH = 3;
@@ -109,18 +115,23 @@ export function extractDocumentSections(doc: any): DocumentSectionSummary[] {
       if (node.type === 'toggle' || node.type === 'toggleBlock') {
         const title = getToggleTitleText(node);
         const body = getToggleBodyNodes(node);
+        const toggleId =
+          typeof node.attrs?.toggleId === 'string' && node.attrs.toggleId.trim()
+            ? node.attrs.toggleId.trim()
+            : undefined;
         if (title) {
           const previewText = body
             .map((b) => collectPlainTextQuick(b).replace(/\s+/g, ' ').trim())
             .filter(Boolean)
             .join(' ')
-            .slice(0, 90);
+            .slice(0, 140);
           sections.push({
             title,
             kind: 'toggle',
             level: 3,
             previewText,
             index: sections.length,
+            ...(toggleId ? { toggleId } : {}),
           });
         }
         visitList(body);
@@ -148,10 +159,15 @@ function sliceHeadingRange(siblings: any[], startIdx: number): any[] {
 }
 
 /**
- * Slices a specific heading (up to the next heading of equal or higher level) or toggle block
- * using diacritic- & hamza-insensitive Arabic matching.
+ * Slices a specific heading (up to the next heading of equal or higher level) or toggle block.
+ * Matches `targetToggleId` first (immune to renames/edits in either toggle), then falls back to
+ * diacritic- & hamza-insensitive Arabic matching on `sectionTitle`.
  */
-export function sliceSectionNodes(doc: any, sectionTitle: string): SlicedSectionResult {
+export function sliceSectionNodes(
+  doc: any,
+  sectionTitle: string,
+  targetToggleId?: string
+): SlicedSectionResult {
   if (!doc || !Array.isArray(doc.content) || doc.content.length === 0) {
     return {
       found: false,
@@ -160,6 +176,36 @@ export function sliceSectionNodes(doc: any, sectionTitle: string): SlicedSection
       nodes: [],
       plainText: '',
     };
+  }
+
+  const cleanToggleId = (targetToggleId || '').trim();
+  if (cleanToggleId) {
+    const searchById = (nodes: any[]): { title: string; body: any[] } | null => {
+      for (const node of nodes) {
+        if (!node) continue;
+        if (node.type === 'toggle' || node.type === 'toggleBlock') {
+          const nid = typeof node.attrs?.toggleId === 'string' ? node.attrs.toggleId.trim() : '';
+          const body = getToggleBodyNodes(node);
+          if (nid === cleanToggleId) {
+            return { title: getToggleTitleText(node), body };
+          }
+          const nested = searchById(body);
+          if (nested) return nested;
+        }
+      }
+      return null;
+    };
+    const idHit = searchById(doc.content);
+    if (idHit) {
+      return {
+        found: true,
+        kind: 'toggle',
+        sectionTitle: idHit.title || sectionTitle,
+        toggleId: cleanToggleId,
+        nodes: idHit.body,
+        plainText: idHit.body.map(collectPlainTextQuick).join('\n').trim(),
+      };
+    }
   }
 
   const targetNorm = normalizeArabicForLink(sectionTitle || '');
@@ -174,7 +220,9 @@ export function sliceSectionNodes(doc: any, sectionTitle: string): SlicedSection
     };
   }
 
-  const searchInList = (nodes: any[]): { kind: 'heading' | 'toggle'; sliced: any[] } | null => {
+  const searchInList = (
+    nodes: any[]
+  ): { kind: 'heading' | 'toggle'; sliced: any[]; toggleId?: string; matchedTitle?: string } | null => {
     for (let i = 0; i < nodes.length; i += 1) {
       const node = nodes[i];
       if (!node) continue;
@@ -182,7 +230,7 @@ export function sliceSectionNodes(doc: any, sectionTitle: string): SlicedSection
       if (node.type === 'heading') {
         const title = collectPlainTextQuick(node).replace(/\s+/g, ' ').trim();
         if (normalizeArabicForLink(title) === targetNorm) {
-          return { kind: 'heading', sliced: sliceHeadingRange(nodes, i) };
+          return { kind: 'heading', sliced: sliceHeadingRange(nodes, i), matchedTitle: title };
         }
       }
 
@@ -190,7 +238,8 @@ export function sliceSectionNodes(doc: any, sectionTitle: string): SlicedSection
         const tTitle = getToggleTitleText(node);
         const body = getToggleBodyNodes(node);
         if (normalizeArabicForLink(tTitle) === targetNorm) {
-          return { kind: 'toggle', sliced: body };
+          const nid = typeof node.attrs?.toggleId === 'string' ? node.attrs.toggleId.trim() : undefined;
+          return { kind: 'toggle', sliced: body, toggleId: nid || undefined, matchedTitle: tTitle };
         }
         const nested = searchInList(body);
         if (nested) return nested;
@@ -204,7 +253,8 @@ export function sliceSectionNodes(doc: any, sectionTitle: string): SlicedSection
     return {
       found: true,
       kind: exactHit.kind,
-      sectionTitle,
+      sectionTitle: exactHit.matchedTitle || sectionTitle,
+      ...(exactHit.toggleId ? { toggleId: exactHit.toggleId } : {}),
       nodes: exactHit.sliced,
       plainText: exactHit.sliced.map(collectPlainTextQuick).join('\n').trim(),
     };
@@ -226,6 +276,8 @@ export interface LinkableBlockItem {
   shortLabel: string;
   sectionContext?: string;
   level?: number;
+  toggleId?: string;
+  bodyPreview?: string;
 }
 
 export interface BlockContextPreview {
@@ -260,7 +312,7 @@ export function extractLinkableBlocks(doc: any, maxBlocks = 200): LinkableBlockI
   const pushBlock = (
     kind: LinkableBlockItem['kind'],
     rawText: string,
-    extra?: { level?: number; sectionContext?: string }
+    extra?: { level?: number; sectionContext?: string; toggleId?: string; bodyPreview?: string }
   ) => {
     if (items.length >= maxBlocks) return;
     const text = rawText.replace(/\s+/g, ' ').trim();
@@ -272,6 +324,8 @@ export function extractLinkableBlocks(doc: any, maxBlocks = 200): LinkableBlockI
       shortLabel: buildShortBlockLabel(text, 48),
       sectionContext: extra?.sectionContext || currentSection || undefined,
       level: extra?.level,
+      ...(extra?.toggleId ? { toggleId: extra.toggleId } : {}),
+      ...(extra?.bodyPreview ? { bodyPreview: extra.bodyPreview } : {}),
     });
   };
 
@@ -291,8 +345,21 @@ export function extractLinkableBlocks(doc: any, maxBlocks = 200): LinkableBlockI
       if (node.type === 'toggle' || node.type === 'toggleBlock') {
         const title = getToggleTitleText(node);
         const body = getToggleBodyNodes(node);
+        const toggleId =
+          typeof node.attrs?.toggleId === 'string' && node.attrs.toggleId.trim()
+            ? node.attrs.toggleId.trim()
+            : undefined;
+        const bodyPreview = body
+          .map((b) => collectPlainTextQuick(b).replace(/\s+/g, ' ').trim())
+          .filter(Boolean)
+          .join(' ')
+          .slice(0, 140);
         if (title) {
-          pushBlock('toggle', title, { sectionContext: currentSection || undefined });
+          pushBlock('toggle', title, {
+            sectionContext: currentSection || undefined,
+            toggleId,
+            bodyPreview: bodyPreview || undefined,
+          });
         }
         visit(body);
         continue;
@@ -316,6 +383,12 @@ export function extractLinkableBlocks(doc: any, maxBlocks = 200): LinkableBlockI
           if (items.length >= maxBlocks) break;
           pushBlock('listItem', collectPlainTextQuick(li));
         }
+        continue;
+      }
+      if (node.type === 'externalFile') {
+        const title = String(node.attrs?.displayName || node.attrs?.fileName || '').trim();
+        const pagePart = node.attrs?.targetPage ? ` (ص ${node.attrs.targetPage})` : '';
+        if (title) pushBlock('paragraph', `📎 ${title}${pagePart}`);
         continue;
       }
       if (node.type === 'paragraph') {
@@ -343,12 +416,14 @@ export function extractBlockContextPreview(
     targetLabel?: string;
     targetBlockIndex?: number;
     targetBlockText?: string;
+    targetToggleId?: string;
   }
 ): BlockContextPreview | null {
   if (!doc || !Array.isArray(doc.content)) return null;
   const blocks = extractLinkableBlocks(doc, 300);
   if (blocks.length === 0) return null;
 
+  const cleanToggleId = (opts.targetToggleId || '').trim();
   const targetQuery = normalizeArabicForLink(opts.targetBlockText || opts.targetLabel || '');
   const idxHint =
     typeof opts.targetBlockIndex === 'number' && Number.isFinite(opts.targetBlockIndex)
@@ -357,7 +432,11 @@ export function extractBlockContextPreview(
 
   let matchedIdx = -1;
 
-  if (idxHint >= 0 && idxHint < blocks.length && targetQuery) {
+  if (cleanToggleId) {
+    matchedIdx = blocks.findIndex((b) => b.toggleId === cleanToggleId);
+  }
+
+  if (matchedIdx === -1 && idxHint >= 0 && idxHint < blocks.length && targetQuery) {
     const candidateNorm = normalizeArabicForLink(blocks[idxHint].text);
     if (candidateNorm === targetQuery || candidateNorm.includes(targetQuery) || targetQuery.includes(candidateNorm)) {
       matchedIdx = idxHint;
@@ -383,10 +462,107 @@ export function extractBlockContextPreview(
   return {
     matchedLine: hit.text,
     beforeLine: matchedIdx > 0 ? blocks[matchedIdx - 1].text : undefined,
-    afterLine: matchedIdx + 1 < blocks.length ? blocks[matchedIdx + 1].text : undefined,
+    afterLine: hit.bodyPreview || (matchedIdx + 1 < blocks.length ? blocks[matchedIdx + 1].text : undefined),
     sectionTitle: hit.sectionContext,
     kind: hit.kind,
   };
+}
+
+export interface DocMatchFingerprints {
+  toggleIds: Set<string>;
+  normalizedTexts: Set<string>;
+}
+
+/**
+ * Extracts normalized block/toggle fingerprints from a document so target Masail blocks/sections
+ * that match the current document can be highlighted directly inside the citation picker.
+ */
+export function collectDocMatchFingerprints(doc: any): DocMatchFingerprints {
+  const toggleIds = new Set<string>();
+  const normalizedTexts = new Set<string>();
+  if (!doc || !Array.isArray(doc.content)) {
+    return { toggleIds, normalizedTexts };
+  }
+  const blocks = extractLinkableBlocks(doc, 300);
+  for (const b of blocks) {
+    if (b.toggleId) toggleIds.add(b.toggleId);
+    const norm = normalizeArabicForLink(b.text);
+    if (norm.length >= 4) normalizedTexts.add(norm);
+  }
+  return { toggleIds, normalizedTexts };
+}
+
+export interface CrossMasalaToggleMatch {
+  masalaId: string;
+  masalaTitle: string;
+  toggleId?: string;
+  toggleTitle: string;
+  matchReason: 'toggle_id' | 'exact_content';
+}
+
+/**
+ * Finds toggles in OTHER active Masail matching a given toggle either by shared `toggleId`
+ * (survives edits & renames on either side) or by normalized title + body text equality.
+ */
+export function findCrossMasalaToggleMatches(params: {
+  toggleId?: string;
+  toggleTitle: string;
+  toggleBodyText?: string;
+  currentMasalaId: string;
+  masail: Array<{ id: string; title: string; isDeleted?: boolean; isArchived?: boolean; content?: any }>;
+  getDoc?: (masalaId: string) => any;
+}): CrossMasalaToggleMatch[] {
+  const { toggleId, toggleTitle, toggleBodyText = '', currentMasalaId, masail, getDoc } = params;
+  const cleanId = (toggleId || '').trim();
+  const normTitle = normalizeArabicForLink(toggleTitle || '');
+  const normBody = normalizeArabicForLink(toggleBodyText || '');
+  if (!cleanId && normTitle.length < 3) return [];
+
+  const results: CrossMasalaToggleMatch[] = [];
+  const seenMasail = new Set<string>();
+
+  for (const m of masail) {
+    if (!m || m.id === currentMasalaId || m.isDeleted || m.isArchived || seenMasail.has(m.id)) continue;
+    const doc = m.content || getDoc?.(m.id);
+    if (!doc || !Array.isArray(doc.content)) continue;
+
+    const secs = extractDocumentSections(doc);
+    let hit: { title: string; toggleId?: string; reason: 'toggle_id' | 'exact_content' } | null = null;
+
+    if (cleanId) {
+      const byId = secs.find((s) => s.kind === 'toggle' && s.toggleId === cleanId);
+      if (byId) {
+        hit = { title: byId.title, toggleId: byId.toggleId, reason: 'toggle_id' };
+      }
+    }
+
+    if (!hit && normTitle.length >= 3) {
+      const byTitle = secs.find((s) => {
+        if (s.kind !== 'toggle') return false;
+        if (normalizeArabicForLink(s.title) !== normTitle) return false;
+        if (!normBody) return true;
+        const otherBodyNorm = normalizeArabicForLink(s.previewText || '');
+        if (!otherBodyNorm) return true;
+        return otherBodyNorm.startsWith(normBody.slice(0, 40)) || normBody.startsWith(otherBodyNorm.slice(0, 40));
+      });
+      if (byTitle) {
+        hit = { title: byTitle.title, toggleId: byTitle.toggleId, reason: 'exact_content' };
+      }
+    }
+
+    if (hit) {
+      seenMasail.add(m.id);
+      results.push({
+        masalaId: m.id,
+        masalaTitle: m.title || 'مسألة',
+        toggleId: hit.toggleId,
+        toggleTitle: hit.title,
+        matchReason: hit.reason,
+      });
+    }
+  }
+
+  return results;
 }
 
 /**

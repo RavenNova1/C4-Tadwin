@@ -11,6 +11,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { useEditorWorkspace, masalaQuickPeekCache } from './EditorWorkspaceContext';
+import { useEditorSettings } from './EditorSettingsContext';
 import { vaultService } from '../../services/vaultService';
 import { Masala } from '../../types';
 import {
@@ -262,6 +263,7 @@ const TranscludedBlockView: React.FC<{
           masalaId={String(node.attrs?.masalaId || '')}
           masalaTitle={String(node.attrs?.masalaTitle || '')}
           sectionTitle={String(node.attrs?.sectionTitle || '')}
+          targetToggleId={String(node.attrs?.targetToggleId || '')}
         />
       );
     default:
@@ -282,10 +284,11 @@ const EmbeddedNestedTransclusion: React.FC<{
   masalaId: string;
   masalaTitle: string;
   sectionTitle: string;
-}> = ({ masalaId, masalaTitle, sectionTitle }) => {
+  targetToggleId?: string;
+}> = ({ masalaId, masalaTitle, sectionTitle, targetToggleId }) => {
   const stack = useContext(TransclusionStackContext);
   const { masail, onOpenMasala } = useEditorWorkspace();
-  const canDescend = canDescendTransclusion(stack, masalaId, sectionTitle);
+  const canDescend = canDescendTransclusion(stack, masalaId, targetToggleId || sectionTitle);
 
   if (!canDescend) {
     return (
@@ -297,14 +300,14 @@ const EmbeddedNestedTransclusion: React.FC<{
   }
 
   const target = masail.find((m) => m.id === masalaId) || masalaQuickPeekCache.get(masalaId);
-  const sliced = target?.content ? sliceSectionNodes(target.content, sectionTitle) : null;
-  const nextStack = [...stack, makeTransclusionCycleKey(masalaId, sectionTitle)];
+  const sliced = target?.content ? sliceSectionNodes(target.content, sectionTitle, targetToggleId) : null;
+  const nextStack = [...stack, makeTransclusionCycleKey(masalaId, targetToggleId || sectionTitle)];
 
   return (
     <TransclusionStackContext.Provider value={nextStack}>
-      <div className="my-2 pr-3 border-r-2 border-teal-500/70 bg-white/70 rounded-lg p-2 text-xs">
+      <div className="my-2 pr-3 border-r-2 border-teal-500/55 bg-[#FAF9F6]/70 rounded-lg p-2.5 text-xs">
         <div className="font-bold text-teal-800 mb-1">
-          📑 {masalaTitle} {sectionTitle ? `› ${sectionTitle}` : ''}
+          {masalaTitle} {sliced?.sectionTitle || sectionTitle ? `‹ ${sliced?.sectionTitle || sectionTitle}` : ''}
         </div>
         {sliced?.found ? (
           sliced.nodes.map((n, i) => (
@@ -320,11 +323,14 @@ const EmbeddedNestedTransclusion: React.FC<{
 
 const SectionTransclusionView: React.FC<any> = ({ node, updateAttributes, selected }) => {
   const stack = useContext(TransclusionStackContext);
+  const editorSettings = useEditorSettings();
+  const isReadingMode = Boolean(editorSettings?.__isReadingMode);
   const { currentMasalaId, masail, onOpenMasala, onOpenInSplitView } = useEditorWorkspace();
 
   const masalaId: string = String(node.attrs?.masalaId || '');
   const fallbackTitle: string = String(node.attrs?.masalaTitle || 'مسألة');
   const sectionTitle: string = String(node.attrs?.sectionTitle || '');
+  const targetToggleId: string = String(node.attrs?.targetToggleId || '');
   const collapsed: boolean = Boolean(node.attrs?.collapsed);
 
   const [fetchedDoc, setFetchedDoc] = useState<Masala | null>(null);
@@ -404,35 +410,38 @@ const SectionTransclusionView: React.FC<any> = ({ node, updateAttributes, select
     () => (stack.length === 0 && currentMasalaId ? [makeTransclusionCycleKey(currentMasalaId, '')] : stack),
     [stack, currentMasalaId]
   );
+  const cycleKeyTarget = targetToggleId || sectionTitle;
   const selfLoop =
-    masalaId === currentMasalaId && normalizeTitleSafe(sectionTitle) === '';
-  const cycleAllowed = !selfLoop && canDescendTransclusion(rootStack, masalaId, sectionTitle);
+    masalaId === currentMasalaId && normalizeTitleSafe(cycleKeyTarget) === '';
+  const cycleAllowed = !selfLoop && canDescendTransclusion(rootStack, masalaId, cycleKeyTarget);
 
   const sliced = useMemo(() => {
     if (!effectiveSource?.content || !cycleAllowed) return null;
-    return sliceSectionNodes(effectiveSource.content, sectionTitle);
-  }, [effectiveSource?.content, sectionTitle, cycleAllowed]);
+    return sliceSectionNodes(effectiveSource.content, sectionTitle, targetToggleId);
+  }, [effectiveSource?.content, sectionTitle, targetToggleId, cycleAllowed]);
+
+  const liveSectionDisplayTitle = sliced?.found && sliced.sectionTitle ? sliced.sectionTitle : sectionTitle;
 
   const handleOpenSource = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
     if (!masalaId || !onOpenMasala) return;
-    if (sectionTitle) {
+    if (liveSectionDisplayTitle) {
       (window as any).__aljamiPendingMatchJump = {
         masalaId,
-        query: sectionTitle,
+        query: liveSectionDisplayTitle,
         ts: Date.now(),
       };
       window.dispatchEvent(
-        new CustomEvent('jami-jump-to-match', { detail: { masalaId, query: sectionTitle } })
+        new CustomEvent('jami-jump-to-match', { detail: { masalaId, query: liveSectionDisplayTitle } })
       );
     }
     onOpenMasala(masalaId);
   };
 
   const nextStack = useMemo(
-    () => [...rootStack, makeTransclusionCycleKey(masalaId, sectionTitle)],
-    [rootStack, masalaId, sectionTitle]
+    () => [...rootStack, makeTransclusionCycleKey(masalaId, cycleKeyTarget)],
+    [rootStack, masalaId, cycleKeyTarget]
   );
 
   return (
@@ -442,48 +451,53 @@ const SectionTransclusionView: React.FC<any> = ({ node, updateAttributes, select
       dir="rtl"
       data-testid="section-transclusion-card"
       data-masala-id={masalaId}
-      data-section-title={sectionTitle}
-      className={`my-3 rounded-xl border border-stone-200/90 border-r-[3px] border-r-teal-600/80 bg-[#FAF9F6]/90 overflow-hidden select-text transition-shadow ${
-        selected ? 'ring-2 ring-teal-500/40 shadow-sm' : 'shadow-[0_1px_2px_rgba(28,25,23,0.03)]'
+      data-section-title={liveSectionDisplayTitle}
+      className={`group my-3 rounded-xl border border-stone-200/65 border-r-[2.5px] border-r-teal-700/50 bg-[#FAF9F6]/65 overflow-hidden select-text transition-colors ${
+        selected ? 'ring-1 ring-teal-500/45 bg-[#F4F8F7]/80' : ''
       }`}
     >
-      {/* Compact Header Ribbon */}
+      {/* Calm Lightweight Source Ribbon */}
       <div
         contentEditable={false}
-        className="px-3 py-1.5 bg-stone-100/75 border-b border-stone-200/70 flex items-center justify-between gap-2 select-none"
+        className="px-3.5 py-1.5 border-b border-stone-200/45 flex items-center justify-between gap-2 select-none"
       >
         <button
           type="button"
           onClick={() => updateAttributes({ collapsed: !collapsed })}
-          className="flex items-center gap-1.5 min-w-0 text-right cursor-pointer group"
+          className="flex items-center gap-1.5 min-w-0 text-right cursor-pointer"
         >
           {collapsed ? (
-            <ChevronLeft className="w-3.5 h-3.5 text-stone-400 group-hover:text-teal-700 shrink-0" />
+            <ChevronLeft className="w-3.5 h-3.5 text-stone-400 shrink-0" />
           ) : (
-            <ChevronDown className="w-3.5 h-3.5 text-stone-400 group-hover:text-teal-700 shrink-0" />
+            <ChevronDown className="w-3.5 h-3.5 text-stone-400 shrink-0" />
           )}
-          <Layers className="w-3.5 h-3.5 text-teal-700 shrink-0" />
-          <span className="text-xs font-bold text-teal-900 truncate">{displayMasalaTitle}</span>
-          {sectionTitle && (
+          <Layers className="w-3 h-3 text-teal-700/80 shrink-0" />
+          <span className="text-[11.5px] font-bold text-teal-900 truncate">{displayMasalaTitle}</span>
+          {liveSectionDisplayTitle && (
             <>
-              <span className="text-stone-300 text-xs shrink-0">›</span>
-              <span className="text-xs font-semibold text-stone-700 truncate">{sectionTitle}</span>
+              <span className="text-stone-300 text-xs shrink-0">‹</span>
+              <span className="text-[11.5px] font-semibold text-stone-600 truncate">
+                {liveSectionDisplayTitle}
+              </span>
             </>
           )}
         </button>
 
-        <div className="flex items-center gap-1 shrink-0">
-          <span className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-teal-50 border border-teal-200/70 text-teal-700 text-[10px] font-semibold">
-            مزامنة حية
-          </span>
-          <button
-            type="button"
-            onClick={() => void loadSource(true)}
-            title="تحديث من المصدر"
-            className="p-1 rounded hover:bg-stone-200/70 text-stone-400 hover:text-stone-700 cursor-pointer"
-          >
-            <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
-          </button>
+        <div
+          className={`flex items-center gap-1 shrink-0 transition-opacity ${
+            isReadingMode ? 'opacity-65 hover:opacity-100' : 'opacity-0 group-hover:opacity-100'
+          }`}
+        >
+          {!isReadingMode && (
+            <button
+              type="button"
+              onClick={() => void loadSource(true)}
+              title="تحديث من المصدر"
+              className="p-1 rounded hover:bg-stone-200/60 text-stone-400 hover:text-stone-700 cursor-pointer"
+            >
+              <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          )}
           {onOpenInSplitView && masalaId && (
             <button
               type="button"
@@ -501,7 +515,7 @@ const SectionTransclusionView: React.FC<any> = ({ node, updateAttributes, select
             type="button"
             onClick={handleOpenSource}
             title="الانتقال إلى الموضع في المسألة المصدر"
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-stone-200 hover:border-teal-400 hover:text-teal-800 text-stone-600 text-[10.5px] font-bold cursor-pointer"
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/80 border border-stone-200/80 hover:border-teal-400 hover:text-teal-800 text-stone-600 text-[10.5px] font-bold cursor-pointer"
           >
             <span>فتح</span>
             <ExternalLink className="w-2.5 h-2.5" />
@@ -571,6 +585,12 @@ export const SectionTransclusion = Node.create({
         default: '',
         parseHTML: (el) => el.getAttribute('data-section-title') || '',
         renderHTML: (attrs) => ({ 'data-section-title': attrs.sectionTitle || '' }),
+      },
+      targetToggleId: {
+        default: '',
+        parseHTML: (el) => el.getAttribute('data-target-toggle-id') || '',
+        renderHTML: (attrs) =>
+          attrs.targetToggleId ? { 'data-target-toggle-id': attrs.targetToggleId } : {},
       },
       collapsed: {
         default: false,

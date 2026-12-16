@@ -660,6 +660,16 @@ function nodeToMd(node: any, state: MdRenderState, toggleDepth = 0): string {
       if (caption) parts.push(`> *${caption}*`);
       return `\n${parts.join('\n')}\n\n`;
     }
+    case 'externalFile': {
+      const title = String(node.attrs?.displayName || node.attrs?.fileName || 'ملف خارجي');
+      const pathStr = String(node.attrs?.filePath || '');
+      const page = node.attrs?.targetPage ? ` (ص ${node.attrs.targetPage})` : '';
+      const note = typeof node.attrs?.note === 'string' ? node.attrs.note.trim() : '';
+      const parts = [`> 📎 **ملف مرتبط:** ${title}${page}`];
+      if (note) parts.push(`> ${note}`);
+      if (pathStr) parts.push(`> \`${pathStr}\``);
+      return `\n${parts.join('\n')}\n\n`;
+    }
     case 'linkMention': {
       const title = node.attrs?.title || node.attrs?.url || 'رابط';
       const url = node.attrs?.url || '';
@@ -1071,6 +1081,17 @@ function nodeToHtml(node: any, state: HtmlRenderState): string {
         caption
           ? `<div style="margin-top:6px;padding-top:6px;border-top:1px solid #F3F4F6;font-size:0.82em;color:#78716C;">${escapeHtml(caption)}</div>`
           : ''
+      }</div>`;
+    }
+    case 'externalFile': {
+      const title = escapeHtml(node.attrs?.displayName || node.attrs?.fileName || 'ملف خارجي');
+      const pathText = escapeHtml(String(node.attrs?.filePath || ''));
+      const page = node.attrs?.targetPage ? ` — صفحة ${Number(node.attrs.targetPage)}` : '';
+      const note = typeof node.attrs?.note === 'string' ? node.attrs.note.trim() : '';
+      return `<div style="margin:1.2em 0;padding:12px 16px;background:#FAF9F6;border:1px solid #E7E5E4;border-right:4px solid #BE123C;border-radius:10px;font-size:0.92em;color:#1F2937;"><div>📎 <strong>${title}</strong>${escapeHtml(page)}</div>${
+        note ? `<div style="margin-top:4px;font-size:0.86em;color:#4B5563;">${escapeHtml(note)}</div>` : ''
+      }${
+        pathText ? `<div dir="ltr" style="margin-top:5px;font-size:0.76em;color:#6B7280;font-family:monospace;word-break:break-all;">${pathText}</div>` : ''
       }</div>`;
     }
     case 'linkMention': {

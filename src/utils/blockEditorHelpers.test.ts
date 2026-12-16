@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Schema } from '@tiptap/pm/model';
-import { EditorState } from '@tiptap/pm/state';
+import { EditorState, TextSelection } from '@tiptap/pm/state';
+import { resolveScopedSelectAllSelection } from './editorHelpers.ts';
 import {
   collectVisibleBlocks,
   computeReorderedIndex,
@@ -225,4 +226,72 @@ test('liftBlockOutOfToggleAtPos and deleteBlockAtPos keep non-empty toggleBody',
   const bodyAfterDelete = edDelete.state.doc.child(0).child(1);
   assert.equal(bodyAfterDelete.childCount, 1);
   assert.equal(bodyAfterDelete.child(0).type.name, 'paragraph');
+});
+
+test('progressive Ctrl+A selects only inside active toggleBody first, then expands outward', () => {
+  const schema = createToggleTestSchema();
+  const doc = schema.node('doc', null, [
+    schema.node('paragraph', null, [schema.text('خارج القائمة أعلى')]),
+    schema.node('toggle', { open: true, title: 'المطوية الكبرى' }, [
+      schema.node('toggleTitle', null, [schema.text('المطوية الكبرى')]),
+      schema.node('toggleBody', null, [
+        schema.node('paragraph', null, [schema.text('سطر تمهيدي في الكبرى')]),
+        schema.node('toggle', { open: true, title: 'المطوية الفرعية' }, [
+          schema.node('toggleTitle', null, [schema.text('المطوية الفرعية')]),
+          schema.node('toggleBody', null, [
+            schema.node('paragraph', null, [schema.text('داخل الفرعية ١')]),
+            schema.node('paragraph', null, [schema.text('داخل الفرعية ٢')]),
+          ]),
+        ]),
+      ]),
+    ]),
+    schema.node('paragraph', null, [schema.text('خارج القائمة أسفل')]),
+  ]);
+
+  let innerTargetPos = 0;
+  doc.descendants((node, pos) => {
+    if (node.isText && node.text === 'داخل الفرعية ١') {
+      innerTargetPos = pos + 2;
+      return false;
+    }
+    return true;
+  });
+  assert.ok(innerTargetPos > 0);
+
+  const state1 = EditorState.create({
+    doc,
+    selection: TextSelection.create(doc, innerTargetPos),
+  });
+
+  // 1st Ctrl+A -> selects ONLY inner toggleBody
+  const scoped1 = resolveScopedSelectAllSelection(state1, ($a, $b) =>
+    TextSelection.between($a, $b, 1)
+  );
+  assert.ok(scoped1);
+  const selected1 = doc.textBetween(scoped1.from, scoped1.to, '\n');
+  assert.equal(selected1, 'داخل الفرعية ١\nداخل الفرعية ٢');
+
+  // 2nd Ctrl+A -> expands to outer toggleBody ONLY (still excludes outer doc paragraphs)
+  const state2 = state1.apply(state1.tr.setSelection(scoped1));
+  const scoped2 = resolveScopedSelectAllSelection(state2, ($a, $b) =>
+    TextSelection.between($a, $b, 1)
+  );
+  assert.ok(scoped2);
+  const selected2 = doc.textBetween(scoped2.from, scoped2.to, '\n');
+  assert.ok(selected2.includes('سطر تمهيدي في الكبرى'));
+  assert.equal(selected2.includes('خارج القائمة'), false);
+
+  // Deleting inside inner toggleBody keeps both toggles and titles completely intact!
+  const afterDelete = state1.apply(state1.tr.setSelection(scoped1).deleteSelection());
+  assert.equal(afterDelete.doc.child(0).textContent, 'خارج القائمة أعلى');
+  assert.equal(afterDelete.doc.child(1).type.name, 'toggle');
+  assert.equal(afterDelete.doc.child(1).child(0).textContent, 'المطوية الكبرى');
+  assert.equal(afterDelete.doc.child(2).textContent, 'خارج القائمة أسفل');
+
+  // 3rd Ctrl+A -> returns null so ProseMirror selects full document
+  const state3 = state2.apply(state2.tr.setSelection(scoped2));
+  const scoped3 = resolveScopedSelectAllSelection(state3, ($a, $b) =>
+    TextSelection.between($a, $b, 1)
+  );
+  assert.equal(scoped3, null);
 });

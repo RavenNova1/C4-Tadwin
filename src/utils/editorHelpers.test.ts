@@ -476,6 +476,16 @@ test('quick ink color & shortcut helpers handle Arabic layouts, validation, and 
   assert.equal(areAllSelectedTextRunsColored(mixedColored, 1, 12, '#841313'), false);
 });
 
+test('cleanPastedHtml preserves toggle details/summary/toggle-body structure and data-toggle-id', () => {
+  const rawCopiedToggle =
+    '<!--StartFragment--><details data-type="toggle" data-toggle-id="tog_keep_1" data-toggle-title="الأصل" data-open="true" open="" class="toggle-block my-1"><summary data-type="toggle-title" class="cursor-pointer font-semibold">الأصل</summary><div data-type="toggle-body" data-toggle-body="true" class="toggle-body-wrap"><div class="toggle-body-inner"><div class="toggle-indent-rail"><div class="toggle-content text-gray-800"><p>المتن الداخلي الأول</p><p>المتن الداخلي الثاني</p></div></div></div></div></details><!--EndFragment-->';
+  const cleaned = cleanPastedHtml(rawCopiedToggle);
+  assert.ok(cleaned.includes('data-toggle-id="tog_keep_1"'));
+  assert.ok(cleaned.includes('data-type="toggle-body"'));
+  assert.ok(cleaned.includes('class="toggle-content text-gray-800"'));
+  assert.ok(cleaned.includes('<p>المتن الداخلي الأول</p><p>المتن الداخلي الثاني</p>'));
+});
+
 
 
 

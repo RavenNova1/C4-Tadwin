@@ -24,6 +24,7 @@ import {
   Timer,
   Calendar,
   Layers,
+  Paperclip,
 } from 'lucide-react';
 import { clampFloatingPosition, filterSlashCommands } from '../../utils/editorHelpers';
 
@@ -38,6 +39,7 @@ interface SlashCommandMenuProps {
   onTriggerImageUpload: () => void;
   onTriggerAudioUpload?: () => void;
   onTriggerVideoUpload?: () => void;
+  onTriggerExternalFileInsert?: () => void;
   onTriggerLinkInsert?: () => void;
   onTriggerEmbedInsert?: () => void;
   onTriggerBookmarkInsert?: () => void;
@@ -59,6 +61,7 @@ export const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
   onTriggerImageUpload,
   onTriggerAudioUpload,
   onTriggerVideoUpload,
+  onTriggerExternalFileInsert,
   onTriggerLinkInsert,
   onTriggerEmbedInsert,
   onTriggerBookmarkInsert,
@@ -374,6 +377,17 @@ export const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
       icon: Globe,
       action: () => {
         if (onTriggerBookmarkInsert) onTriggerBookmarkInsert();
+      },
+    },
+    {
+      id: 'file',
+      aliases: ['file', 'pdf', 'attach', 'ملف', 'كتاب', 'مستند'],
+      keywords: 'ملف كتاب مستند pdf docx epub ربط ملف خارجي file attach',
+      title: 'ربط ملف أو كتاب PDF (/file · \\ملف)',
+      description: 'إنشاء زر أنيق يفتح الملف أو كتاب PDF مباشرة من مساره دون أخذ نسخة',
+      icon: Paperclip,
+      action: () => {
+        if (onTriggerExternalFileInsert) onTriggerExternalFileInsert();
       },
     },
     {

@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import { AppSettings } from '../types';
 import {
   clearTransientLocalStorageCache,
+  CURRENT_MAIN_TAB_ORDER_VERSION,
   DEFAULT_MAIN_TAB_ORDER,
   estimateReadingMinutes,
   matchesSettingsTab,
   mergeAppSettings,
+  migrateMainTabOrderSettings,
   normalizeSearchText,
   parseImportedSettingsJson,
   reconcileDiskAndLocalSettings,
@@ -278,11 +280,32 @@ test('sanitizeMainTabOrder deduplicates, strips unknown/legacy IDs, and preserve
   assert.deepEqual(sanitizeMainTabOrder(['vibevault', 'graph', 'jami3', 'vibevault', 'unknown_tab']), [
     'vibevault',
     'jami3',
-    'hadith',
-    'quran',
     'sahabah',
+    'quran',
+    'tilawa',
     'bookmarks',
+    'hadith',
+    'misc',
   ]);
+});
+
+test('migrateMainTabOrderSettings upgrades legacy orders once and places misc right after vibevault', () => {
+  const legacy: AppSettings = {
+    ...BASE_DEFAULTS,
+    mainTabOrder: ['jami3', 'sahabah', 'quran', 'bookmarks', 'vibevault', 'hadith'],
+  };
+  const first = migrateMainTabOrderSettings(legacy);
+  assert.equal(first.migrated, true);
+  assert.equal(first.settings.mainTabOrderVersion, CURRENT_MAIN_TAB_ORDER_VERSION);
+  assert.deepEqual(first.settings.mainTabOrder, [...DEFAULT_MAIN_TAB_ORDER]);
+
+  const customAfterMigrate: AppSettings = {
+    ...first.settings,
+    mainTabOrder: ['jami3', 'vibevault', 'misc', 'sahabah', 'quran', 'tilawa', 'bookmarks', 'hadith'],
+  };
+  const second = migrateMainTabOrderSettings(customAfterMigrate);
+  assert.equal(second.migrated, false);
+  assert.deepEqual(second.settings.mainTabOrder, customAfterMigrate.mainTabOrder);
 });
 
 test('reorderMainTabs moves tabs before/after targets cleanly', () => {
@@ -291,7 +314,7 @@ test('reorderMainTabs moves tabs before/after targets cleanly', () => {
   assert.equal(movedBefore[0], 'quran');
   assert.equal(movedBefore[1], 'jami3');
 
-  const movedAfter = reorderMainTabs(initial, 'jami3', 'vibevault', 'after');
+  const movedAfter = reorderMainTabs(initial, 'jami3', initial[initial.length - 1], 'after');
   assert.equal(movedAfter[movedAfter.length - 1], 'jami3');
 
   // Self-drop is a safe no-op
@@ -317,6 +340,9 @@ test('clearTransientLocalStorageCache preserves all user preference keys and onl
     ['vibevault_settings_v2', '{"fontSize":14}'],
     ['sahabah_ui_state', '{"tab":"all"}'],
     ['tabiin_ui_state', '{"tab":"all"}'],
+    ['jami_global_draft_doc_v1', '{"doc":{"type":"doc"}}'],
+    ['aljami_hadith_font_size_v1', '20'],
+    ['aljami_pdf_reader_tone_v1', 'sepia'],
     ['aljami_bookmarks_data_v1', '{"cached":true}'],
     ['transient_preview_cache', 'stale'],
     ['temp_search_snapshot', '123'],
@@ -349,8 +375,17 @@ test('clearTransientLocalStorageCache preserves all user preference keys and onl
   assert.equal(store.has('vibevault_settings_v2'), true);
   assert.equal(store.has('sahabah_ui_state'), true);
   assert.equal(store.has('tabiin_ui_state'), true);
+  assert.equal(store.has('jami_global_draft_doc_v1'), true);
+  assert.equal(store.has('aljami_hadith_font_size_v1'), true);
+  assert.equal(store.has('aljami_pdf_reader_tone_v1'), true);
   assert.equal(store.has('aljami_bookmarks_data_v1'), false);
   assert.equal(store.has('transient_preview_cache'), false);
+
+  const exportedJson = serializeSettingsForExport({
+    ...BASE_DEFAULTS,
+    ai: { provider: 'gemini', apiKey: 'secret-key-123', localUrl: '', geminiModel: 'gemini-2.5-flash', localModel: '' } as any,
+  });
+  assert.equal(exportedJson.includes('secret-key-123'), false);
 });
 
 test('new opt-in settings keep non-invasive defaults and validate bounds cleanly', () => {

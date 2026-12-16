@@ -14,6 +14,7 @@ import { seedUnifiedVaultIfFresh, ensureDailyAutoBackup } from './server/db/vaul
 import type { ServerRouteContext } from './server/routes/context';
 import { registerVaultRoutes } from './server/routes/vaultRoutes';
 import { registerMediaRoutes } from './server/routes/mediaRoutes';
+import { registerFileRoutes } from './server/routes/fileRoutes';
 import { registerQuranRoutes } from './server/routes/quranRoutes';
 import { registerVibeVaultRoutes } from './server/routes/vibevaultRoutes';
 import { registerHubRoutes } from './server/routes/hubRoutes';
@@ -116,6 +117,7 @@ const routeContext: ServerRouteContext = {
 // Mount domain route modules (all 57 REST endpoints preserved identically)
 registerVaultRoutes(app, routeContext);
 registerMediaRoutes(app, routeContext);
+registerFileRoutes(app, routeContext);
 registerQuranRoutes(app, routeContext);
 registerVibeVaultRoutes(app, routeContext);
 registerHubRoutes(app, routeContext);

@@ -4,8 +4,11 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use std::io;
 
+#[cfg(test)]
 pub const HADITH_DB_SCHEMA_VERSION: &str = "2";
+#[cfg(test)]
 pub const HADITH_BUCKET_SIZE: usize = 64;
+#[cfg(test)]
 pub const NARRATOR_BUCKET_SIZE: usize = 128;
 
 pub const CANONICAL_NINE_BOOKS: &[(i64, &str, &str)] = &[
@@ -20,6 +23,7 @@ pub const CANONICAL_NINE_BOOKS: &[(i64, &str, &str)] = &[
     (9, "مسند الدارمي", "الدارمي"),
 ];
 
+#[cfg(test)]
 pub const HADITH_DB_SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
@@ -85,6 +89,7 @@ CREATE TABLE IF NOT EXISTS narrator_hadiths (
 );
 "#;
 
+#[cfg(test)]
 pub const HADITH_DB_INDEXES_SQL: &str = r#"
 CREATE INDEX IF NOT EXISTS idx_hadiths_takhreej ON hadiths(takhreej_group_id) WHERE takhreej_group_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_narrators_tier ON narrators(tier);
@@ -617,6 +622,7 @@ pub fn reconstruct_tashkeel_lossless(base: &str, marks_blob: &[u8]) -> ApiResult
     Ok(out)
 }
 
+#[cfg(test)]
 pub fn pack_hadith_texts(hadith_txt: &str, matn: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(hadith_txt.len() + matn.len() + 8);
     encode_uvarint(hadith_txt.len() as u32, &mut out);
@@ -626,6 +632,7 @@ pub fn pack_hadith_texts(hadith_txt: &str, matn: &str) -> Vec<u8> {
     out
 }
 
+#[cfg(test)]
 pub fn unpack_hadith_texts(bytes: &[u8]) -> ApiResult<(String, String)> {
     let mut cursor = 0usize;
     let txt_len = decode_uvarint(bytes, &mut cursor)? as usize;
@@ -649,6 +656,7 @@ pub fn unpack_hadith_texts(bytes: &[u8]) -> ApiResult<(String, String)> {
 /// Packs up to `HADITH_BUCKET_SIZE` `(hadithTxt, Matn)` pairs in columnar streams
 /// (`all hadithTxt`, `all matn_base`, `all compact marks`) so Zstd matches `matn_base`
 /// against `hadithTxt` across consecutive hadiths and entropy-codes marks homogeneously.
+#[cfg(test)]
 pub fn pack_hadith_bucket(items: &[(String, String)]) -> Vec<u8> {
     let est: usize = items.iter().map(|(t, m)| t.len() + m.len() + 12).sum();
     let mut out = Vec::with_capacity(est + 8);
@@ -674,6 +682,7 @@ pub fn pack_hadith_bucket(items: &[(String, String)]) -> Vec<u8> {
     out
 }
 
+#[cfg(test)]
 pub fn unpack_hadith_bucket(bytes: &[u8]) -> ApiResult<Vec<(String, String)>> {
     let mut cursor = 0usize;
     let count = decode_uvarint(bytes, &mut cursor)? as usize;
@@ -717,6 +726,7 @@ pub fn unpack_hadith_bucket(bytes: &[u8]) -> ApiResult<Vec<(String, String)>> {
     Ok(out)
 }
 
+#[cfg(test)]
 pub fn pack_narrator_bucket(items: &[Vec<u8>]) -> Vec<u8> {
     let est: usize = items.iter().map(|b| b.len() + 4).sum();
     let mut out = Vec::with_capacity(est + 4);
@@ -728,6 +738,7 @@ pub fn pack_narrator_bucket(items: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
+#[cfg(test)]
 pub fn unpack_narrator_bucket(bytes: &[u8]) -> ApiResult<Vec<NarratorRecord>> {
     let mut cursor = 0usize;
     let count = decode_uvarint(bytes, &mut cursor)? as usize;

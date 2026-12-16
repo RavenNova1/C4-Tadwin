@@ -1,10 +1,11 @@
 use crate::db::connection::ensure_vault_subdirs;
 use crate::error::{ApiResult, AppError};
 use crate::media::{
-    build_safe_media_filename, classify_media_file, get_display_media_title, get_media_mime_type,
-    parse_byte_range, ByteRangeResult,
+    build_safe_media_filename, classify_media_file, detect_image_ext_from_bytes,
+    get_display_media_title, get_media_mime_type, parse_byte_range, sha1_digest,
+    stream_file_range_body, ByteRangeResult,
 };
-use crate::state::{now_millis, random_u32, system_time_iso, AppState};
+use crate::state::{hex_encode_lower, now_millis, random_u32, system_time_iso, AppState};
 use axum::{
     body::Body,
     extract::{Path as AxumPath, Query, State},
@@ -29,6 +30,11 @@ pub fn router() -> Router<AppState> {
         .route("/api/vault/upload-media-chunk", post(upload_media_chunk))
         .route("/api/vault/media-files", get(list_media_files))
         .route("/api/vault/attachments/audit", get(audit_attachments))
+        .route("/api/vault/attachments/images", get(list_image_attachments))
+        .route(
+            "/api/vault/attachments/replace-optimized",
+            post(replace_optimized_attachment),
+        )
         .route(
             "/api/vault/attachments/:filename",
             delete(delete_attachment),
@@ -57,31 +63,32 @@ async fn upload_image(State(state): State<AppState>, Json(body): Json<Value>) ->
     let buffer = BASE64
         .decode(clean_b64.as_bytes())
         .map_err(|_| AppError::bad_request("Invalid base64 image payload"))?;
+    if buffer.is_empty() {
+        return Err(AppError::bad_request("Empty image payload"));
+    }
 
-    let ts = now_millis();
-    let hash = rand_hex8();
-    let safe_filename = match body.get("filename").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-        Some(f) => {
-            let cleaned: String = f
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-                .collect();
-            format!("img_{ts}_{hash}_{cleaned}")
-        }
-        None => format!("img_{ts}_{hash}.png"),
-    };
+    let hint_name = body.get("filename").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+    let ext = detect_image_ext_from_bytes(&buffer, hint_name);
+    let digest = sha1_digest(&buffer);
+    let hash_hex = hex_encode_lower(&digest);
+    let short_hash = &hash_hex[..12.min(hash_hex.len())];
+    let safe_filename = format!("img_hash_{short_hash}.{ext}");
 
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     let target_dir = target.join("Attachments");
     fs::create_dir_all(&target_dir)?;
     let target_path = target_dir.join(&safe_filename);
-    fs::write(&target_path, buffer)?;
+    let deduplicated = target_path.exists();
+    if !deduplicated {
+        fs::write(&target_path, &buffer)?;
+    }
 
     Ok(Json(json!({
         "success": true,
         "url": format!("/api/attachments/{safe_filename}"),
         "filename": safe_filename,
         "fullPath": target_path.to_string_lossy(),
+        "deduplicated": deduplicated,
     })))
 }
 
@@ -514,6 +521,244 @@ async fn audit_attachments(State(state): State<AppState>) -> ApiResult<Json<Valu
     })))
 }
 
+async fn list_image_attachments(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let target = ensure_vault_subdirs(&state.get_vault_path())?;
+    let att_dir = target.join("Attachments");
+    let mut images = Vec::new();
+    if att_dir.exists() {
+        if let Ok(rd) = fs::read_dir(&att_dir) {
+            for ent in rd.filter_map(|e| e.ok()) {
+                let name = ent.file_name().to_string_lossy().to_string();
+                if name.starts_with('.') || classify_attachment_kind(&name) != "image" {
+                    continue;
+                }
+                let Ok(meta) = ent.metadata() else { continue };
+                if !meta.is_file() {
+                    continue;
+                }
+                images.push(json!({
+                    "filename": name,
+                    "size": meta.len(),
+                    "mimeType": get_media_mime_type(&name, None),
+                    "url": format!("/api/attachments/{}", encode_uri_component(&name)),
+                }));
+            }
+        }
+    }
+    images.sort_by(|a, b| {
+        let sa = a.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+        let sb = b.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+        sb.cmp(&sa)
+    });
+    Ok(Json(json!({ "success": true, "images": images })))
+}
+
+fn replace_attachment_ref_in_text(
+    raw: &str,
+    old_name: &str,
+    old_enc: &str,
+    new_name: &str,
+    new_enc: &str,
+) -> Option<String> {
+    if !raw.contains(old_name) && (old_enc == old_name || !raw.contains(old_enc)) {
+        return None;
+    }
+    let mut out = raw.to_string();
+    if old_enc != new_enc {
+        out = out.replace(
+            &format!("/api/attachments/{old_enc}"),
+            &format!("/api/attachments/{new_enc}"),
+        );
+    }
+    if old_name != new_name {
+        out = out.replace(old_name, new_name);
+    }
+    if out != raw { Some(out) } else { None }
+}
+
+async fn replace_optimized_attachment(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    let old_filename = body
+        .get("oldFilename")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::bad_request("oldFilename required"))?;
+    if old_filename.contains('/') || old_filename.contains('\\') || old_filename.contains("..") {
+        return Err(AppError::forbidden("Invalid oldFilename"));
+    }
+    let Some(base64_data) = body.get("base64Data").and_then(|v| v.as_str()) else {
+        return Err(AppError::bad_request("No optimized image data provided"));
+    };
+    let raw_b64 = base64_data.split(";base64,").nth(1).unwrap_or(base64_data);
+    let clean_b64: String = raw_b64.chars().filter(|c| !c.is_whitespace()).collect();
+    let new_bytes = BASE64
+        .decode(clean_b64.as_bytes())
+        .map_err(|_| AppError::bad_request("Invalid base64 optimized payload"))?;
+    if new_bytes.is_empty() {
+        return Err(AppError::bad_request("Empty optimized payload"));
+    }
+
+    let target = ensure_vault_subdirs(&state.get_vault_path())?;
+    let att_dir = target.join("Attachments");
+    let canonical_base = fs::canonicalize(&att_dir)?;
+    let old_path = att_dir.join(old_filename);
+    let Ok(canonical_old) = fs::canonicalize(&old_path) else {
+        return Err(AppError::not_found("Original attachment not found"));
+    };
+    if !canonical_old.starts_with(&canonical_base) || !canonical_old.is_file() {
+        return Err(AppError::forbidden("Forbidden attachment path"));
+    }
+    let old_size = fs::metadata(&canonical_old)?.len();
+    let new_size = new_bytes.len() as u64;
+    if new_size >= old_size {
+        return Ok(Json(json!({
+            "success": true,
+            "skipped": true,
+            "oldFilename": old_filename,
+            "newFilename": old_filename,
+            "oldSize": old_size,
+            "newSize": old_size,
+            "savedBytes": 0,
+            "updatedRows": 0,
+        })));
+    }
+
+    let ext = detect_image_ext_from_bytes(&new_bytes, Some("optimized.webp"));
+    let digest = sha1_digest(&new_bytes);
+    let hash_hex = hex_encode_lower(&digest);
+    let short_hash = &hash_hex[..12.min(hash_hex.len())];
+    let new_filename = format!("img_hash_{short_hash}.{ext}");
+    let new_path = att_dir.join(&new_filename);
+    if !new_path.exists() {
+        fs::write(&new_path, &new_bytes)?;
+    }
+
+    let old_enc = encode_uri_component(old_filename);
+    let new_enc = encode_uri_component(&new_filename);
+    let old_name_owned = old_filename.to_string();
+    let new_name_owned = new_filename.clone();
+
+    let updated_rows = state.with_db(&target, |db| {
+        let tx = db.transaction()?;
+        let mut touched = 0usize;
+
+        let m_updates: Vec<(String, Option<String>, Option<String>, Option<String>)> = {
+            let mut stmt = tx.prepare("SELECT id, content_json, extra_json, summary_json FROM masail")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    crate::db::compression::decode_col(r, 1)?,
+                    crate::db::compression::decode_col(r, 2)?,
+                    crate::db::compression::decode_col(r, 3)?,
+                ))
+            })?;
+            rows.filter_map(|r| r.ok())
+                .filter_map(|(id, c, e, s)| {
+                    let nc = c.as_deref().and_then(|v| replace_attachment_ref_in_text(v, &old_name_owned, &old_enc, &new_name_owned, &new_enc));
+                    let ne = e.as_deref().and_then(|v| replace_attachment_ref_in_text(v, &old_name_owned, &old_enc, &new_name_owned, &new_enc));
+                    let ns = s.as_deref().and_then(|v| replace_attachment_ref_in_text(v, &old_name_owned, &old_enc, &new_name_owned, &new_enc));
+                    if nc.is_some() || ne.is_some() || ns.is_some() {
+                        Some((id, nc, ne, ns))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+        for (id, nc, ne, ns) in m_updates {
+            if let Some(v) = nc {
+                let sv = crate::db::compression::compress_str_to_sqlite_val(&v);
+                tx.execute("UPDATE masail SET content_json = ?1 WHERE id = ?2", rusqlite::params![sv, id])?;
+            }
+            if let Some(v) = ne {
+                let sv = crate::db::compression::compress_str_to_sqlite_val(&v);
+                tx.execute("UPDATE masail SET extra_json = ?1 WHERE id = ?2", rusqlite::params![sv, id])?;
+            }
+            if let Some(v) = ns {
+                let sv = crate::db::compression::compress_str_to_sqlite_val(&v);
+                tx.execute("UPDATE masail SET summary_json = ?1 WHERE id = ?2", rusqlite::params![sv, id])?;
+            }
+            touched += 1;
+        }
+
+        let q_updates: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare("SELECT surah_number, content_json FROM quran_tadabbur")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, crate::db::compression::decode_col(r, 1)?)))?;
+            rows.filter_map(|r| r.ok())
+                .filter_map(|(num, c)| {
+                    c.as_deref()
+                        .and_then(|v| replace_attachment_ref_in_text(v, &old_name_owned, &old_enc, &new_name_owned, &new_enc))
+                        .map(|nv| (num, nv))
+                })
+                .collect()
+        };
+        for (num, nv) in q_updates {
+            let sv = crate::db::compression::compress_str_to_sqlite_val(&nv);
+            tx.execute("UPDATE quran_tadabbur SET content_json = ?1 WHERE surah_number = ?2", rusqlite::params![sv, num])?;
+            touched += 1;
+        }
+
+        let kv_updates: Vec<(String, String)> = {
+            let mut stmt = tx.prepare("SELECT key, value_json FROM kv_store WHERE key NOT LIKE 'meta\\_%' ESCAPE '\\'")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, crate::db::compression::decode_col(r, 1)?)))?;
+            rows.filter_map(|r| r.ok())
+                .filter_map(|(k, v)| {
+                    v.as_deref()
+                        .and_then(|raw| replace_attachment_ref_in_text(raw, &old_name_owned, &old_enc, &new_name_owned, &new_enc))
+                        .map(|nv| (k, nv))
+                })
+                .collect()
+        };
+        for (k, nv) in kv_updates {
+            let sv = crate::db::compression::compress_str_to_sqlite_val(&nv);
+            tx.execute("UPDATE kv_store SET value_json = ?1 WHERE key = ?2", rusqlite::params![sv, k])?;
+            touched += 1;
+        }
+
+        let s_updates: Vec<(String, String)> = {
+            let mut stmt = tx.prepare("SELECT backup_filename, payload_json FROM snapshots")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, crate::db::compression::decode_col(r, 1)?)))?;
+            rows.filter_map(|r| r.ok())
+                .filter_map(|(bf, p)| {
+                    p.as_deref()
+                        .and_then(|raw| replace_attachment_ref_in_text(raw, &old_name_owned, &old_enc, &new_name_owned, &new_enc))
+                        .map(|nv| (bf, nv))
+                })
+                .collect()
+        };
+        for (bf, nv) in s_updates {
+            let sv = crate::db::compression::compress_str_to_sqlite_val(&nv);
+            let stored = crate::db::masail::sqlite_val_byte_len(&sv);
+            tx.execute(
+                "UPDATE snapshots SET payload_json = ?1, stored_size = ?2 WHERE backup_filename = ?3",
+                rusqlite::params![sv, stored, bf],
+            )?;
+            touched += 1;
+        }
+
+        tx.commit()?;
+        Ok(touched)
+    })?;
+
+    if new_filename != old_filename && canonical_old.exists() {
+        let _ = fs::remove_file(&canonical_old);
+    }
+
+    Ok(Json(json!({
+        "success": true,
+        "skipped": false,
+        "oldFilename": old_filename,
+        "newFilename": new_filename,
+        "oldSize": old_size,
+        "newSize": new_size,
+        "savedBytes": old_size.saturating_sub(new_size),
+        "updatedRows": updated_rows,
+    })))
+}
+
 async fn delete_attachment(
     State(state): State<AppState>,
     AxumPath(filename): AxumPath<String>,
@@ -642,10 +887,15 @@ async fn serve_attachment(
             if method == Method::HEAD {
                 return Ok((StatusCode::OK, resp_headers, Body::empty()).into_response());
             }
-            let buf = tokio::task::spawn_blocking(move || fs::read(&canonical_file))
-                .await
-                .map_err(|e| AppError::internal(format!("Media read failed: {e}")))??;
-            Ok((StatusCode::OK, resp_headers, Body::from(buf)).into_response())
+            if file_size <= 256 * 1024 {
+                let buf = tokio::task::spawn_blocking(move || fs::read(&canonical_file))
+                    .await
+                    .map_err(|e| AppError::internal(format!("Media read failed: {e}")))??;
+                Ok((StatusCode::OK, resp_headers, Body::from(buf)).into_response())
+            } else {
+                let body = stream_file_range_body(canonical_file, 0, file_size);
+                Ok((StatusCode::OK, resp_headers, body).into_response())
+            }
         }
     }
 }

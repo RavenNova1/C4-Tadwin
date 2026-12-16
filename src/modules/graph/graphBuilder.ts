@@ -1,5 +1,6 @@
 import { Folder, Masala } from '../../types';
 import { extractChapters } from '../../utils/exporter';
+import { getMasalaAllFolderIds } from '../../utils/sidebarStateHelpers';
 import {
   GraphColorMode,
   GraphData,
@@ -224,11 +225,24 @@ export function buildKnowledgeGraph(input: BuildGraphInput): GraphData {
       .trim()
       .slice(0, 150);
 
+    const allFolderIds = getMasalaAllFolderIds(m);
+    const sharedNames = allFolderIds
+      .slice(1)
+      .map((fid) => folderById.get(fid)?.name)
+      .filter((name): name is string => Boolean(name));
+    const subtitleText = folder
+      ? sharedNames.length > 0
+        ? `باب: ${folder.name} (+${sharedNames.join('، ')})`
+        : `باب: ${folder.name}`
+      : sharedNames.length > 0
+        ? `مشتركة: ${sharedNames.join('، ')}`
+        : 'مسألة عامة';
+
     nodesMap.set(mNodeId, {
       id: mNodeId,
       kind: 'masala',
       label: m.title || 'مسألة بدون عنوان',
-      subtitle: folder ? `باب: ${folder.name}` : 'مسألة عامة',
+      subtitle: subtitleText,
       snippet: snippetText,
       masalaId: m.id,
       folderId: m.folderId || null,
@@ -260,12 +274,19 @@ export function buildKnowledgeGraph(input: BuildGraphInput): GraphData {
       });
     }
 
-    // Link Mas'ala -> Folder (or Root Hub if unfoldered)
-    if (settings.showFolders && m.folderId && visibleFolderIds.has(m.folderId)) {
-      addEdge(`folder:${m.folderId}`, mNodeId, 'contains', 1.0);
-    } else if (settings.showRootHub && nodesMap.has(ROOT_ID) && !settings.showFolders) {
-      addEdge(ROOT_ID, mNodeId, 'contains', 0.8);
-    } else if (settings.showRootHub && nodesMap.has(ROOT_ID) && !m.folderId) {
+    // Link Mas'ala -> All Assigned Folders (primary + shared secondary folders), or Root Hub if unfoldered
+    if (settings.showFolders) {
+      let linkedAnyVisibleFolder = false;
+      for (const fid of allFolderIds) {
+        if (visibleFolderIds.has(fid)) {
+          addEdge(`folder:${fid}`, mNodeId, 'contains', fid === m.folderId ? 1.0 : 0.9);
+          linkedAnyVisibleFolder = true;
+        }
+      }
+      if (!linkedAnyVisibleFolder && settings.showRootHub && nodesMap.has(ROOT_ID) && allFolderIds.length === 0) {
+        addEdge(ROOT_ID, mNodeId, 'contains', 0.8);
+      }
+    } else if (settings.showRootHub && nodesMap.has(ROOT_ID)) {
       addEdge(ROOT_ID, mNodeId, 'contains', 0.8);
     }
 

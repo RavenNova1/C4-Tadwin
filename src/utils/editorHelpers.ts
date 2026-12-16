@@ -823,6 +823,14 @@ export function serializeProseMirrorNodeToText(node: any): string {
       .join('\n');
   }
 
+  if (node.type === 'externalFile') {
+    const title = String(node.attrs?.displayName || node.attrs?.fileName || 'ملف خارجي').trim();
+    const targetPage = node.attrs?.targetPage;
+    const pathStr = String(node.attrs?.filePath || '').trim();
+    const pagePart = targetPage ? ` (ص ${targetPage})` : '';
+    return pathStr ? `📎 ${title}${pagePart} — [${pathStr}]` : `📎 ${title}${pagePart}`;
+  }
+
   if (Array.isArray(node.content)) {
     return node.content
       .map((child: any) => serializeProseMirrorNodeToText(child))
@@ -980,6 +988,7 @@ export function collapseToggleNodesInDoc<T>(doc: T): T {
   if (node.type === 'toggle' && node.attrs?.open !== false) {
     next = { ...node, attrs: { ...(node.attrs || {}), open: false } };
   }
+
   if (Array.isArray(node.content)) {
     const nextContent = node.content.map((child: any) => collapseToggleNodesInDoc(child));
     next = { ...(next || node), content: nextContent };
@@ -1308,5 +1317,70 @@ export function applyOrToggleQuickInkColor(editor: any, targetColor: string): bo
   }
   return Boolean(editor.chain().focus().setColor(safeColor).run());
 }
+
+const SCOPED_SELECT_ALL_CONTAINERS = new Set([
+  'codeBlock',
+  'tableCell',
+  'tableHeader',
+  'toggleTitle',
+  'toggleBody',
+  'callout',
+  'scholarlyQuote',
+  'blockquote',
+  'table',
+]);
+
+/**
+ * Resolves progressive container-scoped Select All (`Ctrl+A`) for nested containers:
+ * walks from the innermost enclosing container (`toggleTitle`, `toggleBody`, `callout`,
+ * `scholarlyQuote`, `blockquote`, `codeBlock`, `tableCell`, `tableHeader`, `table`) outward.
+ *
+ * - First press selects only everything inside that innermost container.
+ * - Subsequent presses expand to enclosing outer containers, and finally returns `null` so
+ *   ProseMirror's native `selectAll` selects the full document.
+ */
+export function resolveScopedSelectAllSelection(state: any, createTextSelectionBetween?: (a: any, b: any) => any): any | null {
+  const doc = state?.doc;
+  const selection = state?.selection;
+  if (!doc || !selection?.$from) return null;
+
+  const { $from } = selection;
+  const between =
+    createTextSelectionBetween ||
+    ((startRes: any, endRes: any) => selection.constructor.between(startRes, endRes, 1));
+
+  for (let d = $from.depth; d >= 1; d--) {
+    const node = $from.node(d);
+    if (!SCOPED_SELECT_ALL_CONTAINERS.has(node.type.name)) continue;
+
+    const startPos = $from.start(d);
+    const endPos = $from.end(d);
+    if (endPos <= startPos) continue;
+
+    // If selection wasn't confined inside this container yet, only scope when non-empty content exists
+    if (node.textContent.length === 0 && node.childCount <= 1 && node.firstChild?.type?.name === 'paragraph') {
+      continue;
+    }
+
+    let candidate: any = null;
+    try {
+      candidate = between(doc.resolve(startPos), doc.resolve(endPos));
+    } catch {
+      candidate = null;
+    }
+    if (!candidate || candidate.from === candidate.to) continue;
+
+    // Ensure candidate actually spans inside or up to container bounds; if already matching, walk outward
+    const alreadyCoversScope =
+      selection.from <= candidate.from && selection.to >= candidate.to;
+    if (alreadyCoversScope) {
+      continue;
+    }
+    return candidate;
+  }
+
+  return null;
+}
+
 
 

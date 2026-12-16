@@ -17,6 +17,7 @@ import {
   X,
   RotateCcw,
   Pin,
+  ChevronDown,
 } from 'lucide-react';
 import {
   DEFAULT_QUICK_INK_COLOR,
@@ -71,6 +72,36 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
   const [isPinningQuickInk, setIsPinningQuickInk] = useState(false);
   const [linkUrl, setLinkUrl] = useState('');
   const [, setTick] = useState(0);
+  const [lastTextColor, setLastTextColor] = useState<string>(() => {
+    try {
+      return localStorage.getItem('aljami_last_text_color') || '#C00000';
+    } catch {
+      return '#C00000';
+    }
+  });
+  const [lastHighlightColor, setLastHighlightColor] = useState<string>(() => {
+    try {
+      return localStorage.getItem('aljami_last_highlight_color') || '#FEF08A';
+    } catch {
+      return '#FEF08A';
+    }
+  });
+  const rememberTextColor = (color: string) => {
+    setLastTextColor(color);
+    try {
+      localStorage.setItem('aljami_last_text_color', color);
+    } catch {
+      // ignore
+    }
+  };
+  const rememberHighlightColor = (color: string) => {
+    setLastHighlightColor(color);
+    try {
+      localStorage.setItem('aljami_last_highlight_color', color);
+    } catch {
+      // ignore
+    }
+  };
 
   const menuRef = useRef<HTMLDivElement>(null);
   const linkInputRef = useRef<HTMLInputElement>(null);
@@ -355,9 +386,9 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
   };
 
   const btnBase =
-    'h-7 w-7 rounded-lg flex items-center justify-center transition-colors duration-100 cursor-pointer shrink-0';
-  const btnIdle = 'text-stone-300 hover:text-white hover:bg-white/10';
-  const btnActive = 'bg-amber-400/20 text-amber-300 ring-1 ring-inset ring-amber-400/35';
+    'h-7 w-7 rounded-md flex items-center justify-center transition-colors duration-100 cursor-pointer shrink-0';
+  const btnIdle = 'text-stone-700 hover:text-stone-950 hover:bg-stone-100';
+  const btnActive = 'bg-stone-200/85 text-stone-950 ring-1 ring-inset ring-stone-300/90';
 
   const content = (
     <div
@@ -377,11 +408,11 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
         }
       }}
     >
-      {/* Main Dark Obsidian Floating Capsule */}
-      <div className="relative bg-[#1A1918]/96 backdrop-blur-md text-stone-100 border border-white/12 rounded-xl shadow-[0_14px_34px_-8px_rgba(12,10,9,0.55),0_4px_12px_-2px_rgba(12,10,9,0.3)] px-1.5 py-1 flex items-center gap-0.5 whitespace-nowrap">
+      {/* Main MS Word-style White Floating Mini Toolbar */}
+      <div className="relative bg-white/98 backdrop-blur-md text-stone-800 border border-stone-300/90 rounded-lg shadow-[0_6px_20px_-4px_rgba(0,0,0,0.14),0_2px_6px_-1px_rgba(0,0,0,0.08)] px-1.5 py-1 flex items-center gap-0.5 whitespace-nowrap">
         {activeTray === 'link' ? (
           <form onSubmit={handleApplyLink} className="flex items-center gap-1 px-1 py-0.5">
-            <Link2 size={13.5} className="text-amber-400 shrink-0" />
+            <Link2 size={13.5} className="text-stone-600 shrink-0" />
             <input
               ref={linkInputRef}
               type="text"
@@ -396,12 +427,12 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
                 }
               }}
               placeholder="https://example.com"
-              className="w-48 sm:w-56 h-7 px-2 text-xs bg-white/8 border border-white/15 rounded-lg text-white placeholder:text-stone-400 focus:outline-none focus:border-amber-400/70"
+              className="w-48 sm:w-56 h-7 px-2 text-xs bg-stone-50 border border-stone-300 rounded-md text-stone-900 placeholder:text-stone-400 focus:outline-none focus:bg-white focus:border-stone-500"
             />
             <button
               type="submit"
               title="حفظ الرابط"
-              className="h-7 px-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-[11px] flex items-center gap-1 transition-colors cursor-pointer"
+              className="h-7 px-2 rounded-md bg-stone-900 hover:bg-stone-800 text-white font-semibold text-[11px] flex items-center gap-1 transition-colors cursor-pointer"
             >
               <Check size={13} />
               <span>حفظ</span>
@@ -414,7 +445,7 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
                   setActiveTray('none');
                 }}
                 title="إزالة الرابط"
-                className="h-7 w-7 rounded-lg text-rose-300 hover:bg-rose-500/20 flex items-center justify-center transition-colors cursor-pointer"
+                className="h-7 w-7 rounded-md text-rose-600 hover:bg-rose-50 flex items-center justify-center transition-colors cursor-pointer"
               >
                 <Unlink size={13.5} />
               </button>
@@ -426,7 +457,7 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
                 editor.commands.focus();
               }}
               title="إلغاء"
-              className="h-7 w-7 rounded-lg text-stone-400 hover:text-white hover:bg-white/10 flex items-center justify-center transition-colors cursor-pointer"
+              className="h-7 w-7 rounded-md text-stone-500 hover:text-stone-900 hover:bg-stone-100 flex items-center justify-center transition-colors cursor-pointer"
             >
               <X size={13.5} />
             </button>
@@ -496,7 +527,7 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
 
             <div className="w-px h-4 bg-white/12 mx-1 shrink-0" />
 
-            {/* Group 2: Quick Ink Action, Ink Color & Highlighter Triggers with Live Indicator Bars */}
+            {/* Group 2: Quick Ink Action, Ink Color & Highlighter Triggers (MS Word Split Buttons, arrow on right) */}
             <button
               type="button"
               data-testid="bubble-quick-color-btn"
@@ -506,54 +537,89 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
               }}
               title={`تلوين سريع باللون المختار (${safeQuickInkShortcut}) — انقر للتلوين`}
               aria-label={`تلوين سريع (${safeQuickInkShortcut})`}
-              className={`h-7 w-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+              className={`h-7 w-7 rounded-md flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
                 activeTextColor.toLowerCase() === safeQuickInkColor.toLowerCase()
                   ? btnActive
                   : btnIdle
               }`}
             >
               <span
-                className="w-3.5 h-3.5 rounded-full ring-1 ring-white/50 shadow-2xs"
+                className="w-3.5 h-3.5 rounded-full ring-1 ring-black/20 shadow-2xs"
                 style={{ backgroundColor: safeQuickInkColor }}
               />
             </button>
 
-            <button
-              type="button"
-              data-testid="bubble-color-btn"
-              onClick={() => {
-                setIsPinningQuickInk(false);
-                setActiveTray((prev) => (prev === 'color' ? 'none' : 'color'));
-              }}
-              title="لون الخط (الحبر)"
-              className={`h-7 px-2 rounded-lg flex flex-col items-center justify-center gap-[2px] transition-colors cursor-pointer shrink-0 ${
-                activeTray === 'color' ? btnActive : btnIdle
-              }`}
-            >
-              <span className="text-[12px] font-serif font-bold leading-none">أ</span>
-              <span
-                className="w-3.5 h-[2.5px] rounded-full"
-                style={{ backgroundColor: activeTextColor || '#F59E0B' }}
-              />
-            </button>
+            <div dir="ltr" className="inline-flex items-center shrink-0">
+              <button
+                type="button"
+                data-testid="bubble-color-btn"
+                onClick={() => {
+                  setIsPinningQuickInk(false);
+                  setActiveTray('none');
+                  editor.chain().focus().setColor(lastTextColor).run();
+                }}
+                title={`تطبيق لون الخط (${lastTextColor})`}
+                className={`h-7 px-1.5 rounded-l-md flex flex-col items-center justify-center gap-[2px] transition-colors cursor-pointer shrink-0 ${
+                  activeTextColor.toLowerCase() === lastTextColor.toLowerCase() ? btnActive : btnIdle
+                }`}
+              >
+                <span className="text-[12px] font-sans font-extrabold leading-none text-stone-800">A</span>
+                <span
+                  className="w-3.5 h-[2.5px] rounded-full"
+                  style={{ backgroundColor: lastTextColor }}
+                />
+              </button>
+              <button
+                type="button"
+                data-testid="bubble-color-dropdown-btn"
+                onClick={() => {
+                  setIsPinningQuickInk(false);
+                  setActiveTray((prev) => (prev === 'color' ? 'none' : 'color'));
+                }}
+                title="اختر لون الخط"
+                aria-label="قائمة ألوان الخط"
+                className={`h-7 px-0.5 rounded-r-md flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                  activeTray === 'color' ? btnActive : btnIdle
+                }`}
+              >
+                <ChevronDown size={10} />
+              </button>
+            </div>
 
-            <button
-              type="button"
-              data-testid="bubble-highlight-btn"
-              onClick={() => setActiveTray((prev) => (prev === 'highlight' ? 'none' : 'highlight'))}
-              title="تمييز النص (تظليل)"
-              className={`h-7 px-2 rounded-lg flex flex-col items-center justify-center gap-[2px] transition-colors cursor-pointer shrink-0 ${
-                activeTray === 'highlight' || editor.isActive('highlight') ? btnActive : btnIdle
-              }`}
-            >
-              <Highlighter size={12.5} />
-              <span
-                className="w-3.5 h-[2.5px] rounded-full"
-                style={{ backgroundColor: activeHighlightColor || '#FEF08A' }}
-              />
-            </button>
+            <div dir="ltr" className="inline-flex items-center shrink-0">
+              <button
+                type="button"
+                data-testid="bubble-highlight-btn"
+                onClick={() => {
+                  setActiveTray('none');
+                  editor.chain().focus().toggleHighlight({ color: lastHighlightColor }).run();
+                }}
+                title="تظليل سريع باللون المحدد"
+                className={`h-7 px-1.5 rounded-l-md flex flex-col items-center justify-center gap-[2px] transition-colors cursor-pointer shrink-0 ${
+                  editor.isActive('highlight') ? btnActive : btnIdle
+                }`}
+              >
+                <Highlighter size={12.5} />
+                <span
+                  className="w-3.5 h-[2.5px] rounded-full border border-black/10"
+                  style={{ backgroundColor: lastHighlightColor }}
+                />
+              </button>
+              <button
+                type="button"
+                data-testid="bubble-highlight-dropdown-btn"
+                onClick={() => setActiveTray((prev) => (prev === 'highlight' ? 'none' : 'highlight'))}
+                title="اختر لون التظليل"
+                aria-label="قائمة ألوان التظليل"
+                className={`h-7 px-0.5 rounded-r-md flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                  activeTray === 'highlight' ? btnActive : btnIdle
+                }`}
+              >
+                <ChevronDown size={10} />
+              </button>
+            </div>
 
-            <div className="w-px h-4 bg-white/12 mx-1 shrink-0" />
+            <div className="w-px h-4 bg-stone-200 mx-1 shrink-0" />
 
             {/* Group 3: Link, Footnote, Clear Formatting */}
             <button
@@ -595,10 +661,10 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
         <span
           aria-hidden="true"
           style={{ left: `${pos.caretOffsetX}px` }}
-          className={`pointer-events-none absolute -translate-x-1/2 w-2.5 h-2.5 rotate-45 bg-[#1A1918] ${
+          className={`pointer-events-none absolute -translate-x-1/2 w-2.5 h-2.5 rotate-45 bg-white ${
             pos.placement === 'top'
-              ? '-bottom-[5px] border-r border-b border-white/12'
-              : '-top-[5px] border-l border-t border-white/12'
+              ? '-bottom-[5px] border-r border-b border-stone-300/90'
+              : '-top-[5px] border-l border-t border-stone-300/90'
           }`}
         />
       </div>
@@ -607,7 +673,7 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
       {(activeTray === 'color' || activeTray === 'highlight') && (
         <div
           data-testid={`bubble-${activeTray}-tray`}
-          className={`absolute left-1/2 -translate-x-1/2 bg-[#1A1918]/98 backdrop-blur-md border border-white/12 rounded-xl shadow-2xl p-2.5 w-[236px] modal-enter ${
+          className={`absolute left-1/2 -translate-x-1/2 bg-white/98 backdrop-blur-md border border-stone-300/90 rounded-lg shadow-xl p-2.5 w-[236px] modal-enter ${
             pos.placement === 'top' && pos.top >= 230
               ? 'bottom-[calc(100%+8px)]'
               : 'top-[calc(100%+8px)]'
@@ -615,7 +681,7 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
         >
           {activeTray === 'color' ? (
             <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2 text-[11px] text-stone-300">
+              <div className="flex items-center justify-between gap-2 text-[11px] text-stone-700">
                 <span className="font-semibold truncate">
                   {isPinningQuickInk
                     ? `اختر لوناً للاختصار (${safeQuickInkShortcut})`
@@ -633,7 +699,7 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
                     setIsPinningQuickInk(false);
                     setActiveTray('none');
                   }}
-                  className="inline-flex items-center gap-1 text-[10.5px] text-stone-400 hover:text-white transition-colors cursor-pointer shrink-0"
+                  className="inline-flex items-center gap-1 text-[10.5px] text-stone-500 hover:text-stone-900 transition-colors cursor-pointer shrink-0"
                 >
                   <RotateCcw size={10.5} />
                   <span>افتراضي</span>
@@ -660,15 +726,16 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
                         if (isPinningQuickInk && onUpdateQuickInkColor) {
                           onUpdateQuickInkColor(swatch.color);
                         }
+                        rememberTextColor(swatch.color);
                         editor.chain().focus().setColor(swatch.color).run();
                         setHoveredInkName(null);
                         setIsPinningQuickInk(false);
                         setActiveTray('none');
                       }}
-                      className={`relative h-7 rounded-lg flex items-center justify-center transition-transform hover:scale-105 cursor-pointer ${
+                      className={`relative h-7 rounded-md flex items-center justify-center transition-transform hover:scale-105 cursor-pointer ${
                         isSelected
-                          ? 'ring-2 ring-amber-400 ring-offset-1 ring-offset-[#1A1918]'
-                          : 'ring-1 ring-white/20 hover:ring-white/45'
+                          ? 'ring-2 ring-stone-900 ring-offset-1 ring-offset-white'
+                          : 'ring-1 ring-black/15 hover:ring-black/35'
                       }`}
                       style={{ backgroundColor: swatch.color }}
                     >
@@ -676,7 +743,7 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
                       {isQuickPinned && (
                         <span
                           aria-hidden="true"
-                          className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-400 border border-[#1A1918]"
+                          className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-500 border border-white"
                         />
                       )}
                     </button>
@@ -684,16 +751,16 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
                 })}
               </div>
               {onUpdateQuickInkColor && (
-                <div className="pt-1.5 border-t border-white/10 flex items-center justify-between gap-2 text-[10.5px]">
-                  <div className="flex items-center gap-1.5 text-stone-300 min-w-0">
+                <div className="pt-1.5 border-t border-stone-200 flex items-center justify-between gap-2 text-[10.5px]">
+                  <div className="flex items-center gap-1.5 text-stone-700 min-w-0">
                     <span
-                      className="w-3 h-3 rounded-full ring-1 ring-white/40 shrink-0"
+                      className="w-3 h-3 rounded-full ring-1 ring-black/20 shrink-0"
                       style={{ backgroundColor: safeQuickInkColor }}
                     />
-                    <span className="truncate text-stone-400">الاختصار:</span>
+                    <span className="truncate text-stone-500">الاختصار:</span>
                     <kbd
                       dir="ltr"
-                      className="px-1.5 py-0.5 rounded bg-white/8 border border-white/12 text-amber-300 font-mono text-[10px] shrink-0"
+                      className="px-1.5 py-0.5 rounded bg-stone-100 border border-stone-200 text-stone-800 font-mono text-[10px] shrink-0"
                     >
                       {safeQuickInkShortcut}
                     </kbd>
@@ -703,8 +770,8 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
                     onClick={() => setIsPinningQuickInk((p) => !p)}
                     className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-medium transition-colors cursor-pointer shrink-0 ${
                       isPinningQuickInk
-                        ? 'bg-amber-400/20 text-amber-300 ring-1 ring-amber-400/50'
-                        : 'bg-white/8 text-stone-300 hover:bg-white/15 hover:text-white'
+                        ? 'bg-stone-900 text-white'
+                        : 'bg-stone-100 text-stone-700 hover:bg-stone-200 hover:text-stone-950'
                     }`}
                   >
                     <Pin size={10} />
@@ -715,7 +782,7 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
             </div>
           ) : (
             <div className="space-y-2">
-              <div className="flex items-center justify-between text-[11px] text-stone-300">
+              <div className="flex items-center justify-between text-[11px] text-stone-700">
                 <span className="font-semibold">تمييز وتظليل</span>
                 <button
                   type="button"
@@ -723,7 +790,7 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
                     editor.chain().focus().unsetHighlight().run();
                     setActiveTray('none');
                   }}
-                  className="inline-flex items-center gap-1 text-[10.5px] text-stone-400 hover:text-white transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1 text-[10.5px] text-stone-500 hover:text-stone-900 transition-colors cursor-pointer"
                 >
                   <X size={11} />
                   <span>إزالة</span>
@@ -738,13 +805,14 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
                       type="button"
                       title={hl.name}
                       onClick={() => {
+                        rememberHighlightColor(hl.color);
                         editor.chain().focus().toggleHighlight({ color: hl.color }).run();
                         setActiveTray('none');
                       }}
-                      className={`flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] transition-colors cursor-pointer ${
+                      className={`flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] transition-colors cursor-pointer border ${
                         isSelected
-                          ? 'bg-white/15 text-white ring-1 ring-amber-400/70'
-                          : 'bg-white/5 text-stone-200 hover:bg-white/12'
+                          ? 'bg-stone-100 text-stone-950 border-stone-800 font-semibold'
+                          : 'bg-stone-50 text-stone-700 border-stone-200/80 hover:bg-stone-100'
                       }`}
                     >
                       <span

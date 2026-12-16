@@ -971,6 +971,57 @@ function convertNodeToParagraphs(
       break;
     }
 
+    case 'externalFile': {
+      const title = String(node.attrs?.displayName || node.attrs?.fileName || 'ملف خارجي');
+      const page = node.attrs?.targetPage ? ` (ص ${node.attrs.targetPage})` : '';
+      const pathStr = String(node.attrs?.filePath || '');
+      paragraphs.push(
+        new Paragraph({
+          bidirectional: true,
+          alignment: AlignmentType.RIGHT,
+          spacing: { before: 140, after: pathStr ? 40 : 140 },
+          border: buildBoxBorders('BE123C', 24),
+          shading: buildShading('FAF9F6'),
+          children: [
+            new TextRun({
+              text: '📎 ملف مرتبط: ',
+              bold: true,
+              color: 'BE123C',
+              font: ctx.fontFamily,
+              size: 24,
+              rightToLeft: true,
+            }),
+            new TextRun({
+              text: `${title}${page}`,
+              bold: true,
+              color: '111827',
+              font: ctx.fontFamily,
+              size: 24,
+              rightToLeft: true,
+            }),
+          ],
+        })
+      );
+      if (pathStr) {
+        paragraphs.push(
+          new Paragraph({
+            bidirectional: false,
+            alignment: AlignmentType.LEFT,
+            spacing: { before: 0, after: 140 },
+            children: [
+              new TextRun({
+                text: pathStr,
+                color: '6B7280',
+                font: 'Consolas',
+                size: 18,
+              }),
+            ],
+          })
+        );
+      }
+      break;
+    }
+
     case 'embedBlock':
     case 'bookmarkBlock': {
       const isEmbed = node.type === 'embedBlock';

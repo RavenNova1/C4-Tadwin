@@ -109,14 +109,14 @@ fn hydrate_version(row: &rusqlite::Row) -> rusqlite::Result<Value> {
         "fileId": row.get::<_, String>(1)?,
         "versionNumber": row.get::<_, Option<i64>>(2)?.unwrap_or(1),
         "content": decode_col(row, 3)?.unwrap_or_default(),
-        "note": row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+        "note": decode_col(row, 4)?.unwrap_or_default(),
         "model": row.get::<_, Option<String>>(5)?.unwrap_or_default(),
         "createdAt": row.get::<_, Option<String>>(6)?.unwrap_or_else(now_iso),
     }))
 }
 
 fn hydrate_snippet(row: &rusqlite::Row) -> rusqlite::Result<Value> {
-    let tags_raw: String = row.get::<_, Option<String>>(4)?.unwrap_or_else(|| "[]".to_string());
+    let tags_raw: String = decode_col(row, 4)?.unwrap_or_else(|| "[]".to_string());
     let tags: Vec<String> = serde_json::from_str(&tags_raw).unwrap_or_default();
     let created_at: String = row.get::<_, Option<String>>(9)?.unwrap_or_else(now_iso);
     let updated_at: String = row
@@ -128,7 +128,7 @@ fn hydrate_snippet(row: &rusqlite::Row) -> rusqlite::Result<Value> {
         "language": row.get::<_, Option<String>>(2)?.unwrap_or_else(|| "text".to_string()),
         "code": decode_col(row, 3)?.unwrap_or_default(),
         "tags": tags,
-        "note": row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+        "note": decode_col(row, 5)?.unwrap_or_default(),
         "folderId": row.get::<_, Option<String>>(6)?,
         "isPinned": row.get::<_, i64>(7)? != 0,
         "isArchived": row.get::<_, i64>(8)? != 0,
@@ -377,7 +377,7 @@ pub fn list_files(
         let updated_at: String = r.get::<_, Option<String>>(7)?.unwrap_or_else(|| created_at.clone());
         let version_count: Option<i64> = r.get(8)?;
         let latest_ver: Option<i64> = r.get(9)?;
-        let latest_note: Option<String> = r.get(10)?;
+        let latest_note: Option<String> = decode_col(r, 10)?;
         let latest_model: Option<String> = r.get(11)?;
         let latest_content: Option<String> = decode_col(r, 12)?;
 
@@ -464,7 +464,7 @@ fn get_file_summary_by_id(db: &Connection, file_id: &str) -> ApiResult<Option<Va
                 let updated_at: String = r.get::<_, Option<String>>(7)?.unwrap_or_else(|| created_at.clone());
                 let version_count: Option<i64> = r.get(8)?;
                 let latest_ver: Option<i64> = r.get(9)?;
-                let latest_note: Option<String> = r.get(10)?;
+                let latest_note: Option<String> = decode_col(r, 10)?;
                 let latest_model: Option<String> = r.get(11)?;
                 let latest_content: Option<String> = decode_col(r, 12)?;
                 let mut obj = serde_json::Map::new();
@@ -538,10 +538,11 @@ pub fn create_file(
         params![file_id, name, language, folder_id, now, now],
     )?;
     let compressed_content = compress_str_to_sqlite_val(&content);
+    let compressed_note = compress_str_to_sqlite_val(&note);
     tx.execute(
         "INSERT INTO vibevault_file_versions (id, file_id, version_number, content, note, model, created_at)
          VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6)",
-        params![ver_id, file_id, compressed_content, note, model, now],
+        params![ver_id, file_id, compressed_content, compressed_note, model, now],
     )?;
     tx.commit()?;
 
@@ -657,7 +658,7 @@ pub fn duplicate_file(db: &mut Connection, id: &str) -> ApiResult<Value> {
                 Ok((
                     r.get::<_, Option<i64>>(0)?.unwrap_or(1),
                     decode_col(r, 1)?.unwrap_or_default(),
-                    r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    decode_col(r, 2)?.unwrap_or_default(),
                     r.get::<_, Option<String>>(3)?.unwrap_or_default(),
                     r.get::<_, Option<String>>(4)?.unwrap_or_else(now_iso),
                 ))
@@ -696,10 +697,11 @@ pub fn duplicate_file(db: &mut Connection, id: &str) -> ApiResult<Value> {
         for (vn, content, note, model, cat) in src_versions {
             let vid = make_id("vvver");
             let c_val = compress_str_to_sqlite_val(&content);
+            let n_val = compress_str_to_sqlite_val(&note);
             tx.execute(
                 "INSERT INTO vibevault_file_versions (id, file_id, version_number, content, note, model, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![vid, new_file_id, vn, c_val, note, model, cat],
+                params![vid, new_file_id, vn, c_val, n_val, model, cat],
             )?;
             new_versions.push(json!({
                 "id": vid, "fileId": new_file_id, "versionNumber": vn,
@@ -778,10 +780,11 @@ pub fn add_file_version(
         .unwrap_or(0);
     let next_ver = max_ver + 1;
     let c_val = compress_str_to_sqlite_val(content);
+    let n_val = compress_str_to_sqlite_val(&note);
     tx.execute(
         "INSERT INTO vibevault_file_versions (id, file_id, version_number, content, note, model, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![id, file_id, next_ver, c_val, note, model, now],
+        params![id, file_id, next_ver, c_val, n_val, model, now],
     )?;
     tx.execute(
         "UPDATE vibevault_files SET updated_at = ?1 WHERE id = ?2",
@@ -810,7 +813,7 @@ pub fn update_version(
         .query_row(
             "SELECT note, model FROM vibevault_file_versions WHERE id = ?1",
             params![version_id],
-            |r| Ok((r.get::<_, Option<String>>(0)?.unwrap_or_default(), r.get::<_, Option<String>>(1)?.unwrap_or_default())),
+            |r| Ok((decode_col(r, 0)?.unwrap_or_default(), r.get::<_, Option<String>>(1)?.unwrap_or_default())),
         )
         .optional()?;
     let Some((ex_note, ex_model)) = existing else {
@@ -823,9 +826,10 @@ pub fn update_version(
         .map(|s| s.trim().chars().take(80).collect())
         .unwrap_or(ex_model);
 
+    let c_next_note = compress_str_to_sqlite_val(&next_note);
     db.execute(
         "UPDATE vibevault_file_versions SET note = ?1, model = ?2 WHERE id = ?3",
-        params![next_note, next_model, version_id],
+        params![c_next_note, next_model, version_id],
     )?;
     let updated = db.query_row(
         "SELECT id, file_id, version_number, content, note, model, created_at FROM vibevault_file_versions WHERE id = ?1",
@@ -1028,13 +1032,15 @@ pub fn save_snippet(db: &Connection, body: &Value) -> ApiResult<Value> {
                 .map(|b| if b { 1 } else { 0 })
                 .unwrap_or(old_arch);
             let c_code = compress_str_to_sqlite_val(&code);
+            let c_tags = compress_str_to_sqlite_val(&tags_json);
+            let c_note = compress_str_to_sqlite_val(&note);
             db.execute(
                 "UPDATE vibevault_snippets
                  SET title = ?1, language = ?2, code = ?3, tags_json = ?4, note = ?5, folder_id = ?6,
                      is_pinned = ?7, is_archived = ?8, updated_at = ?9
                  WHERE id = ?10",
                 params![
-                    title, language, c_code, tags_json, note, folder_id, next_pin, next_arch, now, ex_id
+                    title, language, c_code, c_tags, c_note, folder_id, next_pin, next_arch, now, ex_id
                 ],
             )?;
             let updated = db.query_row(
@@ -1051,12 +1057,14 @@ pub fn save_snippet(db: &Connection, body: &Value) -> ApiResult<Value> {
     let is_pinned = if body.get("isPinned").and_then(|v| v.as_bool()) == Some(true) { 1 } else { 0 };
     let is_archived = if body.get("isArchived").and_then(|v| v.as_bool()) == Some(true) { 1 } else { 0 };
     let c_code = compress_str_to_sqlite_val(&code);
+    let c_tags = compress_str_to_sqlite_val(&tags_json);
+    let c_note = compress_str_to_sqlite_val(&note);
     db.execute(
         "INSERT INTO vibevault_snippets
            (id, title, language, code, tags_json, note, folder_id, is_pinned, is_archived, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
-            id, title, language, c_code, tags_json, note, folder_id, is_pinned, is_archived, now, now
+            id, title, language, c_code, c_tags, c_note, folder_id, is_pinned, is_archived, now, now
         ],
     )?;
     let inserted = db.query_row(
@@ -1271,9 +1279,10 @@ pub fn import_snapshot_in_open_db(
             let content = v.get("content").and_then(|x| x.as_str()).unwrap_or("");
             let c_val = compress_str_to_sqlite_val(content);
             let note: String = v.get("note").and_then(|x| x.as_str()).unwrap_or("").chars().take(400).collect();
+            let c_note = compress_str_to_sqlite_val(&note);
             let model: String = v.get("model").and_then(|x| x.as_str()).unwrap_or("").chars().take(80).collect();
             let ca = v.get("createdAt").and_then(|x| x.as_str()).unwrap_or(&now);
-            stmt.execute(params![vid, fid, ver_num, c_val, note, model, ca])?;
+            stmt.execute(params![vid, fid, ver_num, c_val, c_note, model, ca])?;
             versions_saved += 1;
         }
     }
@@ -1294,14 +1303,16 @@ pub fn import_snapshot_in_open_db(
             let c_code = compress_str_to_sqlite_val(code);
             let tags = sanitize_tags(s.get("tags").and_then(|x| x.as_array()));
             let tags_json = serde_json::to_string(&tags).unwrap_or_else(|_| "[]".to_string());
+            let c_tags = compress_str_to_sqlite_val(&tags_json);
             let note: String = s.get("note").and_then(|x| x.as_str()).unwrap_or("").chars().take(2000).collect();
+            let c_note = compress_str_to_sqlite_val(&note);
             let folder_id = s.get("folderId").and_then(|x| x.as_str());
             let is_pinned = if s.get("isPinned").and_then(|x| x.as_bool()) == Some(true) { 1 } else { 0 };
             let is_archived = if s.get("isArchived").and_then(|x| x.as_bool()) == Some(true) { 1 } else { 0 };
             let ca = s.get("createdAt").and_then(|x| x.as_str()).unwrap_or(&now);
             let ua = s.get("updatedAt").and_then(|x| x.as_str()).unwrap_or(&now);
             stmt.execute(params![
-                sid, safe_title, lang, c_code, tags_json, note, folder_id, is_pinned, is_archived, ca, ua
+                sid, safe_title, lang, c_code, c_tags, c_note, folder_id, is_pinned, is_archived, ca, ua
             ])?;
             snippets_saved += 1;
         }

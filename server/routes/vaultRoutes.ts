@@ -32,6 +32,10 @@ import {
   restoreMasalaFromDb,
   createMasalaDiskBackup,
   listMasalaDiskBackups,
+  listAllVaultSnapshots,
+  getMasalaDiskBackup,
+  updateMasalaDiskBackupMeta,
+  deleteMasalaDiskBackup,
   restoreMasalaDiskBackup,
   getBacklinksForMasalaInDb,
   linkUnlinkedMentionInDb,
@@ -173,14 +177,15 @@ export function registerVaultRoutes(app: express.Express, ctx: ServerRouteContex
     }
   });
 
-  // 6B. Create automatic or manual micro-backup snapshot in AlJami_Vault/Backups/
+  // 6B. Create automatic or manual snapshot in aljami.db (`snapshots`)
   app.post('/api/vault/masail/:id/create-backup', async (req, res) => {
     try {
       const masalaId = req.params.id;
-      const { reason, label } = req.body || {};
+      const { reason, label, pinned } = req.body || {};
       const snapshot = await createMasalaDiskBackup(getVaultPath(), masalaId, {
         reason,
         label,
+        pinned: Boolean(pinned),
       });
       res.json({
         success: true,
@@ -188,6 +193,7 @@ export function registerVaultRoutes(app: express.Express, ctx: ServerRouteContex
         timestamp: snapshot.timestamp,
         size: snapshot.size,
         reason: snapshot.reason,
+        pinned: Boolean(snapshot.pinned),
       });
     } catch (error: any) {
       const status = typeof error?.statusCode === 'number' ? error.statusCode : 500;
@@ -195,7 +201,7 @@ export function registerVaultRoutes(app: express.Express, ctx: ServerRouteContex
     }
   });
 
-  // 6C. List disk-persisted snapshots for a specific Masala from AlJami_Vault/Backups/
+  // 6C. List persisted snapshots for a specific Masala
   app.get('/api/vault/masail/:id/backups', async (req, res) => {
     try {
       const masalaId = req.params.id;
@@ -208,6 +214,73 @@ export function registerVaultRoutes(app: express.Express, ctx: ServerRouteContex
     } catch (error: any) {
       const status = typeof error?.statusCode === 'number' ? error.statusCode : 500;
       res.status(status).json({ error: error?.message || 'فشل قراءة سجل النسخ الاحتياطية' });
+    }
+  });
+
+  // 6C-2. List all snapshots across the vault
+  app.get('/api/vault/snapshots', async (_req, res) => {
+    try {
+      const snapshots = await listAllVaultSnapshots(getVaultPath(), 200);
+      res.json({ success: true, snapshots });
+    } catch (error: any) {
+      const status = typeof error?.statusCode === 'number' ? error.statusCode : 500;
+      res.status(status).json({ error: error?.message || 'فشل قراءة خزنة اللقطات' });
+    }
+  });
+
+  // 6C-3. Read full snapshot payload for preview/diff
+  app.get('/api/vault/masail/:id/backups/:filename', async (req, res) => {
+    try {
+      const result = await getMasalaDiskBackup(getVaultPath(), req.params.id, req.params.filename);
+      res.json({ success: true, ...result });
+    } catch (error: any) {
+      const status = typeof error?.statusCode === 'number' ? error.statusCode : 500;
+      res.status(status).json({ error: error?.message || 'فشل قراءة اللقطة' });
+    }
+  });
+
+  // 6C-4. Rename label or pin/unpin a snapshot
+  app.patch('/api/vault/masail/:id/backups/:filename', async (req, res) => {
+    try {
+      const { label, pinned } = req.body || {};
+      await updateMasalaDiskBackupMeta(getVaultPath(), req.params.id, req.params.filename, {
+        ...(label !== undefined ? { label } : {}),
+        ...(typeof pinned === 'boolean' ? { pinned } : {}),
+      });
+      res.json({ success: true, backupFilename: req.params.filename });
+    } catch (error: any) {
+      const status = typeof error?.statusCode === 'number' ? error.statusCode : 500;
+      res.status(status).json({ error: error?.message || 'فشل تحديث اللقطة' });
+    }
+  });
+
+  // 6C-5. Delete an unpinned snapshot
+  app.delete('/api/vault/masail/:id/backups/:filename', async (req, res) => {
+    try {
+      await deleteMasalaDiskBackup(getVaultPath(), req.params.id, req.params.filename);
+      res.json({ success: true, backupFilename: req.params.filename });
+    } catch (error: any) {
+      const status = typeof error?.statusCode === 'number' ? error.statusCode : 500;
+      res.status(status).json({ error: error?.message || 'فشل حذف اللقطة' });
+    }
+  });
+
+  // Global Draft Scratchpad KV
+  app.get('/api/vault/draft-scratchpad', (_req, res) => {
+    try {
+      const val = getKvJson(getVaultPath(), 'global_draft_scratchpad');
+      res.json(val || { doc: null, plainText: '' });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'فشل قراءة المسودة العامة' });
+    }
+  });
+
+  app.post('/api/vault/draft-scratchpad', (req, res) => {
+    try {
+      setKvJson(getVaultPath(), 'global_draft_scratchpad', req.body || { doc: null, plainText: '' });
+      res.json({ success: true });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'فشل حفظ المسودة العامة' });
     }
   });
 
