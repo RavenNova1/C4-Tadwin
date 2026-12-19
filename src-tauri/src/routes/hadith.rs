@@ -96,14 +96,18 @@ async fn browse_hadith_file() -> ApiResult<Json<Value>> {
     {
         let output = tokio::task::spawn_blocking(|| {
             let ps_script = r#"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Windows.Forms
+$owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }
 $dlg = New-Object System.Windows.Forms.OpenFileDialog
 $dlg.Title = 'اختيار قاعدة بيانات الحديث (hadith.db أو hadith.db.zst)'
 $dlg.Filter = 'Hadith Database (*.db;*.zst)|*.db;*.zst|All Files (*.*)|*.*'
 $dlg.CheckFileExists = $true
-if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
     Write-Output $dlg.FileName
 }
+$owner.Dispose()
 "#;
             std::process::Command::new("powershell")
                 .args(["-NoProfile", "-Sta", "-Command", ps_script])

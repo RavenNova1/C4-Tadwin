@@ -13,11 +13,18 @@ pub const VAULT_POINTER_FILENAME: &str = ".aljami-active-vault-path";
 
 pub fn windows_unified_vault_path() -> PathBuf {
     if cfg!(windows) {
-        if let Some(home) = dirs::home_dir() {
-            return home.join("Desktop").join("AlJami_Vault");
+        let home_desk = dirs::home_dir().map(|h| h.join("Desktop").join("AlJami_Vault"));
+        let real_desk = dirs::desktop_dir().map(|d| d.join("AlJami_Vault"));
+        if let Some(ref hd) = home_desk {
+            if let Some(ref rd) = real_desk {
+                if rd != hd && rd.exists() && !hd.exists() {
+                    return rd.clone();
+                }
+            }
+            return hd.clone();
         }
-        if let Some(desk) = dirs::desktop_dir() {
-            return desk.join("AlJami_Vault");
+        if let Some(rd) = real_desk {
+            return rd;
         }
     }
     std::env::temp_dir().join("AlJami_Vault")

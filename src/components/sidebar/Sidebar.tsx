@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useCallback, useEffect, useRef, lazy, Suspense } from 'react';
 import {
   Folder as FolderIcon,
   FolderPlus,
@@ -34,8 +34,13 @@ import {
   Network,
   Lock,
   Unlock,
+  SunMoon,
 } from 'lucide-react';
+const AzkarModal = lazy(() =>
+  import('./AzkarModal').then((m) => ({ default: m.AzkarModal }))
+);
 import { Masala, Folder, SidebarView, AppSettings, WorkbenchConfig } from '../../types';
+import type { DhikrItem } from '../../utils/azkarHelpers';
 import {
   loadExpandedFolders,
   saveExpandedFolders,
@@ -80,6 +85,7 @@ interface SidebarProps {
   onMoveMasalaToFolder?: (masalaId: string, folderId: string | null) => void;
   onDeleteFolder: (id: string) => void;
   onOpenSettings: () => void;
+  onSaveAzkarItems?: (items: DhikrItem[] | undefined) => void;
   onToggleSidebar: () => void;
   isGraphOpen?: boolean;
   onToggleGraph?: () => void;
@@ -240,6 +246,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   onMoveMasalaToFolder,
   onDeleteFolder,
   onOpenSettings,
+  onSaveAzkarItems,
   onToggleSidebar,
   isGraphOpen = false,
   onToggleGraph,
@@ -260,6 +267,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const [colorPickerFolderId, setColorPickerFolderId] = useState<string | null>(null);
   const [confirmDeleteFolderId, setConfirmDeleteFolderId] = useState<string | null>(null);
   const [openMenuFolderId, setOpenMenuFolderId] = useState<string | null>(null);
+  const [isAzkarOpen, setIsAzkarOpen] = useState(false);
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>(() =>
     loadExpandedFolders()
   );
@@ -1413,7 +1421,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     <aside
       id="main-sidebar"
       style={{ width: `${liveSidebarWidth ?? sidebarWidthPx}px` }}
-      className={`absolute inset-y-0 right-0 md:relative md:inset-auto max-w-[92vw] h-full bg-[#FAF9F6] border-l border-stone-200/90 flex flex-col shrink-0 select-none z-30 md:z-20 shadow-xl md:shadow-none ${
+      className={`absolute inset-y-0 right-0 md:relative md:inset-auto max-w-[92vw] h-full bg-[#EFE8D9] border-l border-[#D8CEBC] flex flex-col shrink-0 select-none z-30 md:z-20 shadow-xl md:shadow-none ${
         isResizingSidebar ? '' : 'transition-[width] duration-150'
       } overflow-x-hidden`}
       dir="rtl"
@@ -1431,7 +1439,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         />
       )}
       {/* Compact Top Row: Search Input + Settings & Collapse Controls */}
-      <div className="p-2.5 border-b border-stone-200/80 space-y-2 bg-[#FAF9F6] min-w-0">
+      <div className="p-2.5 border-b border-[#D8CEBC]/90 space-y-2 bg-[#EFE8D9] min-w-0">
         <div className="flex items-center gap-1.5 min-w-0">
           {/* Compact Search Bar */}
           {showSearch && (
@@ -1446,7 +1454,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 onChange={(e) => onSearchChange(e.target.value)}
                 placeholder="بحث في المسائل والوسوم..."
                 aria-label="بحث فوري في المسائل والوسوم"
-                className="w-full min-w-0 h-8 pr-8 pl-6 text-xs font-medium bg-white border border-stone-200/90 rounded-lg focus:outline-none focus:ring-2 focus:ring-stone-900/10 focus:border-stone-400 text-stone-900 placeholder:text-stone-400 transition-[background-color,border-color] duration-150"
+                className="w-full min-w-0 h-8 pr-8 pl-6 text-xs font-medium bg-[#FAF6EC] border border-[#D4CBB9] rounded-lg focus:outline-none focus:ring-2 focus:ring-stone-900/10 focus:border-stone-500 text-stone-900 placeholder:text-stone-400 transition-[background-color,border-color] duration-150"
               />
               {searchQuery && (
                 <button
@@ -1508,7 +1516,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 }
               }}
               title="إنشاء مسودة فورية في مجلد Draft (اختصار: Ctrl+D)"
-              className="h-8 flex items-center justify-center gap-1 px-2.5 bg-white hover:bg-amber-50/75 text-stone-700 hover:text-amber-950 border border-stone-200/90 hover:border-amber-300/80 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="h-8 flex items-center justify-center gap-1 px-2.5 bg-[#FAF6EC] hover:bg-amber-50/75 text-stone-700 hover:text-amber-950 border border-[#D4CBB9] hover:border-amber-300/80 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <ClipboardPaste size={13.5} className="text-amber-600 shrink-0" />
               <span dir="ltr">+ Draft</span>
@@ -1524,7 +1532,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
               className={`h-8 flex items-center justify-center gap-1 px-2.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 isMasailPanelOpen
                   ? 'bg-indigo-50/85 border-indigo-200/90 text-indigo-950'
-                  : 'bg-white border-stone-200/90 text-stone-700 hover:bg-indigo-50/50 hover:border-indigo-200/70 hover:text-indigo-950'
+                  : 'bg-[#FAF6EC] border-[#D4CBB9] text-stone-700 hover:bg-indigo-50/50 hover:border-indigo-200/70 hover:text-indigo-950'
               }`}
             >
               <PanelLeftOpen
@@ -1949,11 +1957,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                             }`}
                           >
                             <div className="min-w-0 flex-1">
-                              <div className="truncate leading-snug">
+                              <div className="truncate leading-[1.65] py-0.5">
                                 {item.title || 'مسألة بدون عنوان'}
                               </div>
                               {folder && (
-                                <div className="text-[10px] font-normal text-stone-400 truncate leading-tight">
+                                <div className="text-[10px] font-normal text-stone-400 truncate leading-[1.55]">
                                   {folder.name}
                                 </div>
                               )}
@@ -2081,16 +2089,32 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                   aria-pressed={isGraphOpen}
                   aria-label={isGraphOpen ? 'إغلاق خريطة المعرفة والعودة للمحرر' : 'فتح خريطة المعرفة التفاعلية'}
                   title="خريطة المعرفة التفاعلية (عرض شبكة الروابط بين المسائل والمجلدات)"
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold transition-colors cursor-pointer shrink-0 ${
+                  className={`w-6 h-6 inline-flex items-center justify-center rounded-md border transition-colors cursor-pointer shrink-0 ${
                     isGraphOpen
-                      ? 'bg-sky-600 text-white shadow-xs'
-                      : 'text-sky-700 bg-sky-50/85 hover:bg-sky-100 border border-sky-200/80'
+                      ? 'bg-sky-600 text-white border-sky-600 shadow-xs'
+                      : 'text-sky-600 bg-sky-50 hover:bg-sky-100 hover:text-sky-700 border-sky-200/90'
                   }`}
                 >
-                  <Network size={12.5} />
-                  <span>خريطة المعرفة</span>
+                  <Network size={13.5} />
                 </button>
               )}
+              <button
+                id="sidebar-azkar-btn"
+                data-testid="sidebar-azkar-btn"
+                type="button"
+                onClick={() => setIsAzkarOpen(true)}
+                aria-haspopup="dialog"
+                aria-expanded={isAzkarOpen}
+                aria-label="أذكار الصباح والمساء"
+                title="أذكار الصباح والمساء"
+                className={`w-6 h-6 inline-flex items-center justify-center rounded-md border transition-colors cursor-pointer shrink-0 ${
+                  isAzkarOpen
+                    ? 'bg-amber-700 text-white border-amber-700 shadow-xs'
+                    : 'text-amber-700 bg-amber-50/90 hover:bg-amber-100 hover:text-amber-900 border-amber-200/90'
+                }`}
+              >
+                <SunMoon size={13.5} />
+              </button>
               {/* Lock / Unlock Folder Organization Button (strictly toggles icon only) */}
               <button
                 id="sidebar-folder-lock-btn"
@@ -2184,6 +2208,17 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           </div>
         )}
       </div>
+      {isAzkarOpen && (
+        <Suspense fallback={null}>
+          <AzkarModal
+            isOpen={isAzkarOpen}
+            onClose={() => setIsAzkarOpen(false)}
+            fontFamily={settings.fontFamily}
+            customItems={settings.azkarItems}
+            onSaveCustomItems={onSaveAzkarItems}
+          />
+        </Suspense>
+      )}
     </aside>
   );
 });

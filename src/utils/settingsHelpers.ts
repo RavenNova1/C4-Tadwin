@@ -1,5 +1,6 @@
 import { AppSettings, MainTabId } from '../types';
 import { DEFAULT_AI_SETTINGS, sanitizeAiSettings } from './aiHelpers';
+import { normalizeAzkarItems } from './azkarHelpers';
 import {
   DEFAULT_QUICK_INK_COLOR,
   DEFAULT_QUICK_INK_SHORTCUT,
@@ -88,6 +89,22 @@ export const VALID_HADITH_SEARCH_SCOPES = ['all', 'matn'] as const;
 export const VALID_EXPORT_PAGE_SIZES = ['a4', 'b5', 'letter'] as const;
 export const VALID_TRASH_RETENTION_DAYS = [0, 7, 30, 90] as const;
 export const VALID_STARTUP_VIEWS = ['restore', 'workbench'] as const;
+
+/**
+ * Linearly interpolates the Masail backdrop from clean white-stone (#FBFBF9 at 0)
+ * to full القراءة المريحة warm parchment (#F3ECE0 at 100).
+ */
+export function resolveMasailCanvasColor(warmth?: number): string {
+  const pct =
+    typeof warmth === 'number' && Number.isFinite(warmth)
+      ? Math.min(100, Math.max(0, warmth)) / 100
+      : 1;
+  // #FBFBF9 (251, 251, 249) -> #F3ECE0 (243, 236, 224)
+  const r = Math.round(251 + (243 - 251) * pct);
+  const g = Math.round(251 + (236 - 251) * pct);
+  const b = Math.round(249 + (224 - 249) * pct);
+  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`.toUpperCase();
+}
 
 /**
  * Returns the user's preferred export font, falling back cleanly to the editor font.
@@ -187,8 +204,20 @@ export function sanitizeAppSettings(
   );
   merged.paperBackground = pickFromList(
     src.paperBackground,
-    ['pure-white', 'warm', 'warm-cream', 'sepia', 'soft-gray', 'soft-stone'] as const,
-    defaults.paperBackground ?? 'pure-white'
+    ['pure-white', 'soft-cream', 'warm', 'warm-cream', 'sepia', 'soft-gray', 'soft-stone'] as const,
+    defaults.paperBackground ?? 'warm-cream'
+  );
+  if (src.warmPaperMigrationDone !== true && merged.paperBackground === 'pure-white') {
+    merged.paperBackground = 'warm-cream';
+    merged.warmPaperMigrationDone = true;
+  } else if (typeof src.warmPaperMigrationDone === 'boolean') {
+    merged.warmPaperMigrationDone = src.warmPaperMigrationDone;
+  }
+  merged.readingCanvasWarmth = clampNumber(
+    src.readingCanvasWarmth,
+    0,
+    100,
+    defaults.readingCanvasWarmth ?? 100
   );
   merged.defaultMediaSpeed = pickFromList(
     src.defaultMediaSpeed,
@@ -369,6 +398,13 @@ export function sanitizeAppSettings(
     );
   }
 
+  // Custom Azkar list
+  if (Array.isArray(src.azkarItems)) {
+    merged.azkarItems = normalizeAzkarItems(src.azkarItems);
+  } else if (Array.isArray(defaults.azkarItems)) {
+    merged.azkarItems = normalizeAzkarItems(defaults.azkarItems);
+  }
+
   // Manual Drag-and-Drop Masail ordering
   if (src.masailDrawerSortBy !== undefined || defaults.masailDrawerSortBy !== undefined) {
     merged.masailDrawerSortBy = pickFromList(
@@ -447,8 +483,11 @@ export function parseImportedSettingsJson(
     return { ok: false, error: 'لم يتم العثور على إعدادات معروفة لجامع المسائل داخل الملف.' };
   }
 
-  // Keep existing vaultPath safe if imported from a different OS/PC unless user wants it
+  // Keep existing vaultPath safe if imported from a different OS/PC
   const sanitized = sanitizeAppSettings(candidate, defaults);
+  if (defaults.vaultPath) {
+    sanitized.vaultPath = defaults.vaultPath;
+  }
   return {
     ok: true,
     settings: sanitized,

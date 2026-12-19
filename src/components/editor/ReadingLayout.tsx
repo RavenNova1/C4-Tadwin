@@ -19,6 +19,7 @@ import {
 } from '../../utils/readingLayoutHelpers';
 import { extractDocumentSections } from '../../utils/sectionTransclusionHelpers';
 import { hasPendingExplicitJumpForMasala } from '../../utils/scrollMemoryHelpers';
+import { resolveMasailCanvasColor } from '../../utils/settingsHelpers';
 
 export type ReadingViewMode = 'document' | 'grid';
 
@@ -314,10 +315,15 @@ export const ReadingLayout: React.FC<ReadingLayoutProps> = ({
       ref={scrollContainerRef}
       data-reading-focus={isFocusMode ? 'true' : 'false'}
       data-reading-view={viewMode}
+      style={
+        !isFocusMode
+          ? { backgroundColor: resolveMasailCanvasColor(settings?.readingCanvasWarmth) }
+          : undefined
+      }
       className={`reading-layout-root flex-1 overflow-y-auto custom-scrollbar overscroll-contain panel-enter transition-colors duration-200 ${
         isFocusMode
           ? 'bg-[#F3ECE0] px-4 sm:px-8 py-6 md:py-10'
-          : 'bg-[#FBFBF9] px-4 pt-2 pb-6'
+          : 'px-4 pt-2 pb-6'
       }`}
     >
       {/* Minimal Printed-Book Bar (only visible when القراءة المريحة is active) */}

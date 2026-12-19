@@ -268,12 +268,18 @@ async fn browse_bookmark_pdf() -> ApiResult<Json<Value>> {
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Windows.Forms
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
 $dlg = New-Object System.Windows.Forms.OpenFileDialog
 $dlg.Title = 'اختيار كتاب PDF للربط المرجعي (دون نسخ)'
 $dlg.Filter = 'PDF Files (*.pdf)|*.pdf|All Files (*.*)|*.*'
 $dlg.CheckFileExists = $true
-if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-    Write-Output $dlg.FileName
+try {
+    if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
+        Write-Output $dlg.FileName
+    }
+} finally {
+    $owner.Dispose()
 }
 "#;
             std::process::Command::new("powershell")

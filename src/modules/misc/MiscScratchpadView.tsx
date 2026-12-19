@@ -69,6 +69,7 @@ import {
   cleanPastedHtml,
   detectSlashTrigger,
   sanitizeTipTapContent,
+  setEditorContentCleanly,
 } from '../../utils/editorHelpers';
 import { extractPlainTextFromDraftDoc } from '../../utils/masalaDraftHelpers';
 import { summarizeToggleOpenStates } from '../../utils/toggleHelpers';
@@ -91,9 +92,16 @@ import {
 } from '../../components/editor/extensions';
 import { DateChip, SallallahuAutoExpand } from '../../components/editor/DateChipNode';
 import { ScholarlyImage } from '../../components/editor/MediaNodes';
+import { BookmarkBlock, EmbedBlock, LinkMention } from '../../components/editor/EmbedNodes';
 import { SelectionBubbleMenu } from '../../components/editor/SelectionBubbleMenu';
 import { SlashCommandMenu } from '../../components/editor/SlashCommandMenu';
 import { NotionBlockOverlay } from '../../components/editor/NotionBlockOverlay';
+import {
+  EditorLinkOverlays,
+  QuickLinkToolbarControl,
+  useEditorLinkTools,
+} from '../../components/editor/EditorLinkSupport';
+import { tryHandleMarkdownPaste } from '../../utils/markdownHelpers';
 import {
   HEADING_LEVEL_OPTIONS,
   SCHOLARLY_COLOR_GROUPS,
@@ -208,16 +216,26 @@ export const MiscScratchpadView: React.FC<MiscScratchpadViewProps> = ({
     setShowBlocksMenu(false);
   }, []);
 
+  const editorRef = useRef<Editor | null>(null);
+  const linkTools = useEditorLinkTools({
+    editorRef,
+    isOpen: activePad?.mode === 'text',
+    readOnly: false,
+    defaultEmbedWidth: 'full',
+    onAfterOpenPopover: closeAllMenus,
+  });
+
   useEffect(() => {
     const onDocMouseDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
       if (!target?.closest('[data-pad-popover="true"]')) {
         closeAllMenus();
+        linkTools.setShowLinkPopover(false);
       }
     };
     document.addEventListener('mousedown', onDocMouseDown);
     return () => document.removeEventListener('mousedown', onDocMouseDown);
-  }, [closeAllMenus]);
+  }, [closeAllMenus, linkTools.setShowLinkPopover]);
 
   const commitEditorToPad = useCallback((ed: Editor | null, targetPadId: string) => {
     if (!ed || ed.isDestroyed || !targetPadId) return;
@@ -276,6 +294,9 @@ export const MiscScratchpadView: React.FC<MiscScratchpadViewProps> = ({
       ToggleTitle,
       ToggleBody,
       DividerBlock,
+      EmbedBlock,
+      BookmarkBlock,
+      LinkMention,
       DateChip,
       SallallahuAutoExpand,
       FontSize,
@@ -343,8 +364,6 @@ export const MiscScratchpadView: React.FC<MiscScratchpadViewProps> = ({
     }
   }, []);
 
-  const editorRef = useRef<Editor | null>(null);
-
   const editor = useEditor({
     extensions,
     content: EMPTY_SCRATCHPAD_DOC,
@@ -358,32 +377,39 @@ export const MiscScratchpadView: React.FC<MiscScratchpadViewProps> = ({
       transformPastedHTML: (html: string) => cleanPastedHtml(html),
       handlePaste: (_view, event) => {
         const items = event.clipboardData?.items;
-        if (!items) return false;
-        for (const item of Array.from(items)) {
-          if (item.type.startsWith('image/')) {
-            const file = item.getAsFile();
-            if (!file) continue;
-            event.preventDefault();
-            const reader = new FileReader();
-            reader.onload = () => {
-              if (typeof reader.result === 'string' && editorRef.current) {
-                void uploadAndInsertImage(editorRef.current, reader.result, file.name);
-              }
-            };
-            reader.readAsDataURL(file);
-            return true;
+        if (items) {
+          for (const item of Array.from(items)) {
+            if (item.type.startsWith('image/')) {
+              const file = item.getAsFile();
+              if (!file) continue;
+              event.preventDefault();
+              const reader = new FileReader();
+              reader.onload = () => {
+                if (typeof reader.result === 'string' && editorRef.current) {
+                  void uploadAndInsertImage(editorRef.current, reader.result, file.name);
+                }
+              };
+              reader.readAsDataURL(file);
+              return true;
+            }
           }
         }
-        return false;
+        return (
+          linkTools.handlePasteStandaloneUrl(event) ||
+          tryHandleMarkdownPaste(editorRef.current, event)
+        );
       },
+      handleClickOn: (view: any, pos: number, _node: any, _nodePos: number, event: MouseEvent) =>
+        linkTools.handleClickOnLink(view, pos, event),
     },
     onSelectionUpdate: ({ editor: ed }) => {
       setFormatTick((t) => (t + 1) % 100000);
       syncSlashMenu(ed);
     },
-    onUpdate: ({ editor: ed }) => {
+    onUpdate: ({ editor: ed, transaction }) => {
       setFormatTick((t) => (t + 1) % 100000);
       syncSlashMenu(ed);
+      linkTools.syncPastePopoverOnUpdate(ed, transaction);
       if (isHydratingRef.current) return;
       dirtyRef.current = true;
       if (pendingSaveTimerRef.current !== null) {
@@ -415,14 +441,12 @@ export const MiscScratchpadView: React.FC<MiscScratchpadViewProps> = ({
 
     isHydratingRef.current = true;
     try {
-      editor.commands.setContent(nextDoc, { emitUpdate: false });
+      setEditorContentCleanly(editor, nextDoc);
       loadedPadIdRef.current = activePad.id;
       dirtyRef.current = false;
       setFormatTick((t) => (t + 1) % 100000);
     } finally {
-      window.setTimeout(() => {
-        isHydratingRef.current = false;
-      }, 0);
+      isHydratingRef.current = false;
     }
   }, [editor, activePad, flushPendingSave]);
 
@@ -475,7 +499,7 @@ export const MiscScratchpadView: React.FC<MiscScratchpadViewProps> = ({
       loadedPadIdRef.current = '';
       if (editor && !editor.isDestroyed) {
         isHydratingRef.current = true;
-        editor.commands.setContent(EMPTY_SCRATCHPAD_DOC, { emitUpdate: false });
+        setEditorContentCleanly(editor, EMPTY_SCRATCHPAD_DOC);
         isHydratingRef.current = false;
       }
       updateActivePad(
@@ -492,19 +516,35 @@ export const MiscScratchpadView: React.FC<MiscScratchpadViewProps> = ({
 
   const handleSwitchMode = (mode: 'text' | 'checklist') => {
     if (!activePad || activePad.mode === mode) return;
+    flushPendingSave(editorRef.current);
     if (mode === 'checklist') {
       let currentPlain = activePad.content;
+      let latestDoc = activePad.doc;
       if (editor && !editor.isDestroyed && loadedPadIdRef.current === activePad.id) {
         const docJson = sanitizeTipTapContent(editor.getJSON());
+        latestDoc = docJson;
         currentPlain = extractPlainTextFromDraftDoc(docJson);
       }
       loadedPadIdRef.current = '';
       const converted = textLinesToChecklist(currentPlain);
-      updateActivePad({ mode: 'checklist', content: currentPlain, checklist: converted });
+      updateActivePad({
+        mode: 'checklist',
+        content: currentPlain,
+        doc: latestDoc,
+        checklist: converted,
+      });
     } else {
       const txt = checklistToPlainText(activePad.checklist);
       const nextPlain = txt || activePad.content;
-      const nextDoc = plainTextToTipTapDoc(nextPlain);
+      const existingDoc =
+        activePad.doc && typeof activePad.doc === 'object' && activePad.doc.type === 'doc'
+          ? sanitizeTipTapContent(activePad.doc)
+          : null;
+      const existingPlain = existingDoc ? extractPlainTextFromDraftDoc(existingDoc).trim() : '';
+      const nextDoc =
+        existingDoc && existingPlain === nextPlain.trim()
+          ? existingDoc
+          : plainTextToTipTapDoc(nextPlain);
       loadedPadIdRef.current = '';
       updateActivePad({ mode: 'text', content: nextPlain, doc: nextDoc });
     }
@@ -1423,7 +1463,7 @@ export const MiscScratchpadView: React.FC<MiscScratchpadViewProps> = ({
                           .focus()
                           .insertContent({
                             type: 'dateChip',
-                            attrs: { date: getTodayIsoDate(), calendar: 'gregorian', variant: 'pill' },
+                            attrs: { isoDate: getTodayIsoDate(), calendarMode: 'gregorian' },
                           })
                           .run();
                         setShowBlocksMenu(false);
@@ -1462,6 +1502,18 @@ export const MiscScratchpadView: React.FC<MiscScratchpadViewProps> = ({
               >
                 <ImageIcon size={13} />
               </button>
+
+              <QuickLinkToolbarControl
+                editor={editor}
+                isOpen={linkTools.showLinkPopover}
+                onToggle={() => {
+                  closeAllMenus();
+                  linkTools.toggleLinkPopover();
+                }}
+                onClose={() => linkTools.setShowLinkPopover(false)}
+                buttonClassName={fmtBtn(linkTools.showLinkPopover || editor.isActive('link'))}
+                popoverAttr={{ 'data-pad-popover': 'true' }}
+              />
 
               <span className="h-4 w-px bg-stone-300/60 mx-0.5" />
 
@@ -1555,7 +1607,7 @@ export const MiscScratchpadView: React.FC<MiscScratchpadViewProps> = ({
                   <>
                     <SelectionBubbleMenu
                       editor={editor}
-                      isSuppressed={slashMenuState.isOpen}
+                      isSuppressed={slashMenuState.isOpen || linkTools.hasActiveOverlay}
                       quickInkColor={DEFAULT_QUICK_INK_COLOR}
                       quickInkShortcut={DEFAULT_QUICK_INK_SHORTCUT}
                     />
@@ -1568,18 +1620,33 @@ export const MiscScratchpadView: React.FC<MiscScratchpadViewProps> = ({
                       onClose={() => setSlashMenuState((s) => ({ ...s, isOpen: false }))}
                       position={slashMenuState.position}
                       onTriggerImageUpload={() => imageInputRef.current?.click()}
+                      onTriggerLinkInsert={() => linkTools.openLinkPopover()}
+                      onTriggerEmbedInsert={() => linkTools.setEmbedDialogMode('embed')}
+                      onTriggerBookmarkInsert={() => linkTools.setEmbedDialogMode('bookmark')}
                       onTriggerDateInsert={() => {
                         editor
                           .chain()
                           .focus()
                           .insertContent({
                             type: 'dateChip',
-                            attrs: { date: getTodayIsoDate(), calendar: 'gregorian', variant: 'pill' },
+                            attrs: { isoDate: getTodayIsoDate(), calendarMode: 'gregorian' },
                           })
                           .run();
                       }}
                       keyHandlerRef={slashKeyHandlerRef}
                       paneId={`misc-pad-${activePad.id}`}
+                    />
+                    <EditorLinkOverlays
+                      editor={editor}
+                      readOnly={false}
+                      pasteLinkState={linkTools.pasteLinkState}
+                      onChoosePaste={linkTools.handlePasteLinkChoice}
+                      onDismissPaste={() => linkTools.setPasteLinkState(null)}
+                      embedDialogMode={linkTools.embedDialogMode}
+                      onConfirmEmbed={linkTools.handleConfirmEmbedDialog}
+                      onCloseEmbed={() => linkTools.setEmbedDialogMode(null)}
+                      activeLinkCard={linkTools.activeLinkCard}
+                      onCloseLinkCard={() => linkTools.setActiveLinkCard(null)}
                     />
                   </>
                 )}

@@ -159,7 +159,11 @@ export function upsertBookmarkAtPath(
       delete next[oldKey];
     }
     const preservedItems =
-      item.type === 'folder' ? item.items ?? previous?.items ?? {} : item.items;
+      item.type === 'folder'
+        ? item.items !== undefined && !(oldKey && previous?.type === 'folder' && Object.keys(item.items).length === 0)
+          ? item.items
+          : previous?.items ?? item.items ?? {}
+        : item.items;
 
     next[cleanKey] = {
       ...item,

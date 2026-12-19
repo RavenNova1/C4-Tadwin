@@ -855,7 +855,11 @@ export function buildInteractiveHtmlDocument(params: InteractiveHtmlShellParams)
           } catch (e) {}
         }
       };
-      applyTheme(root.getAttribute('data-reader-theme') || 'light', false);
+      var savedTheme = '';
+      try {
+        savedTheme = localStorage.getItem(STORAGE_THEME) || '';
+      } catch (e) {}
+      applyTheme(root.getAttribute('data-reader-theme') || savedTheme, false);
       document.querySelectorAll('.theme-btn').forEach(function(btn){
         btn.addEventListener('click', function(){
           var target = btn.getAttribute('data-set-theme');

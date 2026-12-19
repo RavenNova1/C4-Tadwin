@@ -148,7 +148,7 @@ export function autoLayoutTree(
     for (const child of childrenOf.get(cur) || []) {
       const nextLv = curLv + 1;
       const prev = level.get(child);
-      if (prev === undefined || prev < nextLv) {
+      if (nextLv <= nodes.length && (prev === undefined || prev < nextLv)) {
         level.set(child, nextLv);
         queue.push(child);
       }
@@ -554,7 +554,7 @@ export function buildTreeSvgMarkup(tree: SahabahTree): string {
       const sub = escapeSvgXml(n.note || getRoleLabelArabic(n.role));
       return `<g transform="translate(${n.x}, ${n.y})">
         <rect width="${TREE_CARD_W}" height="${TREE_CARD_H}" rx="16" fill="${fill}" stroke="${border}" stroke-width="2" />
-        <text x="${TREE_CARD_W / 2}" y="38" text-anchor="middle" font-size="15" font-weight="800" fill="#123832">${escapeSvgXml(n.name)}</text>
+        <text x="${TREE_CARD_W / 2}" y="38" text-anchor="middle" font-size="15" font-weight="700" fill="#123832">${escapeSvgXml(n.name)}</text>
         <text x="${TREE_CARD_W / 2}" y="60" text-anchor="middle" font-size="11" fill="#52685f">${sub}</text>
       </g>`;
     })

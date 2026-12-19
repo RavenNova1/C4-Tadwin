@@ -112,12 +112,24 @@ export const API_ENDPOINTS = {
   quran: {
     tadabburList: '/api/quran/tadabbur',
     tadabburBySurah: (surahNumber: number) => `/api/quran/tadabbur/${surahNumber}`,
+    tadabburPagesBySurah: (surahNumber: number) => `/api/quran/tadabbur-pages/${surahNumber}`,
+    tadabburPageImage: (pageNumber: number) => `/api/quran/tadabbur-page-image/${pageNumber}`,
   },
   tilawa: {
     data: '/api/tilawa/data',
     ffmpegStatus: '/api/tilawa/ffmpeg-status',
+    reciters: '/api/tilawa/reciters',
+    downloadAyahRange: '/api/tilawa/download-ayah-range',
+    downloadYoutube: '/api/tilawa/download-youtube',
+    cloudConfig: '/api/tilawa/cloud-config',
+    cloudTest: '/api/tilawa/cloud-test',
+    cloudList: '/api/tilawa/cloud-list',
+    cloudUploadClip: '/api/tilawa/cloud-upload-clip',
+    cloudUploadChain: '/api/tilawa/cloud-upload-chain',
+    cloudDelete: '/api/tilawa/cloud-delete',
     compress: '/api/tilawa/compress',
     stitchOpus: '/api/tilawa/stitch-opus',
+    playerState: '/api/tilawa/player-state',
   },
   misc: {
     data: '/api/misc/data',
@@ -562,13 +574,15 @@ export interface ReadingQueueItem {
   updatedAt: string;
 }
 
-export type FinishedBookSection = 'books' | 'under_ten' | 'excerpts';
+export type FinishedBookSection = 'books' | 'under_ten' | 'excerpts' | 'listened';
 
 export interface FinishedBookItem {
   id: string;
   title: string;
   author: string;
   section: FinishedBookSection;
+  mediaFormat?: 'playlist' | 'audiobook';
+  link?: string;
   note?: string;
   finishedAt?: string;
 }

@@ -1,9 +1,13 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+const ManualsHubTab = lazy(() =>
+  import('./ManualsHubTab').then((m) => ({ default: m.ManualsHubTab }))
+);
 import { AppSettings, Folder } from '../../types';
 import { saveExpandedFolders } from '../../utils/sidebarStateHelpers';
 import {
   clearTransientLocalStorageCache,
   matchesSettingsTab,
+  resolveMasailCanvasColor,
 } from '../../utils/settingsHelpers';
 import {
   downloadAndInstallFont,
@@ -75,7 +79,8 @@ type SettingsTabId =
   | 'media_images'
   | 'editor_reading'
   | 'modules_export'
-  | 'ai_shamela';
+  | 'ai_shamela'
+  | 'manuals';
 
 export const SettingsWorkspace: React.FC<Props> = ({
   settings,
@@ -408,6 +413,14 @@ export const SettingsWorkspace: React.FC<Props> = ({
       group: 'النظام والبيانات',
       icon: <Database className="w-4 h-4 text-stone-600" />,
       keywords: ['خزانة', 'نسخ احتياطي', 'احتفاظ', 'تلقائية', 'سلة المهملات', 'حذف تلقائي', 'استيراد', 'تصدير', 'مسار', 'كاش', 'مرفقات', 'صور', 'غير مستخدمة', 'تنظيف', 'ضغط', 'دليل الضغط', 'مساحة', 'وسائط', 'hadith.db', 'zip', 'json', 'vault', 'backup', 'retention', 'trash', 'cache', 'restore', 'attachments', 'unused', 'cleanup', 'media', 'zstd', 'compress', 'compression', 'vacuum'],
+    },
+    {
+      id: 'manuals',
+      label: 'الأدلة والمخططات',
+      sub: 'دليل الضغط للذكاء الاصطناعي، README، والمواصفات',
+      group: 'النظام والبيانات',
+      icon: <BookOpenCheck className="w-4 h-4 text-emerald-700" />,
+      keywords: ['أدلة', 'دليل', 'شروحات', 'مخطط', 'ضغط', 'readme', 'hadith.db', 'blueprint', 'manual', 'docs', 'الذكاء الاصطناعي', 'مواصفات'],
     },
   ];
 
@@ -1451,19 +1464,88 @@ export const SettingsWorkspace: React.FC<Props> = ({
                 />
               </label>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="p-4 rounded-xl bg-[#E9E5DC] border border-[#D5CEC2] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-sm font-bold text-stone-900 block">
+                      خلفية المسائل الافتراضية (درجة الدفء حول الورقة)
+                    </span>
+                    <span className="text-[12px] text-stone-700 block mt-0.5">
+                      الافتراضي الآن هو نفس درجة «القراءة المريحة» (#F3ECE0)، ويمكنك التدرج بينه وبين الأبيض النظيف.
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className="w-6 h-6 rounded-md border border-stone-400 shadow-2xs"
+                      style={{ backgroundColor: resolveMasailCanvasColor(settings.readingCanvasWarmth) }}
+                      title={resolveMasailCanvasColor(settings.readingCanvasWarmth)}
+                    />
+                    <span className="text-xs font-mono font-bold text-stone-900">
+                      {settings.readingCanvasWarmth ?? 100}%
+                    </span>
+                  </div>
+                </div>
+
+                <input
+                  id="slider-reading-canvas-warmth"
+                  data-testid="slider-reading-canvas-warmth"
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={settings.readingCanvasWarmth ?? 100}
+                  onChange={(e) =>
+                    onUpdateSettings({ readingCanvasWarmth: parseInt(e.target.value, 10) })
+                  }
+                  className="w-full accent-stone-900 cursor-pointer"
+                />
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {[
+                    { pct: 0, label: 'أبيض نظيف (0%)' },
+                    { pct: 35, label: 'دفء خفيف (35%)' },
+                    { pct: 65, label: 'دفء متوسط (65%)' },
+                    { pct: 100, label: 'القراءة المريحة (100%)' },
+                  ].map((preset) => (
+                    <button
+                      key={preset.pct}
+                      type="button"
+                      onClick={() => onUpdateSettings({ readingCanvasWarmth: preset.pct })}
+                      className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold flex items-center justify-between gap-2 cursor-pointer transition ${
+                        (settings.readingCanvasWarmth ?? 100) === preset.pct
+                          ? 'bg-stone-900 text-white border-stone-900'
+                          : 'bg-[#F5F2EB] text-stone-800 border-[#CFC8BB] hover:bg-white'
+                      }`}
+                    >
+                      <span>{preset.label}</span>
+                      <span
+                        className="w-3.5 h-3.5 rounded border border-stone-400 shrink-0"
+                        style={{ backgroundColor: resolveMasailCanvasColor(preset.pct) }}
+                      />
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                 {[
                   { id: 'pure-white', label: 'أبيض ناصع (#FFFFFF)', previewBg: '#FFFFFF' },
-                  { id: 'warm-cream', label: 'كريمي دافئ (#FBF9F3)', previewBg: '#FBF9F3' },
+                  { id: 'soft-cream', label: 'كريمي خفيف (#FDFBF6)', previewBg: '#FDFBF6' },
+                  { id: 'warm-cream', label: 'كريمي دافئ (#F9F4E8)', previewBg: '#F9F4E8' },
                   { id: 'sepia', label: 'ورق تراثي (#F4ECD8)', previewBg: '#F4ECD8' },
-                  { id: 'soft-stone', label: 'حجري هادئ (#F6F5F2)', previewBg: '#F6F5F2' },
+                  { id: 'soft-stone', label: 'حجري هادئ (#F2EFE8)', previewBg: '#F2EFE8' },
                 ].map((bg) => (
                   <button
                     key={bg.id}
                     type="button"
-                    onClick={() => onUpdateSettings({ paperBackground: bg.id as any })}
+                    onClick={() =>
+                      onUpdateSettings({
+                        paperBackground: bg.id as any,
+                        warmPaperMigrationDone: true,
+                      })
+                    }
                     className={`p-3.5 rounded-xl border text-right transition cursor-pointer flex flex-col gap-2 ${
-                      (settings.paperBackground || 'pure-white') === bg.id
+                      (settings.paperBackground || 'warm-cream') === bg.id
                         ? 'bg-[#E3DDD2] border-stone-900 text-stone-900 font-bold'
                         : 'bg-[#E9E5DC] border-[#D5CEC2] text-stone-700 hover:border-[#CFC8BB]'
                     }`}
@@ -1969,6 +2051,15 @@ export const SettingsWorkspace: React.FC<Props> = ({
           {/* ------------------------------------------------------------- */}
           {shouldShowTab('ai_shamela') && (
             <AiShamelaSettingsTab settings={settings} onUpdateSettings={onUpdateSettings} />
+          )}
+
+          {/* ------------------------------------------------------------- */}
+          {/* TAB 12: BUILT-IN MANUALS & TECHNICAL BLUEPRINTS HUB           */}
+          {/* ------------------------------------------------------------- */}
+          {shouldShowTab('manuals') && (
+            <Suspense fallback={null}>
+              <ManualsHubTab />
+            </Suspense>
           )}
         </div>
       </div>

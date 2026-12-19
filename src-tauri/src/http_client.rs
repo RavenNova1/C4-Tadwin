@@ -144,6 +144,13 @@ impl RequestBuilder {
         self
     }
 
+    pub fn raw_body(mut self, bytes: Vec<u8>, content_type: &str) -> Self {
+        self.body = Some(bytes);
+        self.headers
+            .push(("Content-Type".to_string(), content_type.to_string()));
+        self
+    }
+
     pub fn timeout(mut self, dur: Duration) -> Self {
         self.timeout = Some(dur);
         self

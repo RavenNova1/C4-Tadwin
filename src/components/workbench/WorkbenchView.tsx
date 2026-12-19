@@ -369,6 +369,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       id="workbench-workspace"
       dir="rtl"
       className="flex-1 flex flex-col bg-[#F7F6F2] text-stone-900 overflow-hidden min-w-0 panel-enter"
+      onDragEnd={clearDragState}
       onClick={() => {
         if (isDisplayMenuOpen) setIsDisplayMenuOpen(false);
         if (isFilterMenuOpen) setIsFilterMenuOpen(false);

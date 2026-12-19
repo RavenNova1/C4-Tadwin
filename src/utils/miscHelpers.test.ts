@@ -320,3 +320,54 @@ test('drawing bounds, resize handles, SVG image/transparent export, and scratchp
   assert.deepEqual(unpacked.drawings[0].elements[1].points, [0, 0, 12, 8]);
   assert.equal(unpacked.drawings[0].elements[1].tapered, true);
 });
+
+test('multi-line drawing text bounds/SVG export and Hijri day-30 / past once recurrences work accurately', () => {
+  const multiText = {
+    id: 'txt_multi',
+    type: 'text' as const,
+    color: '#1c1917',
+    strokeWidth: 2,
+    x: 20,
+    y: 50,
+    fontSize: 20,
+    text: 'السطر الأول\nالسطر الثاني طويل',
+  };
+  const b = getDrawingElementBounds(multiText);
+  assert.ok(b.h > 40);
+  const svg = buildDrawingSvgExport({
+    id: 'd_multi',
+    title: 'multi',
+    bg: 'warm',
+    isPinned: false,
+    color: 'amber',
+    elements: [multiText],
+    createdAt: '2026-12-15T00:00:00.000Z',
+    updatedAt: '2026-12-15T00:00:00.000Z',
+  });
+  assert.equal(svg.includes('<tspan'), true);
+  assert.equal(svg.includes('السطر الثاني طويل</tspan>'), true);
+
+  // Past one-time event returns null instead of expired date
+  assert.equal(
+    getNextOccurrenceIso({ date: '2026-12-01', recurrence: 'once' }, '2026-12-15', 0),
+    null
+  );
+
+  // Find a 30-day Hijri month origin and test a 29-day month for clamped monthly_hijri match
+  const thirtyCandidates = ['2026-11-10', '2026-12-10', '2027-01-09', '2027-02-07'];
+  const day30Iso = thirtyCandidates.find((d) => gregorianToHijri(d, 0).day === 30);
+  if (day30Iso) {
+    // Advance one synodic month; if that Hijri month has 29 days, day 29 should match clamped day 30
+    const nextMonthEnd = ['2026-12-09', '2027-01-08', '2027-02-06', '2027-03-08'].find((d) => {
+      const h = gregorianToHijri(d, 0);
+      const hTomorrow = gregorianToHijri(addDaysIso(d, 1), 0);
+      return h.day === 29 && hTomorrow.day === 1;
+    });
+    if (nextMonthEnd) {
+      assert.equal(
+        doesEventOccurOnDate({ date: day30Iso, recurrence: 'monthly_hijri' }, nextMonthEnd, 0),
+        true
+      );
+    }
+  }
+});

@@ -187,11 +187,11 @@ export const MiscSettingsView: React.FC<MiscSettingsViewProps> = ({
                 onChange={(e) => onUpdateSettings({ hijriOffsetDays: Number(e.target.value) as -2 | -1 | 0 | 1 | 2 })}
                 className="w-full h-8 px-2.5 rounded-lg bg-white border border-stone-300 text-xs font-semibold"
               >
-                <option value={-2}>تقديم -٢ يوم</option>
-                <option value={-1}>تقديم -١ يوم</option>
+                <option value={-2}>تأخير -٢ يوم</option>
+                <option value={-1}>تأخير -١ يوم</option>
                 <option value={0}>تقويم أم القرى القياسي (٠)</option>
-                <option value={1}>تأخير +١ يوم</option>
-                <option value={2}>تأخير +٢ يوم</option>
+                <option value={1}>تقديم +١ يوم</option>
+                <option value={2}>تقديم +٢ يوم</option>
               </select>
             </div>
 

@@ -262,5 +262,32 @@ test('setBookmarkProgress supports direct jump, auto-complete at target total, a
     statusFilter: 'all',
   });
   assert.equal(allInside.length, 1);
+
+  // Renaming a populated folder preserves all child items even if items is omitted or {}
+  const renamedKeepOmitted = upsertBookmarkAtPath(state.bookmarks, [], 'المتون', 'المتون والرسائل', {
+    type: 'folder',
+    category: 'Book',
+    page: '',
+    juz: '',
+    last_updated: '2026-05-02 12:00',
+  });
+  assert.equal(renamedKeepOmitted['المتون'], undefined);
+  assert.ok(renamedKeepOmitted['المتون والرسائل'].items?.['الأصول الثلاثة']);
+
+  const renamedKeepEmptyObj = upsertBookmarkAtPath(
+    renamedKeepOmitted,
+    [],
+    'المتون والرسائل',
+    'المتون',
+    {
+      type: 'folder',
+      category: 'Book',
+      page: '',
+      juz: '',
+      last_updated: '2026-05-02 12:05',
+      items: {},
+    }
+  );
+  assert.ok(renamedKeepEmptyObj['المتون'].items?.['الأصول الثلاثة']);
 });
 

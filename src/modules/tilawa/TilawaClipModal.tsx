@@ -1,5 +1,16 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { FileAudio, FileVideo, FolderOpen, Scissors, Sparkles, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BookOpen,
+  Download,
+  FileAudio,
+  FileVideo,
+  FolderOpen,
+  Loader2,
+  Scissors,
+  Sparkles,
+  X,
+  Youtube,
+} from 'lucide-react';
 import { fileApi } from '../../services/fileApi';
 import { hubApi } from '../../services/hubApi';
 import { getSurahAyatFromDataset, QuranDataset, QuranSurahMeta } from '../../utils/quranHelpers';
@@ -16,11 +27,84 @@ import {
   TILAWA_COLOR_ORDER,
   TILAWA_COLOR_STYLES,
   TILAWA_HIFZ_STATUS_META,
+  TILAWA_RECITATION_STYLE_META,
+  TILAWA_RECITATION_STYLE_ORDER,
   TilawaClip,
   TilawaClipColor,
   TilawaHifzStatus,
+  TilawaRecitationStyle,
   TilawaTrackIndex,
+  normalizeRecitationStyle,
 } from '../../utils/tilawaHelpers';
+
+export type TilawaModalSourceMode = 'local' | 'ayah_download' | 'youtube';
+
+export interface TilawaReciterPresetItem {
+  id: string;
+  reciterName: string;
+  label: string;
+  styleBadge: string;
+  supportsExactAyat: boolean;
+}
+
+const FALLBACK_RECITER_PRESETS: TilawaReciterPresetItem[] = [
+  {
+    id: 'husary_murattal',
+    reciterName: 'محمود خليل الحصري',
+    label: 'محمود خليل الحصري — مرتل (عادي)',
+    styleBadge: 'آيات دقيقة • مرتل',
+    supportsExactAyat: true,
+  },
+  {
+    id: 'husary_mujawwad',
+    reciterName: 'محمود خليل الحصري (مجود)',
+    label: 'محمود خليل الحصري — مجود',
+    styleBadge: 'آيات دقيقة • مجود',
+    supportsExactAyat: true,
+  },
+  {
+    id: 'minshawi_mujawwad',
+    reciterName: 'محمد صديق المنشاوي (مجود)',
+    label: 'محمد صديق المنشاوي — مجود',
+    styleBadge: 'آيات دقيقة • مجود',
+    supportsExactAyat: true,
+  },
+  {
+    id: 'minshawi_murattal',
+    reciterName: 'محمد صديق المنشاوي',
+    label: 'محمد صديق المنشاوي — مرتل',
+    styleBadge: 'آيات دقيقة • مرتل',
+    supportsExactAyat: true,
+  },
+  {
+    id: 'abdulbasit_mujawwad',
+    reciterName: 'عبد الباسط عبد الصمد (مجود)',
+    label: 'عبد الباسط عبد الصمد — مجود',
+    styleBadge: 'آيات دقيقة • مجود',
+    supportsExactAyat: true,
+  },
+  {
+    id: 'banna_murattal',
+    reciterName: 'محمود علي البنا',
+    label: 'محمود علي البنا — مرتل',
+    styleBadge: 'آيات دقيقة • مرتل',
+    supportsExactAyat: true,
+  },
+  {
+    id: 'banna_mujawwad',
+    reciterName: 'محمود علي البنا (مجود)',
+    label: 'محمود علي البنا — مجود',
+    styleBadge: 'آيات دقيقة • مجود',
+    supportsExactAyat: true,
+  },
+  {
+    id: 'husary_qasr_surah',
+    reciterName: 'محمود خليل الحصري (بقصر المنفصل)',
+    label: 'محمود خليل الحصري — بقصر المنفصل (سورة كاملة للتقليم)',
+    styleBadge: 'سورة كاملة • الأرشيف',
+    supportsExactAyat: false,
+  },
+];
 
 export interface TilawaClipDraft {
   id?: string;
@@ -34,10 +118,12 @@ export interface TilawaClipDraft {
   fileName: string;
   extension: string;
   fileSize?: number;
+  durationSec?: number | null;
   trimStartSec?: number | null;
   trimEndSec?: number | null;
   color: TilawaClipColor;
   hifzStatus: TilawaHifzStatus;
+  recitationStyle: TilawaRecitationStyle;
   note: string;
   tags: string[];
   compressToOpus?: boolean;
@@ -50,6 +136,7 @@ interface TilawaClipModalProps {
   existingClips: TilawaClip[];
   recentReciters: string[];
   initialSurahNumber: number;
+  initialSourceMode?: TilawaModalSourceMode;
   editingClip?: TilawaClip | null;
   prefillRange?: { ayahStart: number; ayahEnd: number } | null;
   prefillTrack?: TilawaTrackIndex;
@@ -69,6 +156,7 @@ export const TilawaClipModal: React.FC<TilawaClipModalProps> = ({
   existingClips,
   recentReciters,
   initialSurahNumber,
+  initialSourceMode = 'local',
   editingClip,
   prefillRange,
   prefillTrack,
@@ -76,6 +164,13 @@ export const TilawaClipModal: React.FC<TilawaClipModalProps> = ({
   onClose,
   onSave,
 }) => {
+  const [sourceMode, setSourceMode] = useState<TilawaModalSourceMode>('local');
+  const [reciterPresets, setReciterPresets] = useState<TilawaReciterPresetItem[]>(FALLBACK_RECITER_PRESETS);
+  const [selectedPresetId, setSelectedPresetId] = useState<string>('husary_murattal');
+  const [youtubeUrl, setYoutubeUrl] = useState('');
+  const [ytDlpAvailable, setYtDlpAvailable] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+
   const [surahNumber, setSurahNumber] = useState(initialSurahNumber);
   const [ayahStart, setAyahStart] = useState(1);
   const [ayahEnd, setAyahEnd] = useState(10);
@@ -90,18 +185,25 @@ export const TilawaClipModal: React.FC<TilawaClipModalProps> = ({
   const [trimEndInput, setTrimEndInput] = useState('');
   const [color, setColor] = useState<TilawaClipColor>('emerald');
   const [hifzStatus, setHifzStatus] = useState<TilawaHifzStatus>('memorizing');
+  const [recitationStyle, setRecitationStyle] = useState<TilawaRecitationStyle>('');
   const [note, setNote] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [browsing, setBrowsing] = useState(false);
   const [ffmpegAvailable, setFfmpegAvailable] = useState(false);
   const [compressToOpus, setCompressToOpus] = useState(true);
-  const [bitrateKbps, setBitrateKbps] = useState<number>(16);
+  const [bitrateKbps, setBitrateKbps] = useState<number>(24);
 
   useEffect(() => {
     if (!isOpen) return;
     void hubApi.getTilawaFfmpegStatus().then((st) => {
       setFfmpegAvailable(Boolean(st.available));
-    });
+      setYtDlpAvailable(Boolean(st.ytDlpAvailable));
+    }).catch(() => undefined);
+    void hubApi.getTilawaReciters().then((res) => {
+      if (Array.isArray(res?.reciters) && res.reciters.length > 0) {
+        setReciterPresets(res.reciters);
+      }
+    }).catch(() => undefined);
   }, [isOpen]);
 
   const surahMeta = useMemo<QuranSurahMeta>(
@@ -117,11 +219,17 @@ export const TilawaClipModal: React.FC<TilawaClipModalProps> = ({
     [dataset.surahs, surahNumber]
   );
 
+  const existingClipsRef = useRef(existingClips);
+  existingClipsRef.current = existingClips;
+
   // Initialize fields whenever modal opens or props change
   useEffect(() => {
     if (!isOpen) return;
     setErrorMsg(null);
+    setDownloading(false);
+    setYoutubeUrl('');
     if (editingClip) {
+      setSourceMode('local');
       setSurahNumber(editingClip.surahNumber);
       setAyahStart(editingClip.ayahStart);
       setAyahEnd(editingClip.ayahEnd);
@@ -144,6 +252,7 @@ export const TilawaClipModal: React.FC<TilawaClipModalProps> = ({
       );
       setColor(editingClip.color);
       setHifzStatus(editingClip.hifzStatus);
+      setRecitationStyle(normalizeRecitationStyle(editingClip.recitationStyle));
       setNote(editingClip.note || '');
       return;
     }
@@ -173,6 +282,16 @@ export const TilawaClipModal: React.FC<TilawaClipModalProps> = ({
       if (guessedRange && !prefillRange) nextRange = guessedRange;
     }
 
+    const nextMode: TilawaModalSourceMode = prefillFile ? 'local' : initialSourceMode;
+    setSourceMode(nextMode);
+    if (nextMode === 'ayah_download' && !nextReciter) {
+      const defPreset = reciterPresets.find((p) => p.id === 'husary_murattal') || reciterPresets[0];
+      if (defPreset) {
+        setSelectedPresetId(defPreset.id);
+        nextReciter = defPreset.reciterName;
+      }
+    }
+
     setSurahNumber(nextSurah);
     setAyahStart(nextRange.ayahStart);
     setAyahEnd(nextRange.ayahEnd);
@@ -187,12 +306,21 @@ export const TilawaClipModal: React.FC<TilawaClipModalProps> = ({
     setTrimEndInput('');
     setColor(
       nextReciter
-        ? pickColorForReciter(nextReciter, existingClips)
-        : TILAWA_COLOR_ORDER[existingClips.length % TILAWA_COLOR_ORDER.length]
+        ? pickColorForReciter(nextReciter, existingClipsRef.current)
+        : TILAWA_COLOR_ORDER[existingClipsRef.current.length % TILAWA_COLOR_ORDER.length]
     );
     setHifzStatus('memorizing');
+    setRecitationStyle(
+      nextMode === 'ayah_download'
+        ? selectedPresetId.includes('mujawwad')
+          ? 'mujawwad'
+          : 'murattal'
+        : nextMode === 'youtube'
+          ? 'gold'
+          : ''
+    );
     setNote('');
-  }, [isOpen, editingClip, initialSurahNumber, prefillRange, prefillTrack, prefillFile, dataset.surahs, existingClips]);
+  }, [isOpen, editingClip, initialSurahNumber, initialSourceMode, prefillRange, prefillTrack, prefillFile, dataset.surahs]);
 
   const surahAyat = useMemo(
     () => getSurahAyatFromDataset(dataset, surahNumber),
@@ -217,6 +345,11 @@ export const TilawaClipModal: React.FC<TilawaClipModalProps> = ({
     const merged = Array.from(new Set([...recentReciters, ...SUGGESTED_RECITERS]));
     return merged.slice(0, 12);
   }, [recentReciters]);
+
+  const selectedPreset = useMemo(
+    () => reciterPresets.find((p) => p.id === selectedPresetId) || reciterPresets[0],
+    [reciterPresets, selectedPresetId]
+  );
 
   if (!isOpen) return null;
 
@@ -256,14 +389,10 @@ export const TilawaClipModal: React.FC<TilawaClipModalProps> = ({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (downloading) return;
     setErrorMsg(null);
-    const cleanPath = filePath.trim().replace(/^["']|["']$/g, '');
-    if (!cleanPath) {
-      setErrorMsg('يرجى اختيار ملف الصوت أو الفيديو أولاً (أو لصق مساره).');
-      return;
-    }
 
     const startSec = trimStartInput.trim() ? parseTimeMMSS(trimStartInput) : null;
     if (trimStartInput.trim() && startSec === null) {
@@ -281,6 +410,111 @@ export const TilawaClipModal: React.FC<TilawaClipModalProps> = ({
     }
 
     const range = clampAyahRange(ayahStart, ayahEnd, surahMeta.ayahCount);
+
+    if (!editingClip && sourceMode === 'ayah_download') {
+      if (!selectedPreset) {
+        setErrorMsg('يرجى اختيار القارئ أولاً.');
+        return;
+      }
+      if (selectedPreset.supportsExactAyat && range.ayahEnd - range.ayahStart + 1 > 45) {
+        setErrorMsg('الحد الأقصى للدفعة الواحدة هو 45 آية — يمكن تقسيمها إلى دفعتين.');
+        return;
+      }
+      setDownloading(true);
+      try {
+        const res = await hubApi.downloadTilawaAyahRange({
+          reciterId: selectedPreset.id,
+          surahNumber,
+          ayahStart: range.ayahStart,
+          ayahEnd: range.ayahEnd,
+          bitrateKbps,
+          trimStartSec: startSec,
+          trimEndSec: endSec,
+        });
+        const finalReciter = reciter.trim() || res.reciter || selectedPreset.reciterName;
+        onSave({
+          surahNumber,
+          ayahStart: range.ayahStart,
+          ayahEnd: range.ayahEnd,
+          trackIndex,
+          reciter: finalReciter,
+          title: title.trim() || (!selectedPreset.supportsExactAyat ? 'سورة كاملة (الأرشيف)' : ''),
+          filePath: res.file.path,
+          fileName: res.file.name,
+          extension: res.file.extension || 'opus',
+          fileSize: res.file.size,
+          durationSec: res.durationSec ?? null,
+          trimStartSec: null,
+          trimEndSec: null,
+          color,
+          hifzStatus,
+          recitationStyle,
+          note: note.trim(),
+          tags: [],
+          compressToOpus: false,
+          bitrateKbps: res.bitrateKbps,
+        });
+      } catch (err: any) {
+        setErrorMsg(err?.message || 'تعذر تنزيل التلاوة من الإنترنت');
+      } finally {
+        setDownloading(false);
+      }
+      return;
+    }
+
+    if (!editingClip && sourceMode === 'youtube') {
+      const rawUrl = youtubeUrl.trim();
+      if (!rawUrl) {
+        setErrorMsg('يرجى لصق رابط فيديو يوتيوب أو YouTube Shorts أولاً.');
+        return;
+      }
+      setDownloading(true);
+      try {
+        const res = await hubApi.downloadTilawaYoutube({
+          url: rawUrl,
+          surahNumber,
+          ayahStart: range.ayahStart,
+          ayahEnd: range.ayahEnd,
+          bitrateKbps,
+          trimStartSec: startSec,
+          trimEndSec: endSec,
+        });
+        onSave({
+          surahNumber,
+          ayahStart: range.ayahStart,
+          ayahEnd: range.ayahEnd,
+          trackIndex,
+          reciter: reciter.trim() || 'تلاوة مختارة (يوتيوب)',
+          title: title.trim() || res.videoTitle || '',
+          filePath: res.file.path,
+          fileName: res.file.name,
+          extension: res.file.extension || 'opus',
+          fileSize: res.file.size,
+          durationSec: res.durationSec ?? null,
+          trimStartSec: null,
+          trimEndSec: null,
+          color,
+          hifzStatus,
+          recitationStyle,
+          note: note.trim(),
+          tags: [],
+          compressToOpus: false,
+          bitrateKbps: res.bitrateKbps,
+        });
+      } catch (err: any) {
+        setErrorMsg(err?.message || 'تعذر تنزيل المقطع من يوتيوب');
+      } finally {
+        setDownloading(false);
+      }
+      return;
+    }
+
+    const cleanPath = filePath.trim().replace(/^["']|["']$/g, '');
+    if (!cleanPath) {
+      setErrorMsg('يرجى اختيار ملف الصوت أو الفيديو أولاً (أو لصق مساره).');
+      return;
+    }
+
     const derivedName = fileName.trim() || cleanPath.split(/[\\/]/).pop() || 'tilawa';
     const derivedExt = extension.trim() || (derivedName.split('.').pop() || '').toLowerCase();
 
@@ -300,6 +534,7 @@ export const TilawaClipModal: React.FC<TilawaClipModalProps> = ({
       trimEndSec: endSec,
       color,
       hifzStatus,
+      recitationStyle,
       note: note.trim(),
       tags: editingClip?.tags || [],
       compressToOpus: ffmpegAvailable && mediaKindOrExtIsCompressible && compressToOpus,
@@ -316,7 +551,7 @@ export const TilawaClipModal: React.FC<TilawaClipModalProps> = ({
       dir="rtl"
       className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-center justify-center p-4"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && !downloading) onClose();
       }}
     >
       <form
@@ -333,8 +568,9 @@ export const TilawaClipModal: React.FC<TilawaClipModalProps> = ({
           </div>
           <button
             type="button"
+            disabled={downloading}
             onClick={onClose}
-            className="w-7 h-7 rounded-lg flex items-center justify-center text-stone-500 hover:text-stone-900 hover:bg-stone-200/70 transition cursor-pointer"
+            className="w-7 h-7 rounded-lg flex items-center justify-center text-stone-500 hover:text-stone-900 hover:bg-stone-200/70 transition cursor-pointer disabled:opacity-40"
           >
             <X className="w-4 h-4" />
           </button>
@@ -348,76 +584,238 @@ export const TilawaClipModal: React.FC<TilawaClipModalProps> = ({
             </div>
           )}
 
-          {/* File Selector (External Pointer Only) */}
-          <div className="p-3.5 rounded-xl bg-[#F4F0E8] border border-[#DFD7C8] space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold text-stone-800 flex items-center gap-1.5">
-                {mediaKind === 'video' ? (
-                  <FileVideo className="w-4 h-4 text-indigo-700" />
-                ) : (
-                  <FileAudio className="w-4 h-4 text-emerald-700" />
-                )}
-                ملف التلاوة (MP3 / MP4 / M4A / WAV)
-              </span>
-              <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-white border border-stone-300 text-stone-600 font-medium">
-                يُربط من مكانه ولا يُحفظ داخل aljami.db
-              </span>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                dir="ltr"
-                value={filePath}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setFilePath(v);
-                  const base = v.split(/[\\/]/).pop() || '';
-                  if (base) {
-                    setFileName(base);
-                    setExtension((base.split('.').pop() || '').toLowerCase());
-                  }
-                }}
-                placeholder="C:\Users\...\Downloads\Al-Hossary-Nisa-100-110.mp4"
-                className="flex-1 h-9 px-3 rounded-lg bg-white border border-stone-300 text-xs text-stone-800 font-mono focus:outline-none focus:ring-2 focus:ring-amber-500/40"
-              />
+          {!editingClip && (
+            <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[#EFE9DC] border border-[#DDD3C3]">
               <button
                 type="button"
-                disabled={browsing}
-                onClick={() => void handleBrowseFile()}
-                className="h-9 px-3 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-60"
+                disabled={downloading}
+                onClick={() => {
+                  setSourceMode('local');
+                  setErrorMsg(null);
+                }}
+                className={`h-8 px-2.5 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                  sourceMode === 'local'
+                    ? 'bg-stone-900 text-white shadow-xs'
+                    : 'text-stone-700 hover:bg-white/70'
+                }`}
               >
                 <FolderOpen className="w-3.5 h-3.5" />
-                <span>{browsing ? 'جاري الفتح...' : 'اختيار ملف'}</span>
+                <span>ملف من الجهاز</span>
+              </button>
+              <button
+                type="button"
+                disabled={downloading}
+                onClick={() => {
+                  setSourceMode('ayah_download');
+                  setErrorMsg(null);
+                  if (!reciter.trim() && selectedPreset) {
+                    setReciter(selectedPreset.reciterName);
+                    setColor(pickColorForReciter(selectedPreset.reciterName, existingClipsRef.current));
+                  }
+                }}
+                className={`h-8 px-2.5 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                  sourceMode === 'ayah_download'
+                    ? 'bg-emerald-800 text-white shadow-xs'
+                    : 'text-stone-700 hover:bg-white/70'
+                }`}
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+                <span>تحميل آيات (قرآن)</span>
+              </button>
+              <button
+                type="button"
+                disabled={downloading}
+                onClick={() => {
+                  setSourceMode('youtube');
+                  setErrorMsg(null);
+                }}
+                className={`h-8 px-2.5 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                  sourceMode === 'youtube'
+                    ? 'bg-rose-700 text-white shadow-xs'
+                    : 'text-stone-700 hover:bg-white/70'
+                }`}
+              >
+                <Youtube className="w-3.5 h-3.5" />
+                <span>يوتيوب / Shorts</span>
               </button>
             </div>
+          )}
 
-            {ffmpegAvailable && currentExt !== 'opus' && (
-              <div className="pt-1.5 border-t border-[#E2DACB] flex flex-wrap items-center justify-between gap-2">
-                <label className="inline-flex items-center gap-2 text-[11.5px] font-semibold text-stone-800 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={compressToOpus}
-                    onChange={(e) => setCompressToOpus(e.target.checked)}
-                    className="w-3.5 h-3.5 accent-emerald-700 rounded cursor-pointer"
-                  />
-                  <span>ضغط فائق إلى Opus وحفظه في مجلد Tilawa_Audio (خارج قاعدة البيانات)</span>
-                </label>
-                {compressToOpus && (
-                  <select
-                    value={bitrateKbps}
-                    onChange={(e) => setBitrateKbps(Number(e.target.value) || 16)}
-                    className="h-7 px-2 rounded-md bg-white border border-stone-300 text-[11px] font-bold text-stone-800"
-                  >
-                    <option value={12}>12 kbps (أصغر حجم)</option>
-                    <option value={16}>16 kbps (موصى به)</option>
-                    <option value={24}>24 kbps (أوضح)</option>
-                    <option value={32}>32 kbps (جودة عالية)</option>
-                  </select>
+          {sourceMode === 'local' || editingClip ? (
+            /* File Selector (External Pointer Only) */
+            <div className="p-3.5 rounded-xl bg-[#F4F0E8] border border-[#DFD7C8] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-stone-800 flex items-center gap-1.5">
+                  {mediaKind === 'video' ? (
+                    <FileVideo className="w-4 h-4 text-indigo-700" />
+                  ) : (
+                    <FileAudio className="w-4 h-4 text-emerald-700" />
+                  )}
+                  ملف التلاوة (MP3 / MP4 / M4A / WAV)
+                </span>
+                <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-white border border-stone-300 text-stone-600 font-medium">
+                  يُربط من مكانه ولا يُحفظ داخل aljami.db
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={filePath}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setFilePath(v);
+                    const base = v.split(/[\\/]/).pop() || '';
+                    if (base) {
+                      setFileName(base);
+                      setExtension((base.split('.').pop() || '').toLowerCase());
+                    }
+                  }}
+                  placeholder="C:\Users\...\Downloads\Al-Hossary-Nisa-100-110.mp4"
+                  className="flex-1 h-9 px-3 rounded-lg bg-white border border-stone-300 text-xs text-stone-800 font-mono focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+                />
+                <button
+                  type="button"
+                  disabled={browsing}
+                  onClick={() => void handleBrowseFile()}
+                  className="h-9 px-3 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-60"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  <span>{browsing ? 'جاري الفتح...' : 'اختيار ملف'}</span>
+                </button>
+              </div>
+
+              {ffmpegAvailable && currentExt !== 'opus' && (
+                <div className="pt-1.5 border-t border-[#E2DACB] flex flex-wrap items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-2 text-[11.5px] font-semibold text-stone-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={compressToOpus}
+                      onChange={(e) => setCompressToOpus(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-emerald-700 rounded cursor-pointer"
+                    />
+                    <span>ضغط فائق إلى Opus وحفظه في مجلد Tilawa_Audio (خارج قاعدة البيانات)</span>
+                  </label>
+                  {compressToOpus && (
+                    <select
+                      value={bitrateKbps}
+                      onChange={(e) => setBitrateKbps(Number(e.target.value) || 24)}
+                      className="h-7 px-2 rounded-md bg-white border border-stone-300 text-[11px] font-bold text-stone-800"
+                    >
+                      <option value={12}>12 kbps (أصغر حجم)</option>
+                      <option value={16}>16 kbps (اقتصادي)</option>
+                      <option value={24}>24 kbps (الافتراضي · أوضح)</option>
+                      <option value={32}>32 kbps (جودة عالية)</option>
+                    </select>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : sourceMode === 'ayah_download' ? (
+            <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-emerald-950 flex items-center gap-1.5">
+                  <Download className="w-4 h-4 text-emerald-700" />
+                  تحميل نطاق الآيات مباشرةً وضغطه إلى Opus
+                </span>
+                {selectedPreset && (
+                  <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-white border border-emerald-200 text-emerald-800 font-bold">
+                    {selectedPreset.styleBadge}
+                  </span>
                 )}
               </div>
-            )}
-          </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="sm:col-span-2">
+                  <select
+                    value={selectedPresetId}
+                    disabled={downloading}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setSelectedPresetId(nextId);
+                      const found = reciterPresets.find((p) => p.id === nextId);
+                      if (found) {
+                        setReciter(found.reciterName);
+                        setColor(pickColorForReciter(found.reciterName, existingClipsRef.current));
+                        setRecitationStyle(nextId.includes('mujawwad') ? 'mujawwad' : 'murattal');
+                      }
+                    }}
+                    className="w-full h-9 px-2.5 rounded-lg bg-white border border-emerald-300 text-xs font-bold text-stone-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                  >
+                    {reciterPresets.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <select
+                    value={bitrateKbps}
+                    disabled={downloading}
+                    onChange={(e) => setBitrateKbps(Number(e.target.value) || 24)}
+                    className="w-full h-9 px-2 rounded-lg bg-white border border-emerald-300 text-xs font-bold text-stone-800"
+                  >
+                    <option value={12}>Opus 12 kbps</option>
+                    <option value={16}>Opus 16 kbps</option>
+                    <option value={24}>Opus 24 kbps (الافتراضي)</option>
+                    <option value={32}>Opus 32 kbps</option>
+                  </select>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-emerald-900/85 leading-relaxed">
+                {selectedPreset?.supportsExactAyat === false
+                  ? 'ملاحظة: مصحف قصر المنفصل متاح على الإنترنت سورةً كاملة فقط (بدون تقسيم آيات آلي)؛ يمكنك تحديد وقت البداية/النهاية أدناه أو قصّه لاحقاً من المشغل.'
+                  : 'سيتم جلب الآيات المحددة أدناه ودمجها وضغطها تلقائياً إلى Opus في مجلد Tilawa_Audio.'}
+              </p>
+            </div>
+          ) : (
+            <div className="p-3.5 rounded-xl bg-rose-50/65 border border-rose-200 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-rose-950 flex items-center gap-1.5">
+                  <Youtube className="w-4 h-4 text-rose-700" />
+                  تنزيل صوت مقطع يوتيوب أو YouTube Shorts إلى Opus
+                </span>
+                <span
+                  className={`text-[10.5px] px-2 py-0.5 rounded-full border font-bold ${
+                    ytDlpAvailable && ffmpegAvailable
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-amber-50 border-amber-200 text-amber-800'
+                  }`}
+                >
+                  {ytDlpAvailable && ffmpegAvailable ? 'yt-dlp + ffmpeg جاهز' : 'تحقق من yt-dlp / ffmpeg'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input
+                  type="url"
+                  dir="ltr"
+                  disabled={downloading}
+                  value={youtubeUrl}
+                  onChange={(e) => setYoutubeUrl(e.target.value)}
+                  placeholder="https://www.youtube.com/shorts/... أو https://youtu.be/..."
+                  className="sm:col-span-2 h-9 px-3 rounded-lg bg-white border border-rose-300 text-xs text-stone-900 font-mono focus:outline-none focus:ring-2 focus:ring-rose-500/35"
+                />
+                <select
+                  value={bitrateKbps}
+                  disabled={downloading}
+                  onChange={(e) => setBitrateKbps(Number(e.target.value) || 24)}
+                  className="h-9 px-2 rounded-lg bg-white border border-rose-300 text-xs font-bold text-stone-800"
+                >
+                  <option value={12}>Opus 12 kbps</option>
+                  <option value={16}>Opus 16 kbps</option>
+                  <option value={24}>Opus 24 kbps (الافتراضي)</option>
+                  <option value={32}>Opus 32 kbps</option>
+                </select>
+              </div>
+              <p className="text-[11px] text-rose-900/80">
+                حدّد السورة ونطاق الآيات أدناه واسم القارئ، ويمكنك أيضاً تحديد بداية ونهاية القص قبل الضغط.
+              </p>
+            </div>
+          )}
 
           {/* Surah + Ayah Range */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -571,6 +969,39 @@ export const TilawaClipModal: React.FC<TilawaClipModalProps> = ({
 
             <div className="space-y-2">
               <div>
+                <label className="block text-xs font-bold text-stone-700 mb-1">تصنيف التلاوة</label>
+                <div className="grid grid-cols-4 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setRecitationStyle('')}
+                    className={`h-7 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
+                      recitationStyle === ''
+                        ? 'bg-stone-900 text-white border-stone-900'
+                        : 'bg-white hover:bg-stone-100 text-stone-600 border-stone-300'
+                    }`}
+                  >
+                    غير محدد
+                  </button>
+                  {TILAWA_RECITATION_STYLE_ORDER.map((st) => {
+                    const meta = TILAWA_RECITATION_STYLE_META[st];
+                    return (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => setRecitationStyle(st)}
+                        className={`h-7 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
+                          recitationStyle === st
+                            ? meta.activeBtnClass
+                            : 'bg-white hover:bg-stone-100 text-stone-700 border-stone-300'
+                        }`}
+                      >
+                        {meta.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div>
                 <label className="block text-xs font-bold text-stone-700 mb-1">حالة الحفظ للمقطع</label>
                 <select
                   value={hifzStatus}
@@ -649,16 +1080,27 @@ export const TilawaClipModal: React.FC<TilawaClipModalProps> = ({
         <div className="px-5 py-3 bg-[#F2ECE1] border-t border-[#DDD3C3] flex items-center justify-end gap-2">
           <button
             type="button"
+            disabled={downloading}
             onClick={onClose}
-            className="h-9 px-4 rounded-lg bg-white hover:bg-stone-100 border border-stone-300 text-xs font-semibold text-stone-700 cursor-pointer"
+            className="h-9 px-4 rounded-lg bg-white hover:bg-stone-100 border border-stone-300 text-xs font-semibold text-stone-700 cursor-pointer disabled:opacity-50"
           >
             إلغاء
           </button>
           <button
             type="submit"
-            className="h-9 px-5 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold cursor-pointer"
+            disabled={downloading}
+            className="h-9 px-5 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-65"
           >
-            {editingClip ? 'حفظ التعديلات' : 'إضافة إلى الخط الزمني'}
+            {downloading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            <span>
+              {downloading
+                ? 'جاري التنزيل والضغط إلى Opus...'
+                : editingClip
+                  ? 'حفظ التعديلات'
+                  : sourceMode === 'local'
+                    ? 'إضافة إلى الخط الزمني'
+                    : 'تنزيل وإضافة للخط الزمني'}
+            </span>
           </button>
         </div>
       </form>

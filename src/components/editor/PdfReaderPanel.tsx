@@ -121,14 +121,20 @@ export const PdfReaderPanel: React.FC<PdfReaderPanelProps> = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && reader.mode === 'modal') {
+      if (e.key !== 'Escape') return;
+      if (showBookmarksMenu) {
+        e.preventDefault();
+        setShowBookmarksMenu(false);
+        return;
+      }
+      if (reader.mode === 'modal') {
         e.preventDefault();
         onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [reader.mode, onClose]);
+  }, [reader.mode, showBookmarksMenu, onClose]);
 
   useEffect(() => {
     if (!showBookmarksMenu) return;
@@ -257,6 +263,8 @@ export const PdfReaderPanel: React.FC<PdfReaderPanelProps> = ({
   return (
     <div
       ref={splitPanelRef}
+      role={isModal ? 'dialog' : undefined}
+      aria-modal={isModal ? true : undefined}
       style={isModal ? undefined : { width: `${splitWidthPct}%` }}
       onClick={
         isModal

@@ -152,20 +152,20 @@ export function registerMediaRoutes(app: express.Express, ctx: ServerRouteContex
 
       const targetDir = path.join(getVaultPath(), 'Attachments');
       await fs.ensureDir(targetDir);
-      const partPath = path.join(targetDir, `.upload_${uploadId}.part`);
+      const chunkPath = path.join(targetDir, `.upload_${uploadId}_${chunkIndex}.part`);
+      const assembledPath = path.join(targetDir, `.upload_${uploadId}.part`);
 
-      const flags = chunkIndex === 0 ? 'w' : 'a';
-      const writeStream = fs.createWriteStream(partPath, { flags });
+      const writeStream = fs.createWriteStream(chunkPath, { flags: 'w' });
       let aborted = false;
 
       req.on('aborted', () => {
         aborted = true;
         writeStream.destroy();
-        fs.remove(partPath).catch(() => {});
+        fs.remove(chunkPath).catch(() => {});
       });
 
       writeStream.on('error', (err: any) => {
-        fs.remove(partPath).catch(() => {});
+        fs.remove(chunkPath).catch(() => {});
         if (!res.headersSent) {
           res.status(500).json({ error: err?.message || 'فشل كتابة جزء ملف الوسائط' });
         }
@@ -177,15 +177,37 @@ export function registerMediaRoutes(app: express.Express, ctx: ServerRouteContex
           if (chunkIndex < totalChunks - 1) {
             return res.json({ success: true, done: false, chunkIndex, totalChunks });
           }
-          const stat = await fs.stat(partPath);
+          const outStream = fs.createWriteStream(assembledPath, { flags: 'w' });
+          await new Promise<void>((resolve, reject) => {
+            outStream.on('error', reject);
+            outStream.on('finish', resolve);
+            (async () => {
+              for (let i = 0; i < totalChunks; i++) {
+                const p = path.join(targetDir, `.upload_${uploadId}_${i}.part`);
+                if (!(await fs.pathExists(p))) {
+                  throw new Error(`الجزء رقم ${i + 1} من الملف مفقود.`);
+                }
+                const chunkBuf = await fs.readFile(p);
+                outStream.write(chunkBuf);
+              }
+              outStream.end();
+            })().catch((err) => {
+              outStream.destroy();
+              reject(err);
+            });
+          });
+          for (let i = 0; i < totalChunks; i++) {
+            await fs.remove(path.join(targetDir, `.upload_${uploadId}_${i}.part`)).catch(() => {});
+          }
+          const stat = await fs.stat(assembledPath);
           if (stat.size === 0) {
-            await fs.remove(partPath).catch(() => {});
+            await fs.remove(assembledPath).catch(() => {});
             return res.status(400).json({ error: 'الملف المحدد فارغ.' });
           }
           const hash = crypto.randomBytes(4).toString('hex');
           const safeFilename = buildSafeMediaFilename(kind, rawFilename, Date.now(), hash);
           const finalPath = path.join(targetDir, safeFilename);
-          await fs.move(partPath, finalPath, { overwrite: true });
+          await fs.move(assembledPath, finalPath, { overwrite: true });
           const mimeType = getMediaMimeType(safeFilename, contentType);
           res.json({
             success: true,
@@ -199,7 +221,7 @@ export function registerMediaRoutes(app: express.Express, ctx: ServerRouteContex
             fullPath: finalPath,
           });
         } catch (err: any) {
-          fs.remove(partPath).catch(() => {});
+          fs.remove(assembledPath).catch(() => {});
           if (!res.headersSent) {
             res.status(500).json({ error: err?.message || 'تعذر إكمال حفظ ملف الوسائط' });
           }

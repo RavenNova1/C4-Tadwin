@@ -7,12 +7,16 @@ import {
   collectVisibleBlocks,
   computeReorderedIndex,
   deleteBlockAtPos,
+  deleteBlockRangeAtPositions,
   getBlockArabicLabel,
+  getTopLevelBlockRanges,
   insertParagraphAfterBlockAtPos,
   isTextConvertibleBlock,
   liftBlockOutOfToggleAtPos,
   moveBlockWithinContainerAtPos,
   moveTopLevelBlockIntoToggle,
+  resolveSelectedSiblingBlockRange,
+  wrapBlockRangeInToggleAtPositions,
   wrapTopLevelBlockInToggle,
 } from './blockEditorHelpers.ts';
 
@@ -294,4 +298,85 @@ test('progressive Ctrl+A selects only inside active toggleBody first, then expan
     TextSelection.between($a, $b, 1)
   );
   assert.equal(scoped3, null);
+});
+
+test('resolveSelectedSiblingBlockRange & wrapBlockRangeInToggleAtPositions wrap multiple highlighted lines via first block handle', () => {
+  const schema = createToggleTestSchema();
+  const doc = schema.node('doc', null, [
+    schema.node('paragraph', null, [schema.text('السطر الأول')]),
+    schema.node('paragraph', null, [schema.text('السطر الثاني')]),
+    schema.node('paragraph', null, [schema.text('السطر الثالث')]),
+    schema.node('paragraph', null, [schema.text('خارج التحديد')]),
+  ]);
+  const ranges = getTopLevelBlockRanges(doc);
+  assert.equal(ranges.length, 4);
+
+  // Highlight across lines 0, 1, 2 (ending mid-line-2 or right at col 0 of line 3)
+  const ed = createFakeEditor(doc);
+  const multi = resolveSelectedSiblingBlockRange(
+    ed.state.doc,
+    { from: ranges[0].pos + 1, to: ranges[3].pos + 1, empty: false },
+    ranges[0].pos
+  );
+  assert.ok(multi);
+  assert.deepEqual(multi.blockPositions, [ranges[0].pos, ranges[1].pos, ranges[2].pos]);
+  assert.equal(multi.count, 3);
+
+  // Clicking outside the highlighted block does not trigger multi-selection
+  assert.equal(
+    resolveSelectedSiblingBlockRange(
+      ed.state.doc,
+      { from: ranges[0].pos + 1, to: ranges[2].end - 1, empty: false },
+      ranges[3].pos
+    ),
+    null
+  );
+
+  // Single-block highlight returns null (uses regular single-block wrap)
+  assert.equal(
+    resolveSelectedSiblingBlockRange(
+      ed.state.doc,
+      { from: ranges[0].pos + 1, to: ranges[0].end - 2, empty: false },
+      ranges[0].pos
+    ),
+    null
+  );
+
+  assert.equal(wrapBlockRangeInToggleAtPositions(ed, multi.blockPositions, 'مجموعة أسطر'), true);
+  assert.equal(ed.state.doc.childCount, 2);
+  const createdToggle = ed.state.doc.child(0);
+  assert.equal(createdToggle.type.name, 'toggle');
+  assert.equal(createdToggle.child(0).textContent, 'مجموعة أسطر');
+  assert.equal(createdToggle.child(1).childCount, 3);
+  assert.equal(createdToggle.child(1).child(0).textContent, 'السطر الأول');
+  assert.equal(createdToggle.child(1).child(1).textContent, 'السطر الثاني');
+  assert.equal(createdToggle.child(1).child(2).textContent, 'السطر الثالث');
+  assert.equal(ed.state.doc.child(1).textContent, 'خارج التحديد');
+});
+
+test('deleteBlockRangeAtPositions deletes multi-selected blocks cleanly while keeping doc non-empty', () => {
+  const schema = createToggleTestSchema();
+  const doc = schema.node('doc', null, [
+    schema.node('paragraph', null, [schema.text('أ')]),
+    schema.node('paragraph', null, [schema.text('ب')]),
+    schema.node('paragraph', null, [schema.text('ج')]),
+  ]);
+  const ed = createFakeEditor(doc);
+  const ranges = getTopLevelBlockRanges(ed.state.doc);
+
+  assert.equal(deleteBlockRangeAtPositions(ed, [ranges[0].pos, ranges[1].pos]), true);
+  assert.equal(ed.state.doc.childCount, 1);
+  assert.equal(ed.state.doc.child(0).textContent, 'ج');
+
+  // Deleting all blocks inside container leaves one clean empty paragraph
+  const doc2 = schema.node('doc', null, [
+    schema.node('paragraph', null, [schema.text('س١')]),
+    schema.node('paragraph', null, [schema.text('س٢')]),
+  ]);
+  const ed2 = createFakeEditor(doc2);
+  const r2 = getTopLevelBlockRanges(ed2.state.doc);
+  assert.equal(deleteBlockRangeAtPositions(ed2, [r2[0].pos, r2[1].pos]), true);
+  assert.equal(ed2.state.doc.childCount, 1);
+  assert.equal(ed2.state.doc.child(0).type.name, 'paragraph');
+  assert.equal(ed2.state.doc.child(0).textContent, '');
 });

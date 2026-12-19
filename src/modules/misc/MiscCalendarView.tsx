@@ -368,29 +368,32 @@ export const MiscCalendarView: React.FC<MiscCalendarViewProps> = ({
     };
   }, [viewMode, viewYear, viewMonth, settings.calendarNumeralStyle]);
 
+  const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  keyHandlerRef.current = (e: KeyboardEvent) => {
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (modalOpen) {
+      if (e.key === 'Escape') setModalOpen(false);
+      return;
+    }
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      stepPeriod(settings.calendarNavDirection === 'left_forward' ? 1 : -1);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      stepPeriod(settings.calendarNavDirection === 'left_forward' ? -1 : 1);
+    } else if (e.key === 'Home' || e.key.toLowerCase() === 't') {
+      e.preventDefault();
+      jumpToDate(todayIso);
+    }
+  };
+
   // Keyboard shortcuts: Left = Forward (by default), Right = Backward, T/Home = Today
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if (modalOpen) {
-        if (e.key === 'Escape') setModalOpen(false);
-        return;
-      }
-      if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        stepPeriod(settings.calendarNavDirection === 'left_forward' ? 1 : -1);
-      } else if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        stepPeriod(settings.calendarNavDirection === 'left_forward' ? -1 : 1);
-      } else if (e.key === 'Home' || e.key.toLowerCase() === 't') {
-        e.preventDefault();
-        jumpToDate(todayIso);
-      }
-    };
+    const handleKeyDown = (e: KeyboardEvent) => keyHandlerRef.current(e);
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  });
+  }, []);
 
   const openAddModal = (dateIso: string = selectedIso, prefillTitle: string = '') => {
     const defCat = catMap.get(settings.defaultEventCategory) || categories[0];
@@ -1099,19 +1102,22 @@ export const MiscCalendarView: React.FC<MiscCalendarViewProps> = ({
                             </button>
                           </div>
 
-                          <div className="flex items-center gap-1 min-w-0">
-                            {subtleFasting && (
-                              <span
-                                title={subtleFasting.label}
-                                className={`text-[9.5px] px-1 py-0.5 rounded font-bold shrink-0 ${
-                                  subtleFasting.kind === 'white_day'
-                                    ? 'text-amber-700 bg-amber-50'
-                                    : 'text-stone-500 bg-stone-100/80'
-                                }`}
-                              >
-                                {subtleFasting.kind === 'white_day' ? '⚪ البيض' : '🌙 صيام'}
-                              </span>
-                            )}
+                          <div className="flex items-center gap-1 min-w-0 flex-wrap justify-end">
+                            {islamicMarkers
+                              .filter((m) => m.kind !== 'holiday')
+                              .map((marker) => (
+                                <span
+                                  key={marker.id}
+                                  title={marker.label}
+                                  className={`text-[9.5px] px-1 py-0.5 rounded font-bold shrink-0 ${
+                                    marker.kind === 'white_day'
+                                      ? 'text-amber-700 bg-amber-50'
+                                      : 'text-stone-500 bg-stone-100/80'
+                                  }`}
+                                >
+                                  {marker.kind === 'white_day' ? '⚪ البيض' : '🌙 صيام'}
+                                </span>
+                              ))}
                             {secText && (
                               <span
                                 className={`text-[10.5px] font-bold truncate leading-tight px-1 rounded ${
@@ -1330,7 +1336,7 @@ export const MiscCalendarView: React.FC<MiscCalendarViewProps> = ({
 
                   <div className="grid grid-cols-7 gap-0.5 text-center text-[9.5px] font-bold text-stone-400">
                     {weekdayHeaders.map((w) => (
-                      <div key={w.dow}>{w.label.slice(0, 2)}</div>
+                      <div key={w.dow}>{w.label.replace(/^ال/, '').slice(0, 3)}</div>
                     ))}
                   </div>
 

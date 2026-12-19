@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { Masala, Folder, AppSettings } from '../../types';
 import { resolveExportFontFamily } from '../../utils/settingsHelpers';
+import { getTodayIsoDate } from '../../utils/dateChipHelpers';
 import { vaultService } from '../../services/vaultService';
 import {
   allMasailToCompendiumHtml,
@@ -103,7 +104,7 @@ export const BulkExportModal: React.FC<BulkExportModalProps> = ({
         }
       })
       .catch(() => {
-        if (active) setFullMasail(masailRef.current);
+        fullLoadPromiseRef.current = null;
       })
       .finally(() => {
         if (active) setIsLoadingFull(false);
@@ -156,7 +157,7 @@ export const BulkExportModal: React.FC<BulkExportModalProps> = ({
 
   if (!isOpen) return null;
 
-  const safeDate = new Date().toISOString().slice(0, 10);
+  const safeDate = getTodayIsoDate();
   const baseFilename =
     selectedMasail.length === 1
       ? (selectedMasail[0].title || 'مسألة').replace(/[/\\?%*:|"<>]/g, '_').slice(0, 50)
@@ -282,7 +283,12 @@ export const BulkExportModal: React.FC<BulkExportModalProps> = ({
   const handleCopyHtml = async () => {
     if (selectedMasail.length === 0) return;
     try {
-      await navigator.clipboard.writeText(getCompendiumHtml());
+      const targetMasail = await resolveFullSelectedMasail();
+      const html =
+        fullMasail && previewHtml
+          ? previewHtml
+          : allMasailToCompendiumHtml(targetMasail, folders, exportFont, compendiumOpts);
+      await navigator.clipboard.writeText(html);
       setCopiedType('html');
       setTimeout(() => setCopiedType(null), 2500);
     } catch (e) {
@@ -536,7 +542,7 @@ export const BulkExportModal: React.FC<BulkExportModalProps> = ({
                     كتاب PDF مباشر (.pdf)
                   </h3>
                   <p className="text-xs text-gray-600">
-                    تنزيل مباشر بمقاس A4 ({selectedMasail.length}) مع أرقام صفحات الفهرس، روابط تفاعلية، وفواصل جداول ذكية.
+                    تنزيل مباشر بمقاس {(settings.exportPageSize ?? 'a4').toUpperCase()} ({selectedMasail.length}) مع أرقام صفحات الفهرس، روابط تفاعلية، وفواصل جداول ذكية.
                   </p>
                 </div>
               </div>

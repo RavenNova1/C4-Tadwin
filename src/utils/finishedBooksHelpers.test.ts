@@ -33,3 +33,28 @@ test('sanitizeFinishedBooks seeds defaults only when undefined and preserves int
 test('normalizeFinishedSearch normalizes Arabic hamza, ta marbuta, and tashkeel', () => {
   assert.equal(normalizeFinishedSearch('الأُصول الستّة'), 'الاصول السته');
 });
+
+test('sanitizeFinishedBooks preserves listened section with playlist/audiobook format and link', () => {
+  const cleaned = sanitizeFinishedBooks([
+    {
+      id: 'l1',
+      title: 'شرح العقيدة الطحاوية',
+      author: 'الشيخ صالح آل الشيخ',
+      section: 'listened',
+      mediaFormat: 'playlist',
+      link: 'https://youtube.com/playlist?list=PL123',
+    },
+    {
+      id: 'l2',
+      title: 'صحيح البخاري مسموعاً',
+      author: 'الإمام البخاري',
+      section: 'listened',
+      mediaFormat: 'audiobook',
+    },
+  ]);
+  assert.equal(cleaned.length, 2);
+  assert.equal(cleaned[0].section, 'listened');
+  assert.equal(cleaned[0].mediaFormat, 'playlist');
+  assert.equal(cleaned[0].link, 'https://youtube.com/playlist?list=PL123');
+  assert.equal(countFinishedBooksBySection(cleaned).listened, 2);
+});

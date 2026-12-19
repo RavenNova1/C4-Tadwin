@@ -3,6 +3,7 @@ import { Masala, Folder, AppSettings, SidebarView, LightboxState, WorkbenchConfi
 import { vaultService } from './services/vaultService';
 import { syncLocalFontsFromServer } from './utils/fontLoader';
 import { hostBridge } from './services/hostBridge';
+import { fileApi } from './services/fileApi';
 import { mergeRecordPatch, resolveMasalaSavePayload } from './utils/editorHelpers';
 import {
   MasalaLruCache,
@@ -186,7 +187,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showEditorFooterNote: true,
   showOpenTabsBar: true,
   // 5. Paper Surface & Borders
-  paperBackground: 'pure-white',
+  paperBackground: 'warm-cream',
+  readingCanvasWarmth: 100,
+  warmPaperMigrationDone: true,
   paperBorderVisible: true,
   paperShadowVisible: true,
   paperBorderRadius: 16,
@@ -296,6 +299,13 @@ export default function App() {
   // Primary Active Tab: MainTabId | 'settings'
   // Inactive tabs are unmounted cleanly to release DOM/iframe/V8 RAM immediately
   const [activeTab, setActiveTab] = useState<MainTabId | 'settings'>('jami3');
+  const [tilawaMounted, setTilawaMounted] = useState(false);
+
+  useEffect(() => {
+    if (activeTab === 'tilawa') {
+      setTilawaMounted(true);
+    }
+  }, [activeTab]);
 
   // Drag-and-Drop state for top-level header navigation tabs
   const [draggedHeaderTabId, setDraggedHeaderTabId] = useState<MainTabId | null>(null);
@@ -745,6 +755,7 @@ export default function App() {
 
       if (effectiveMasail.length > 0) {
         const activeItems = effectiveMasail.filter((m) => !m.isDeleted && !m.isArchived);
+        const validIds = new Set(activeItems.map((m) => m.id));
         const curId = currentMasalaIdRef.current;
         const curActive = curId
           ? effectiveMasail.find((m) => m.id === curId && !m.isDeleted && !m.isArchived)
@@ -755,25 +766,53 @@ export default function App() {
             ? activeItems[0].id
             : null;
         setCurrentMasalaId(targetId);
+
+        if (secondaryMasalaIdRef.current && !validIds.has(secondaryMasalaIdRef.current)) {
+          secondaryMasalaIdRef.current = null;
+          secondaryFullMasalaRef.current = null;
+          setSecondaryMasalaId(null);
+          setSecondaryFullMasala(null);
+          setIsSplitViewOpen(false);
+        } else if (secondaryMasalaIdRef.current) {
+          const secTargetId = secondaryMasalaIdRef.current;
+          void vaultService.getMasala(secTargetId).then((freshSec) => {
+            if (freshSec && secondaryMasalaIdRef.current === secTargetId) {
+              masailCacheRef.current.set(freshSec);
+              secondaryFullMasalaRef.current = freshSec;
+              setSecondaryFullMasala(freshSec);
+            }
+          }).catch(() => undefined);
+        }
+
         if (targetId) {
           setOpenTabs((prev) => {
-            const validIds = new Set(activeItems.map((m) => m.id));
             const pruned = pruneInvalidTabs(prev, validIds);
             return openOrFocusTab(pruned, targetId);
           });
           try {
             const freshFull = await vaultService.getMasala(targetId);
-            if (freshFull) {
+            if (freshFull && currentMasalaIdRef.current === targetId) {
               masailCacheRef.current.set(freshFull);
+              activeFullMasalaRef.current = freshFull;
               setActiveFullMasala(freshFull);
             }
           } catch {
             // ignore if deleted
           }
+        } else {
+          activeFullMasalaRef.current = null;
+          setActiveFullMasala(null);
+          setOpenTabs([]);
         }
       } else {
         setCurrentMasalaId(null);
+        activeFullMasalaRef.current = null;
         setActiveFullMasala(null);
+        secondaryMasalaIdRef.current = null;
+        secondaryFullMasalaRef.current = null;
+        setSecondaryMasalaId(null);
+        setSecondaryFullMasala(null);
+        setIsSplitViewOpen(false);
         setOpenTabs([]);
       }
     } catch (err) {
@@ -1107,7 +1146,13 @@ export default function App() {
         createDraftRef.current();
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      const isKKey = e.code === 'KeyK' || e.key.toLowerCase() === 'k' || e.key === 'ن';
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && isKKey) {
+        const focusedEl = document.activeElement as HTMLElement | null;
+        const insideProseMirror = Boolean(focusedEl?.closest?.('.ProseMirror'));
+        if (insideProseMirror && (activeTab === 'jami3' || activeTab === 'misc')) {
+          return;
+        }
         e.preventDefault();
         setIsSpotlightOpen((prev) => !prev);
         return;
@@ -1167,15 +1212,42 @@ export default function App() {
       }
     };
 
+    const handleExternalLinkClick = (e: MouseEvent) => {
+      if (!hostBridge.isDesktopHost()) return;
+      const targetEl = e.target as HTMLElement | null;
+      const anchor = targetEl?.closest?.('a[href]') as HTMLAnchorElement | null;
+      if (!anchor) return;
+      // Plain clicks on TipTap inline scholarly-links open the floating card (Ctrl/Cmd+Click opens directly)
+      if (anchor.classList.contains('scholarly-link') && !e.ctrlKey && !e.metaKey) {
+        return;
+      }
+      const rawHref = (anchor.getAttribute('href') || '').trim();
+      if (!rawHref || rawHref.startsWith('#')) return;
+      try {
+        const parsed = new URL(rawHref, window.location.href);
+        if (
+          (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+          parsed.origin !== window.location.origin
+        ) {
+          e.preventDefault();
+          void fileApi.openExternalUrl(parsed.toString());
+        }
+      } catch {
+        // ignore invalid href
+      }
+    };
+
     window.addEventListener('keydown', handleKeyDown, true);
     window.addEventListener('keydown', handleEscBackNavigation, false);
     window.addEventListener('mouseup', handleMouseNavButtons, true);
     window.addEventListener('auxclick', handleMouseNavButtons, true);
+    document.addEventListener('click', handleExternalLinkClick, true);
     return () => {
       window.removeEventListener('keydown', handleKeyDown, true);
       window.removeEventListener('keydown', handleEscBackNavigation, false);
       window.removeEventListener('mouseup', handleMouseNavButtons, true);
       window.removeEventListener('auxclick', handleMouseNavButtons, true);
+      document.removeEventListener('click', handleExternalLinkClick, true);
     };
   }, [isSpotlightOpen]);
 
@@ -1231,30 +1303,29 @@ export default function App() {
 
   const handleCloseTab = useCallback(
     (id: string) => {
-      setOpenTabs((prev) => {
-        const closedIdx = prev.findIndex((t) => t.masalaId === id);
-        if (closedIdx !== -1) {
-          closedTabsStackRef.current = pushClosedTab(closedTabsStackRef.current, {
-            masalaId: id,
-            index: closedIdx,
-            pinned: prev[closedIdx].pinned,
-            closedAt: Date.now(),
-          });
-          setCanReopenClosedTab(closedTabsStackRef.current.length > 0);
+      const prevTabs = openTabsRef.current;
+      const closedIdx = prevTabs.findIndex((t) => t.masalaId === id);
+      if (closedIdx !== -1) {
+        closedTabsStackRef.current = pushClosedTab(closedTabsStackRef.current, {
+          masalaId: id,
+          index: closedIdx,
+          pinned: prevTabs[closedIdx].pinned,
+          closedAt: Date.now(),
+        });
+        setCanReopenClosedTab(closedTabsStackRef.current.length > 0);
+      }
+      const { tabs: nextTabs, nextActiveId } = closeTab(prevTabs, id, currentMasalaIdRef.current);
+      setOpenTabs(nextTabs);
+      if (nextActiveId !== currentMasalaIdRef.current) {
+        if (nextActiveId) {
+          handleSelectMasala(nextActiveId);
+        } else {
+          currentMasalaIdRef.current = null;
+          setCurrentMasalaId(null);
+          activeFullMasalaRef.current = null;
+          setActiveFullMasala(null);
         }
-        const { tabs: nextTabs, nextActiveId } = closeTab(prev, id, currentMasalaIdRef.current);
-        if (nextActiveId !== currentMasalaIdRef.current) {
-          if (nextActiveId) {
-            queueMicrotask(() => handleSelectMasala(nextActiveId));
-          } else {
-            currentMasalaIdRef.current = null;
-            setCurrentMasalaId(null);
-            activeFullMasalaRef.current = null;
-            setActiveFullMasala(null);
-          }
-        }
-        return nextTabs;
-      });
+      }
     },
     [handleSelectMasala]
   );
@@ -2534,6 +2605,7 @@ export default function App() {
                     onMoveMasalaToFolder={handleMoveMasalaToFolder}
                     onDeleteFolder={handleDeleteFolder}
                     onOpenSettings={handleOpenSettingsTab}
+                    onSaveAzkarItems={(azkarItems) => handleUpdateSettings({ azkarItems })}
                     onToggleSidebar={handleToggleSidebar}
                     isGraphOpen={isGraphOpen}
                     onToggleGraph={handleToggleGraph}
@@ -2575,7 +2647,7 @@ export default function App() {
                   />
                 )}
 
-                <div className="flex-1 flex flex-col bg-[#FBFBF9] overflow-hidden">
+                <div className="flex-1 flex flex-col bg-[#F3ECE0] overflow-hidden">
                   {isGraphOpen ? (
                     <div className="flex-1 w-full h-full overflow-hidden panel-enter">
                       <ModuleErrorBoundary name="خريطة المعرفة">
@@ -2893,9 +2965,15 @@ export default function App() {
           </section>
         )}
 
-        {/* VIEW 1D: تلاوة (الخط الزمني لمقاطع الحفظ ودمج القراء) */}
-        {activeTab === 'tilawa' && (
-          <section className="flex-1 w-full h-full overflow-hidden panel-enter">
+        {/* VIEW 1D: تلاوة (يبقى مركّباً بعد أول زيارة ليستمر الصوت عند التنقل بين التبويبات) */}
+        {tilawaMounted && (
+          <section
+            className={
+              activeTab === 'tilawa'
+                ? 'flex-1 w-full h-full overflow-hidden panel-enter'
+                : 'hidden'
+            }
+          >
             <ModuleErrorBoundary name="تلاوة">
               <Suspense fallback={<WorkspaceLoadingFallback />}>
                 <TilawaWorkspace />

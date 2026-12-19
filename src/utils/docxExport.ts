@@ -23,6 +23,7 @@ import {
 
 type DocxBlockChild = Paragraph | Table;
 import { Masala, Folder } from '../types';
+import { getTodayIsoDate } from './dateChipHelpers';
 import {
   ExportFootnote,
   ExportChapter,
@@ -462,7 +463,7 @@ function convertNodeToParagraphs(
           children: [
             new TextRun({
               text: `﴿ ${verseText} ﴾`,
-              font: 'Amiri',
+              font: ctx.fontFamily,
               size: 32, // 16pt
               color: '1C1917',
               rightToLeft: true,
@@ -1927,7 +1928,7 @@ export async function exportMultipleMasailToDocx(
 ): Promise<boolean> {
   const active = masail.filter((m) => !m.isDeleted && !m.isArchived);
   if (active.length === 0) return false;
-  const safeDate = new Date().toISOString().slice(0, 10);
+  const safeDate = getTodayIsoDate();
   const defaultName =
     active.length === 1
       ? (active[0].title || 'مسألة').replace(/[/\\?%*:|"<>]/g, '_')

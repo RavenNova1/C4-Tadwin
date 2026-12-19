@@ -834,7 +834,7 @@ export const WorkbenchCard: React.FC<WorkbenchCardProps> = ({
 
           {/* Primary Title */}
           <h3
-            className={`font-serif font-extrabold leading-snug line-clamp-2 ${colorSpec.titleAccent} ${
+            className={`font-serif font-bold leading-[1.7] py-0.5 line-clamp-2 ${colorSpec.titleAccent} ${
               isSideOrFocus
                 ? 'text-sm'
                 : isSpacious

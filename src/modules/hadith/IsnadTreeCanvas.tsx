@@ -158,11 +158,17 @@ export const IsnadTreeCanvas: React.FC<IsnadTreeCanvasProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [treeData, orientation]);
 
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const delta = e.deltaY < 0 ? 0.1 : -0.1;
-    setZoom((z) => Number(Math.min(2.4, Math.max(0.18, z + delta)).toFixed(2)));
-  };
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.1 : -0.1;
+      setZoom((z) => Number(Math.min(2.4, Math.max(0.18, z + delta)).toFixed(2)));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
 
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -354,7 +360,6 @@ export const IsnadTreeCanvas: React.FC<IsnadTreeCanvasProps> = ({
       {/* Interactive Pan/Zoom SVG Stage */}
       <div
         ref={viewportRef}
-        onWheel={handleWheel}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={() => setIsPanning(false)}

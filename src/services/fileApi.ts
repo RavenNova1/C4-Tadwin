@@ -108,6 +108,23 @@ export const fileApi = {
     }
   },
 
+  async openExternalUrl(url: string): Promise<void> {
+    const trimmed = (url || '').trim();
+    if (!trimmed) return;
+    if (!/^https?:\/\//i.test(trimmed)) return;
+    try {
+      const res = await fetch('/api/files/open-url', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: trimmed }),
+      });
+      if (res.ok) return;
+    } catch {
+      // fallback below
+    }
+    window.open(trimmed, '_blank', 'noopener,noreferrer');
+  },
+
   async revealInExplorer(path: string): Promise<void> {
     const res = await fetch('/api/files/reveal', {
       method: 'POST',

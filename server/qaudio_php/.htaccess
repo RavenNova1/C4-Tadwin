@@ -1,0 +1,21 @@
+Options -Indexes
+
+<IfModule mod_authz_core.c>
+  <FilesMatch "^(config\.php|manifest\.json|manifest\.lock|\.user\.ini)$">
+    Require all denied
+  </FilesMatch>
+</IfModule>
+
+<IfModule !mod_authz_core.c>
+  <FilesMatch "^(config\.php|manifest\.json|manifest\.lock|\.user\.ini)$">
+    Order allow,deny
+    Deny from all
+  </FilesMatch>
+</IfModule>
+
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteRule ^files(/.*)?$ - [F,L]
+  RewriteCond %{HTTP:Authorization} .
+  RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+</IfModule>

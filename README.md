@@ -324,7 +324,8 @@ flowchart LR
 
 Built on **TipTap v3 / ProseMirror** with custom RTL scholarly extensions (`src/components/editor/extensions.tsx`):
 - **Custom Scholarly Blocks**: Collapsible Toggles (`>` / `>>`, `toggleTitle` + `toggleBody`, nested blocks, expand/collapse all), Quranic Ayah blocks (`\آية`, offline `114` surahs / `6,236` ayat picker, Uthmani vs plain toggle, `xs..lg` sizing), Hadith Callout cards, Academic Quotes, Warning/Benefit callouts, Native Word-compatible Tables, Task checklists, Inline Footnotes (`Ctrl+Alt+F` with floating `[1]` hover cards and Footnotes drawer), Media blocks (`audioBlock`, `videoBlock`, YouTube embeds, timestamp bookmarks), and `[[Wikilink]]` / `![[Masala#Section]]` live section transclusion.
-- **Shared Folder Placement (`secondaryFolderIds`)**: Link any Masala into multiple folders simultaneously so edits appear identically everywhere, synced across the Sidebar folder tree, Document header chips, and Knowledge Graph `contains` edges.
+- **Shared Folder Placement (`secondaryFolderIds`) & Folder `انتهى` Section**: Link any Masala into multiple folders simultaneously, and mark completed Masail as **`انتهى`** so they sit neatly collapsed at the top of each folder without cluttering active research.
+- **Full Markdown Paste & Native Chrome Links**: Paste Markdown snippets (from AI, `.md` files, or Manuals) cleanly formatted into any TipTap editor (`DocumentEditor`, `MasalaDraftPaper`, `MiscScratchpadView`), while external links open cleanly in your Windows default browser (Chrome).
 - **Local File & Embedded PDF Pointers (`FilePointerNode.tsx` + `PdfReaderPanel.tsx`)**: Drag-and-drop PDFs and local documents directly into the editor to create clean lightweight pointer cards (never copying large PDFs into `aljami.db`), complete with persistent zoom/page state, total page readout (`routes/files.rs`), and an unobtrusive Workbench Files Library (`WorkbenchFilesLibrary.tsx`).
 - **Word-Like & Notion-Style Ergonomics**:
   - Marginal `+` and `⋮⋮` block handles (`NotionBlockOverlay`) working cleanly on **both top-level blocks and nested blocks inside toggles** (light line selection highlight on handle click, copy/paste full toggles with contents intact, drop before/after/inside, duplicate, unwrap, convert block type).
@@ -371,9 +372,10 @@ flowchart LR
 
 ---
 
-### Comfort Reading Mode (`القراءة المريحة`)
+### Comfort Reading Mode (`القراءة المريحة`) & Warm Canvas Surface
 
-Entering Reading / Focus Mode hides editing chrome cleanly, shows a live scroll progress bar and interactive Chapter/Toggle TOC (`ChaptersRoadmap` + `extractDocumentSections`), and inherits the **exact container width** (`customMaxWidthStyle` / `editorMaxWidth` / `fullWidthEditor` / `readingWidth`) configured for the editor (`ReadingLayout.tsx`) so line wrapping and eye tracking stay 1:1 between writing and reading.
+- Normal Masail editing defaults to the soft parchment canvas warmth (`#F3ECE0`) from **القراءة المريحة**, customizable smoothly via the **خلفية المسائل الافتراضية** slider (`0%–100%`) and 5 paper tones (`pure-white`, `soft-cream`, `warm-cream`, `sepia`, `soft-stone`) inside Settings.
+- Entering Reading / Focus Mode hides editing chrome cleanly, shows a live scroll progress bar and interactive Chapter/Toggle TOC (`ChaptersRoadmap` + `extractDocumentSections`), and inherits the **exact container width** (`customMaxWidthStyle` / `editorMaxWidth` / `fullWidthEditor` / `readingWidth`) configured for the editor (`ReadingLayout.tsx`) so line wrapping and eye tracking stay 1:1 between writing and reading.
 
 ---
 
@@ -399,11 +401,12 @@ sequenceDiagram
 
 ---
 
-### Tilawa Quran Memorization Studio (`تلاوة`)
+### Tilawa Quran Memorization Studio & QAudio Phone Sync (`تلاوة`)
 
-- **Multi-Track Surah Timeline (`TilawaWorkspace.tsx` + `TilawaTimeline.tsx` + `routes/tilawa.rs`)**: Map favorite recitation clips from any Sheikh/Qari onto each Surah's ayah timeline (even with overlapping ranges across up to 3 stacked tracks), with zoomable Surah inspection.
-- **Seamless Playlist Stitching & Independent Looping**: Select non-contiguous or sequential clips across different reciters and chain them together with smooth playback and range looping.
-- **External Opus Audio Storage (`Tilawa_Audio/`)**: Audio files are compressed cleanly outside `aljami.db` (ultra-compact Opus encoding via FFmpeg) so voice libraries never bloat your SQLite database.
+- **3-Track Audacity-Style Surah Timeline (`TilawaWorkspace.tsx` + `TilawaTimeline.tsx` + `routes/tilawa/`)**: Map favorite recitation clips from any Sheikh/Qari onto each Surah's LTR ayah timeline (even with overlapping ranges across 3 tracks), zoomable with an extra **full-screen-width panorama timeline** below the workspace.
+- **Internet Ayah Range & YouTube/Shorts Downloader + FFmpeg Opus**: Download exact ayah ranges or YouTube/Shorts clips (`yt-dlp`), trim start/end, label styles (**`مرتل`** / **`مجود`** / **`ذهبية ★`**), and compress to external **Opus Mono (`12–32 kbps`)** stored outside `aljami.db` (`Tilawa_Audio/`).
+- **Seamless Playlist Stitching & Single/Chain Looping (`تكرار`)**: Chain non-contiguous clips across different reciters, configure per-clip repeats, or loop single clips / connected chains continuously.
+- **Authenticated QAudio PHP Server & Android App Sync (`TilawaCloudModal.tsx` + `server/qaudio_php/`)**: Store your Server URL + secret API Token privately in `aljami.db`, select specific clips to upload or **`تحديث الكل`**, stitch connected chains straight to the server, and selectively delete server files — synced with an offline-first Media3 Android app.
 
 ---
 
@@ -420,7 +423,7 @@ Built under the `Misc` workspace (`src/modules/misc/`):
 ### Library, Reading Queue, Finished Shelf & Local PDFs (`المكتبة والفواصل`)
 
 - **Books & Watch Playlists**: Track page/video progress cleanly inside nested folders, pin priority books, keep structured per-book reading notes, and view daily reading/watching activity logs.
-- **Finished Section (`انتهى`)**: Dedicated shelf categorized into **مجلد** (`books`), **كتيبات تقل عن العشر** (`under_ten`), and **مقتطفات** (`excerpts`) managed in `finishedBooksHelpers.ts`.
+- **Finished Section (`انتهى`)**: Dedicated shelf categorized into **كتب** (`books`), **ما دون العشر** (`under_ten`), **مقتطفات** (`excerpts`), and **مسموع** (`listened` — supporting both **Audio Books** and **YouTube Playlists** with optional external links) managed in `finishedBooksHelpers.ts`.
 - **Tiered Reading Queue (`ReadingQueueView`)**: Stage upcoming books across priority tiers, drag-reorder across or within tiers, and promote a queued book straight into active reading in one click (`buildBookmarkFromQueueItem`).
 - **Path-Only Local PDF Linking (`localPdfPath`) & Reader**: Link local PDF books directly without duplicating or bloating `Attachments/`, and view/jump pages smoothly via `PdfReaderPanel`.
 
@@ -432,7 +435,7 @@ Built under the `Misc` workspace (`src/modules/misc/`):
 - **Sahabah & Tabi'in Tracker (`حافظ الصحابة`)**: Track progress across embedded Sahabah & Tabi'in biographies (`seed_vault/Sahabah/*.json` synced to `aljami.db`) plus custom RTL visual lineage trees (`SahabahTreeStudio`).
 - **Knowledge Graph & Backlinks (`خريطة المعرفة`)**: Force-directed Arabic-normalized graph across folders, Masail, tags, and `[[wikilinks]]` with Local BFS depth filtering and 1-click unlinked-mention linking.
 - **AI Research Drawer (`المساعد العلمي`)**: Disabled by default (`DEFAULT_AI_SETTINGS`); rebuilt for long-generation reliability over native `WinHttp.dll` (no premature 60s stalls), supporting **LM Studio** local models, **Ollama**, **Gemini API**, or OpenAI-compatible endpoints, dynamic model discovery, `<think>` stream separation, Shamela MCP citation helpers, XSS sanitization preserving TipTap nodes, and mandatory pre-AI disk snapshots (`pre_ai_edit`).
-- **Offline Arabic Fonts Installer & Reworked Settings (`routes/fonts.rs` + `DbCompressionCard.tsx`)**: Install verified Arabic fonts directly for Windows & the app, customize compact toolbar/MS Word highlighter presets, and inspect/recalculate real `aljami.db` + `WAL` size with 1-click `Zstd` + `VACUUM` reclamation.
+- **Offline Arabic Fonts, Manuals Hub & DB Maintenance (`routes/fonts.rs` + `ManualsHubTab.tsx` + `DbCompressionCard.tsx`)**: Install verified Arabic fonts, browse/copy/download formatted technical blueprints & docs inside **الإعدادات -> الأدلة والمخططات** (sourced directly from `Manuals/` and `README.md`), and recalculate real `aljami.db` + `WAL` size with 1-click `Zstd` + `VACUUM` reclamation.
 - **VibeVault (`مخزن الشيفرات`)**: Nested file & snippet manager in SQLite with full version history, split/unified Git-style diff viewer, and snapshot export/import.
 - **Multi-Format Exports & Data Ownership**: Export single Masail or multi-Masala compendiums to **Word (`.docx`)**, **Interactive Printable HTML / PDF**, **Markdown (`<details>` toggles + TOC teleport links)**, **Plain Text**, **JSON v2.0**, raw **`aljami.db`**, or cross-PC **`.zip`** backups.
 
@@ -482,21 +485,22 @@ Built under the `Misc` workspace (`src/modules/misc/`):
 │   │   ├── graph/        # Force-directed Knowledge Graph canvas
 │   │   ├── vibevault/    # Versioned files & snippets manager + diff viewer
 │   │   ├── misc/         # Layered Hijri/Gregorian Calendar, Rich Scratchpad & Vector Drawing Board
-│   │   └── settings/     # Reworked Settings UI, DB Size & VACUUM Card + Compression Blueprint Modal
-│   ├── utils/            # Pure testable helpers + 276 Node test runner specs (5 suites)
+│   │   └── settings/     # Reworked Settings UI, Manuals Hub (`ManualsHubTab`), DB Size & VACUUM Card + Compression Blueprint Modal
+│   ├── utils/            # Pure testable helpers + Node test runner specs
 │   └── services/         # vaultService, hubApi, aiService, fileApi, vibeVaultService, hostBridge
+├── Manuals/              # Project manuals & technical blueprints (`01_Compression_Blueprint.md`, `02_Hadith_DB_v3_Compression.md`)
 ├── src-tauri/
 │   ├── build.rs          # Packs AJS1 solid dist/seed archive, AJQK quran.qpk, & trains 6 KB TipTap Zstd dict
 │   ├── tauri.conf.json   # Tauri v2 frameless window config + stub frontendDist (avoids double asset embedding)
 │   └── src/
 │       ├── assets.rs     # In-memory AJS1 solid pack & AJQK quran.qpk decoder + cache trimmer
 │       ├── http_client.rs# Native Windows WinHTTP client (WinHttp.dll via windows-sys)
-│       ├── db/           # SQLite WAL, AJZD2/AJZS1 Zstd-11/15 compression, FTS5 v2, snapshot_delta, hadith_v3, CII-v3
-│       ├── routes/       # Axum REST endpoints (vault, media, files, tilawa, fonts, quran, hadith, vibevault, hub, ai)
+│       ├── db/           # SQLite WAL, modular `masail/*`, AJZD2/AJZS1 compression, FTS5 v2, snapshot_delta, hadith_v3, CII-v3
+│       ├── routes/       # Axum REST endpoints (`vault`, `media`, `files`, modular `tilawa/*`, `fonts`, `quran`, `hadith`, `vibevault`, `hub`, `ai`)
 │       └── bin/          # Standalone `build_hadith_db` CLI builder
 ├── public/               # Fonts, icons, `public/quran/quran.json`, Sahabah web bundle
 ├── seed_vault/           # Clean first-run starter folders, welcome Masala, settings, Sahabah & Tabi'in data
-├── server/               # Node/Express mirror backend & SQLite tests
+├── server/               # Node/Express mirror backend + QAudio PHP sync scripts (`server/qaudio_php/`)
 ├── docs/                 # Deep technical spec (`hadith-db-compression.md`)
 ├── scripts/              # Cross-platform JS test runner (`run-tests.mjs`) & MSVC-aware Rust helper (`rust-cli.mjs`)
 └── .github/workflows/    # GitHub Actions CI & Windows `.exe` Release pipeline (`release.yml`)
@@ -521,10 +525,10 @@ npm install
 # Run TypeScript typecheck (`tsc --noEmit`)
 npm run lint
 
-# Run all 276 Node/TypeScript unit & SQLite storage tests
+# Run all Node/TypeScript unit & SQLite storage tests
 npm test
 
-# Run all 39 Rust unit tests (auto-detects MSVC on Windows)
+# Run all Rust unit tests (auto-detects MSVC on Windows)
 npm run test:rust
 
 # Run full verification suite (lint + TypeScript tests + Rust tests)

@@ -1,3 +1,5 @@
+import type { DhikrItem } from './utils/azkarHelpers';
+
 export interface SearchMatchHighlight {
   before: string;
   match: string;
@@ -42,6 +44,7 @@ export interface Masala {
   draftNotes?: MasalaDraftNote[];
   isFavorite: boolean;
   isArchived: boolean;
+  isFinished?: boolean;
   isDeleted: boolean;
   deletedAt?: string | null;
   createdAt: string;
@@ -126,7 +129,9 @@ export interface AppSettings {
 
   // 5. Paper Surface & Borders
   compactWorkspaceMode?: boolean;
-  paperBackground?: 'pure-white' | 'warm' | 'warm-cream' | 'sepia' | 'soft-gray' | 'soft-stone';
+  paperBackground?: 'pure-white' | 'soft-cream' | 'warm' | 'warm-cream' | 'sepia' | 'soft-gray' | 'soft-stone';
+  /** Normal Masail background warmth (0 = #FBFBF9 clean white, 100 = #F3ECE0 comfort reading tone) */
+  readingCanvasWarmth?: number;
   paperBorderVisible?: boolean;
   paperShadowVisible?: boolean;
   paperBorderRadius?: number; // 0 to 32 (px)
@@ -203,6 +208,10 @@ export interface AppSettings {
   // 13. Manual Drag-and-Drop Masail Ordering (persisted per folder/view scope)
   masailManualOrder?: Record<string, string[]>;
   masailDrawerSortBy?: 'manual' | 'updated' | 'created' | 'title';
+
+  // 14. Custom Azkar items & warm paper migration
+  azkarItems?: DhikrItem[];
+  warmPaperMigrationDone?: boolean;
 }
 
 export interface AutoBackupItem {

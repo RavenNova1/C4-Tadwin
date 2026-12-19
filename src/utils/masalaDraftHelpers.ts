@@ -382,6 +382,11 @@ export function extractPlainTextFromDraftDoc(doc: any): string {
     if (!node || typeof node !== 'object') return '';
     if (node.type === 'text') return typeof node.text === 'string' ? node.text : '';
     if (node.type === 'hardBreak') return '\n';
+    if (node.type === 'linkMention') {
+      const label = typeof node.attrs?.title === 'string' ? node.attrs.title.trim() : '';
+      const url = typeof node.attrs?.url === 'string' ? node.attrs.url.trim() : '';
+      return label || url;
+    }
     if (Array.isArray(node.content)) {
       return node.content.map(collectInline).join('');
     }

@@ -788,6 +788,10 @@ pub fn search_hadiths(session: &HadithDbSession, p: &HadithSearchParams) -> ApiR
                     bitset_stride,
                 });
             } else {
+                if session.cii_meta.bucket_first_terms.is_empty() {
+                    any_miss = true;
+                    break;
+                }
                 let bid = session
                     .cii_meta
                     .bucket_first_terms

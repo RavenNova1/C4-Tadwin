@@ -14,6 +14,7 @@ import {
   reconcileDiskAndLocalSettings,
   reorderMainTabs,
   resolveExportFontFamily,
+  resolveMasailCanvasColor,
   sanitizeAppSettings,
   sanitizeMainTabOrder,
   serializeSettingsForExport,
@@ -507,4 +508,30 @@ test('sanitizeAppSettings validates quickInkColor and quickInkShortcut safely', 
   );
   assert.equal(invalid.quickInkColor, '#841313');
   assert.equal(invalid.quickInkShortcut, 'Alt+C');
+});
+
+test('parseImportedSettingsJson keeps local vaultPath intact across machines', () => {
+  const localDefaults: AppSettings = {
+    ...BASE_DEFAULTS,
+    vaultPath: 'D:\\Local\\AlJami_Vault',
+  };
+  const foreignJson = JSON.stringify({
+    fontFamily: 'Amiri',
+    vaultPath: 'Z:\\OtherPC\\AlJami_Vault',
+  });
+  const imported = parseImportedSettingsJson(foreignJson, localDefaults);
+  assert.equal(imported.ok, true);
+  if (imported.ok) {
+    assert.equal(imported.settings.vaultPath, 'D:\\Local\\AlJami_Vault');
+  }
+});
+
+test('resolveMasailCanvasColor interpolates smoothly from white to comfort parchment', () => {
+  assert.equal(resolveMasailCanvasColor(0), '#FBFBF9');
+  assert.equal(resolveMasailCanvasColor(100), '#F3ECE0');
+  assert.equal(resolveMasailCanvasColor(undefined), '#F3ECE0');
+  const mid = resolveMasailCanvasColor(50);
+  assert.match(mid, /^#[0-9A-F]{6}$/);
+  assert.notEqual(mid, '#FBFBF9');
+  assert.notEqual(mid, '#F3ECE0');
 });

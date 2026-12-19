@@ -5,6 +5,7 @@ pub mod http_client;
 pub mod media;
 pub mod routes;
 pub mod state;
+pub mod taskbar_controls;
 
 use crate::db::connection::{ensure_vault_subdirs, resolve_initial_vault_path};
 use crate::db::snapshots::{ensure_daily_auto_backup, seed_unified_vault_if_fresh};
@@ -72,7 +73,8 @@ async fn track_activity_middleware(
     req: Request,
     next: Next,
 ) -> Response {
-    if req.uri().path().starts_with("/api/") {
+    let path = req.uri().path();
+    if path.starts_with("/api/") && path != "/api/health" {
         state.record_activity();
     }
     next.run(req).await
@@ -183,6 +185,21 @@ fn is_trusted_local_origin(origin: &header::HeaderValue, _parts: &axum::http::re
 }
 
 static MAIN_WINDOW: OnceLock<WebviewWindow> = OnceLock::new();
+
+pub fn main_window_ref() -> Option<&'static WebviewWindow> {
+    MAIN_WINDOW.get()
+}
+
+pub fn dispatch_tilawa_taskbar_command(cmd: &'static str) {
+    if let Some(win) = MAIN_WINDOW.get() {
+        let script = match cmd {
+            "prev" => "window.__jamiTilawaControl && window.__jamiTilawaControl('prev');",
+            "next" => "window.__jamiTilawaControl && window.__jamiTilawaControl('next');",
+            _ => "window.__jamiTilawaControl && window.__jamiTilawaControl('toggle');",
+        };
+        let _ = win.eval(script);
+    }
+}
 
 async fn api_window_state() -> Json<serde_json::Value> {
     let is_max = MAIN_WINDOW
@@ -369,6 +386,7 @@ fn create_main_window(
         .build()?;
 
     let _ = MAIN_WINDOW.set(win.clone());
+    taskbar_controls::install(&win, dispatch_tilawa_taskbar_command);
 
     let hgen = hibernate_gen;
     let hstate = state;

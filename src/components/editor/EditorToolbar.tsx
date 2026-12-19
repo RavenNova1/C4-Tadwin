@@ -66,6 +66,7 @@ import {
 } from '../../utils/editorHelpers';
 import { formatMediaFileSize } from '../../utils/mediaHelpers';
 import { estimateReadingMinutes } from '../../utils/settingsHelpers';
+import { buildLinkMentionAttrs } from '../../utils/embedHelpers';
 import { vaultService } from '../../services/vaultService';
 import { moveActiveBlockOrLine } from './extensions';
 import { TOGGLE_HEADING_BASE_PX, summarizeToggleOpenStates } from '../../utils/toggleHelpers';
@@ -406,6 +407,8 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
   >([]);
   const [loadingVaultMedia, setLoadingVaultMedia] = useState(false);
   const [linkUrlInput, setLinkUrlInput] = useState('');
+  const [linkLabelInput, setLinkLabelInput] = useState('');
+  const [linkInsertMode, setLinkInsertMode] = useState<'chip' | 'text'>('chip');
   const [linkError, setLinkError] = useState('');
   const [customColor, setCustomColor] = useState('#C00000');
   const [lastTextColor, setLastTextColor] = useState<string>(() => {
@@ -574,15 +577,40 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
     };
   }, [editor]);
 
-  // Open link popover when triggered from Slash menu (`/link`)
+  const initLinkPopoverFields = () => {
+    if (!editor) return;
+    const { from, to, empty } = editor.state.selection;
+    const selected = !empty ? editor.state.doc.textBetween(from, to, ' ').trim() : '';
+    const existingHref = (editor.getAttributes('link').href as string) || '';
+    const looksLikeUrl = /^(?:https?:\/\/|www\.)/i.test(selected);
+    setLinkUrlInput(existingHref || (looksLikeUrl ? selected : ''));
+    setLinkLabelInput(!looksLikeUrl && selected ? selected : '');
+    setLinkInsertMode(empty || looksLikeUrl ? 'chip' : 'text');
+    setLinkError('');
+  };
+
+  // Open link popover when triggered from Slash menu (`/link`) or Ctrl+K
   useEffect(() => {
     if (externalLinkTrigger > 0 && editor) {
       closeAllMenus('link');
-      setLinkUrlInput(editor.getAttributes('link').href || '');
-      setLinkError('');
+      initLinkPopoverFields();
       setShowLinkPopover(true);
     }
   }, [externalLinkTrigger, editor]);
+
+  const hasAnyOpenMenuRef = useRef(false);
+  hasAnyOpenMenuRef.current =
+    showStyleMenu ||
+    showFontSizeMenu ||
+    showColorPicker ||
+    showHighlightPicker ||
+    showBlocksMenu ||
+    showTablePicker ||
+    showAlignMenu ||
+    showLinkPopover ||
+    showMediaMenu ||
+    showMoreFormatMenu ||
+    showCompactInsertMenu;
 
   // Close dropdowns on click outside or Escape key
   useEffect(() => {
@@ -607,7 +635,8 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && hasAnyOpenMenuRef.current) {
+        e.preventDefault();
         closeAllMenus();
       }
     };
@@ -767,8 +796,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
   const handleOpenLinkPopover = () => {
     closeAllMenus('link');
     updatePopoverAlign('link', linkRef, 304, 'left');
-    setLinkUrlInput(editor.getAttributes('link').href || '');
-    setLinkError('');
+    initLinkPopoverFields();
     setShowLinkPopover((p) => !p);
   };
 
@@ -779,13 +807,48 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
       setLinkError('أدخل رابطاً صالحاً (مثل: https://shamela.ws)');
       return;
     }
+
+    if (linkInsertMode === 'chip') {
+      const mentionAttrs = buildLinkMentionAttrs(safe, linkLabelInput);
+      if (mentionAttrs) {
+        const { from, to, empty } = editor.state.selection;
+        const chain = editor.chain().focus();
+        if (!empty) {
+          chain.deleteRange({ from, to });
+        }
+        chain
+          .insertContent([
+            { type: 'linkMention', attrs: mentionAttrs },
+            { type: 'text', text: ' ' },
+          ])
+          .run();
+      }
+      setShowLinkPopover(false);
+      setLinkError('');
+      return;
+    }
+
+    const customText = linkLabelInput.trim();
     if (editor.state.selection.empty) {
+      const displayText = customText || buildLinkMentionAttrs(safe)?.title || safe;
       editor
         .chain()
         .focus()
         .insertContent({
           type: 'text',
-          text: safe,
+          text: displayText,
+          marks: [{ type: 'link', attrs: { href: safe } }],
+        })
+        .run();
+    } else if (customText) {
+      const { from, to } = editor.state.selection;
+      editor
+        .chain()
+        .focus()
+        .deleteRange({ from, to })
+        .insertContent({
+          type: 'text',
+          text: customText,
           marks: [{ type: 'link', attrs: { href: safe } }],
         })
         .run();
@@ -821,11 +884,11 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
   return (
     <div
       id="editor-sticky-toolbar"
-      className="sticky top-0 z-30 w-full bg-white/95 backdrop-blur-md border-b border-stone-200/90 select-none"
+      className="sticky top-0 z-30 w-full bg-[#F5EFE4]/95 backdrop-blur-md border-b border-[#DDD3C3] select-none"
     >
       {/* ─── ROW 1: Document Context, Panels, Reading View & Status ─── */}
       <div
-        className={`bg-[#FAF9F6] border-b border-stone-200/70 px-3 md:px-4 py-0.5 flex items-center justify-between gap-2 ${
+        className={`bg-[#EFE8DB] border-b border-[#DDD3C3]/80 px-3 md:px-4 py-0.5 flex items-center justify-between gap-2 ${
           isSplitViewOpen ? 'h-8 flex-nowrap overflow-x-auto no-scrollbar' : 'min-h-7.5 flex-wrap'
         }`}
       >
@@ -1147,7 +1210,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
       </div>
 
       {/* ─── ROW 2: Primary Writing & Formatting Ribbon (6 Logical Groups) ─── */}
-      <div className="px-3 md:px-4 min-h-8 py-0.5 flex items-center gap-y-1 flex-wrap bg-white">
+      <div className="px-3 md:px-4 min-h-8 py-0.5 flex items-center gap-y-1 flex-wrap bg-[#F5EFE4]">
         {/* 1. History & Line Order */}
         <div className={GROUP_CLS}>
           <button
@@ -2186,9 +2249,53 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
             {showLinkPopover && (
               <form
                 onSubmit={handleSaveLink}
-                className={`${POPOVER_CARD} ${getAlignClass('link', 'left')} w-76 p-3 space-y-2`}
+                className={`${POPOVER_CARD} ${getAlignClass('link', 'left')} w-80 p-3 space-y-2`}
               >
-                <div className="text-xs font-bold text-stone-700">إدراج رابط مرجع أو موقع</div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-stone-700">إدراج رابط أو زر صغير</span>
+                  <div className="inline-flex items-center rounded-md bg-stone-100 p-0.5 border border-stone-200/80 text-[10.5px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setLinkInsertMode('chip')}
+                      className={`px-2 py-0.5 rounded transition-colors cursor-pointer ${
+                        linkInsertMode === 'chip'
+                          ? 'bg-amber-700 text-white shadow-2xs'
+                          : 'text-stone-600 hover:text-stone-900'
+                      }`}
+                    >
+                      زر صغير
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLinkInsertMode('text')}
+                      className={`px-2 py-0.5 rounded transition-colors cursor-pointer ${
+                        linkInsertMode === 'text'
+                          ? 'bg-stone-900 text-white shadow-2xs'
+                          : 'text-stone-600 hover:text-stone-900'
+                      }`}
+                    >
+                      رابط نصي
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  value={linkLabelInput}
+                  onChange={(e) => setLinkLabelInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setShowLinkPopover(false);
+                      editor.commands.focus();
+                    }
+                  }}
+                  placeholder={
+                    linkInsertMode === 'chip'
+                      ? 'اسم الزر (اختياري — مثل: المرجع، الشاملة...)'
+                      : 'النص الظاهر للرابط (اختياري)'
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs bg-stone-50 border border-stone-300 rounded-lg text-stone-900 placeholder:text-stone-400 focus:outline-none focus:bg-white focus:border-amber-600"
+                />
                 <input
                   type="text"
                   dir="ltr"
@@ -2208,13 +2315,20 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
                   autoFocus
                   className="w-full px-2.5 py-1.5 text-xs bg-stone-50 border border-stone-300 rounded-lg text-stone-900 focus:outline-none focus:bg-white focus:border-amber-600"
                 />
+                <p className="text-[10.5px] text-stone-400">
+                  تلميح: أثناء الكتابة اكتب{' '}
+                  <span dir="ltr" className="font-mono text-stone-500">
+                    [الاسم](الرابط)
+                  </span>{' '}
+                  أو <span dir="ltr" className="font-mono text-stone-500">Ctrl+K</span>
+                </p>
                 {linkError && <p className="text-[11px] text-rose-600 font-medium">{linkError}</p>}
-                <div className="flex items-center justify-between gap-2 pt-1">
+                <div className="flex items-center justify-between gap-2 pt-0.5">
                   <button
                     type="submit"
                     className="px-3 py-1 bg-stone-900 hover:bg-stone-800 text-white rounded-md text-xs font-semibold cursor-pointer"
                   >
-                    حفظ الرابط
+                    {linkInsertMode === 'chip' ? 'إدراج زر' : 'حفظ الرابط'}
                   </button>
                   {isLinkActive && (
                     <button

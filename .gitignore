@@ -9,7 +9,7 @@ src-tauri/target/
 AlJami_Vault/
 Backups/
 Attachments/
-Masail/
+/Masail/
 Bookmarks/
 hadith-master/
 *.db

@@ -147,6 +147,8 @@ export const HadithWorkspace: React.FC<HadithWorkspaceProps> = ({
     try {
       const s = await hubApi.hadith.getStatus();
       setStatus(s);
+    } catch {
+      setStatus(null);
     } finally {
       setStatusLoading(false);
     }
@@ -261,9 +263,15 @@ export const HadithWorkspace: React.FC<HadithWorkspaceProps> = ({
     gradeFilter,
   ]);
 
+  const suppressNextEffectSearchRef = useRef(false);
+
   // Instant debounced search on query/filter updates
   useEffect(() => {
     if (!status?.available) return;
+    if (suppressNextEffectSearchRef.current) {
+      suppressNextEffectSearchRef.current = false;
+      return;
+    }
     const handle = window.setTimeout(() => {
       void runSearch(searchMode === 'hadiths' ? offset : narratorOffset);
     }, searchText.trim() ? 75 : 0);
@@ -356,8 +364,12 @@ export const HadithWorkspace: React.FC<HadithWorkspaceProps> = ({
   const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (searchMode === 'hadiths') {
-      setOffset(0);
-    } else {
+      if (offset !== 0) {
+        suppressNextEffectSearchRef.current = true;
+        setOffset(0);
+      }
+    } else if (narratorOffset !== 0) {
+      suppressNextEffectSearchRef.current = true;
       setNarratorOffset(0);
     }
     void runSearch(0);

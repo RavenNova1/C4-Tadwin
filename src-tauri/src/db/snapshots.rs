@@ -524,6 +524,9 @@ pub fn build_complete_vault_snapshot(
         let tilawa_data = get_kv_in_db(db, "tilawa_data")?.unwrap_or(Value::Null);
         let mut misc_data = get_kv_in_db(db, "misc_data")?.unwrap_or(Value::Null);
         if let Some(misc_drawings) = get_kv_in_db(db, "misc_drawings")?.filter(|v| v.is_array()) {
+            if misc_data.is_null() {
+                misc_data = json!({});
+            }
             if let Some(obj) = misc_data.as_object_mut() {
                 obj.insert("drawings".to_string(), misc_drawings);
             }
@@ -823,7 +826,13 @@ pub fn restore_or_merge_sqlite_buffer(
                 crate::db::connection::ensure_fts_v2_migrated(reopened)?;
                 let tx = reopened.transaction()?;
                 rebuild_fts_index(&tx)?;
-                let (_, next_set) = merge_settings_in_db(&tx, &target, None, false)?;
+                let (_, mut next_set) = merge_settings_in_db(&tx, &target, None, false)?;
+                if let Some(obj) = next_set.as_object_mut() {
+                    obj.insert(
+                        "vaultPath".into(),
+                        Value::String(target.to_string_lossy().to_string()),
+                    );
+                }
                 set_kv_in_db(&tx, "settings", &next_set)?;
                 set_kv_in_db(
                     &tx,
@@ -1065,7 +1074,27 @@ pub fn apply_vault_import_payload(
     state.with_db(&target, |db| {
         let tx = db.transaction()?;
         if replace {
-            tx.execute_batch("DELETE FROM masail; DELETE FROM masail_fts; DELETE FROM snapshots;")?;
+            tx.execute_batch(
+                "DELETE FROM masail;
+                 DELETE FROM masail_fts;
+                 DELETE FROM snapshots;
+                 DELETE FROM vibevault_files;
+                 DELETE FROM vibevault_file_versions;
+                 DELETE FROM vibevault_snippets;
+                 DELETE FROM vibevault_folders;
+                 DELETE FROM quran_tadabbur;
+                 DELETE FROM kv_store WHERE key IN (
+                   'sahabah_trees',
+                   'bookmarks_config',
+                   'tilawa_data',
+                   'misc_data',
+                   'misc_drawings',
+                   'global_draft_scratchpad',
+                   'vibevault_config',
+                   'external_file_search_roots',
+                   'workbench_standalone_files'
+                 );",
+            )?;
         }
         for (idx, mut item) in imported_masail.into_iter().enumerate() {
             if let Some(content) = item.get_mut("content") {
@@ -1340,7 +1369,10 @@ pub fn ensure_daily_auto_backup(
 
     let compressed = zstd::bulk::compress(&raw_bytes, 15)
         .map_err(|e| AppError::internal(format!("فشل ضغط النسخة الاحتياطية: {e}")))?;
-    fs::write(backups_dir.join(&filename), &compressed)?;
+    let final_path = backups_dir.join(&filename);
+    let tmp_zst_path = backups_dir.join(format!(".tmp_{}.db.zst", now_millis()));
+    fs::write(&tmp_zst_path, &compressed)?;
+    fs::rename(&tmp_zst_path, &final_path)?;
 
     let pruned = prune();
     let backups = list_auto_backups(&target);
@@ -1388,7 +1420,9 @@ pub fn restore_auto_backup(state: &AppState, vault_path: &Path, filename: &str) 
     let _ = fs::remove_file(&tmp_safety);
     let safety_comp = zstd::bulk::compress(&safety_raw, 15)
         .map_err(|e| AppError::internal(format!("فشل ضغط نسخة الأمان: {e}")))?;
-    fs::write(&safety_path, &safety_comp)?;
+    let tmp_safety_zst = backups_dir.join(format!(".tmp_prerestore_{}.db.zst", now_millis()));
+    fs::write(&tmp_safety_zst, &safety_comp)?;
+    fs::rename(&tmp_safety_zst, &safety_path)?;
 
     // Prune older pre-restore files, keeping at most 3
     if let Ok(rd) = fs::read_dir(&backups_dir) {
@@ -1499,7 +1533,27 @@ pub fn import_zip_archive_bytes(
         state.with_db(&target, |db| {
             let tx = db.transaction()?;
             if replace {
-                tx.execute_batch("DELETE FROM masail; DELETE FROM masail_fts; DELETE FROM snapshots;")?;
+                tx.execute_batch(
+                    "DELETE FROM masail;
+                     DELETE FROM masail_fts;
+                     DELETE FROM snapshots;
+                     DELETE FROM vibevault_files;
+                     DELETE FROM vibevault_file_versions;
+                     DELETE FROM vibevault_snippets;
+                     DELETE FROM vibevault_folders;
+                     DELETE FROM quran_tadabbur;
+                     DELETE FROM kv_store WHERE key IN (
+                       'sahabah_trees',
+                       'bookmarks_config',
+                       'tilawa_data',
+                       'misc_data',
+                       'misc_drawings',
+                       'global_draft_scratchpad',
+                       'vibevault_config',
+                       'external_file_search_roots',
+                       'workbench_standalone_files'
+                     );",
+                )?;
             }
             for (canonical, data) in &other_entries {
                 if let Some(att_name) = canonical.strip_prefix("Attachments/") {

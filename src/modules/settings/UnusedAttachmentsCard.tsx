@@ -309,7 +309,7 @@ export const UnusedAttachmentsCard: React.FC = () => {
           <Loader2 className="w-4 h-4 animate-spin text-stone-600" />
           <span>جارٍ فحص المرفقات وقواعد البيانات...</span>
         </div>
-      ) : unusedFiles.length === 0 ? (
+      ) : audit && unusedFiles.length === 0 ? (
         <div
           data-testid="no-unused-attachments-msg"
           className="py-6 text-center text-xs text-emerald-800 border border-dashed border-emerald-200 bg-emerald-50/70 rounded-xl flex items-center justify-center gap-2"

@@ -1081,7 +1081,7 @@ export const AiShamelaSettingsTab: React.FC<TabProps> = ({ settings, onUpdateSet
     setIsRefreshingModels(true);
     setModelsFeedback(null);
     try {
-      const res = await aiService.fetchModels(aiConfig.provider, aiConfig.endpoint);
+      const res = await aiService.fetchModels(aiConfig.provider, aiConfig.endpoint, aiConfig.apiKey);
       if (res.success && res.models.length > 0) {
         const nextModel = res.models.includes(aiConfig.selectedModel)
           ? aiConfig.selectedModel
@@ -1230,10 +1230,24 @@ export const AiShamelaSettingsTab: React.FC<TabProps> = ({ settings, onUpdateSet
             placeholder={getDefaultEndpointForProvider(aiConfig.provider)}
             className="w-full bg-[#F5F2EB] border border-[#D5CEC2] rounded-lg px-3 py-2 text-xs font-mono text-stone-700 focus:outline-none focus:border-stone-400"
           />
-          {aiConfig.provider === 'gemini' && (
-            <p className="text-xs text-stone-700">
-              تتم إدارة مفاتيح الخدمة السحابية بأمان عبر متغيرات بيئة الخادم فقط (`GEMINI_API_KEY`).
-            </p>
+          {(aiConfig.provider === 'gemini' || aiConfig.provider === 'custom_openai') && (
+            <div className="pt-2 space-y-1">
+              <label className="text-xs font-bold text-stone-800 block">
+                مفتاح API ({aiConfig.provider === 'gemini' ? 'Google Gemini API Key' : 'Bearer API Key'})
+              </label>
+              <input
+                type="password"
+                dir="ltr"
+                value={aiConfig.apiKey || ''}
+                onChange={(e) => patchAi({ apiKey: e.target.value })}
+                placeholder={
+                  aiConfig.provider === 'gemini'
+                    ? 'AIza... (أو عبر متغير البيئة GEMINI_API_KEY)'
+                    : 'sk-...'
+                }
+                className="w-full bg-[#F5F2EB] border border-[#D5CEC2] rounded-lg px-3 py-1.5 text-xs font-mono text-stone-700 focus:outline-none focus:border-stone-400"
+              />
+            </div>
           )}
         </div>
 

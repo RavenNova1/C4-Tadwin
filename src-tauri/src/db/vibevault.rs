@@ -1005,6 +1005,7 @@ pub fn save_snippet(db: &Connection, body: &Value) -> ApiResult<Value> {
         .chars()
         .take(2000)
         .collect();
+    let has_folder_key = body.get("folderId").is_some();
     let folder_id = body
         .get("folderId")
         .and_then(|v| v.as_str())
@@ -1013,14 +1014,15 @@ pub fn save_snippet(db: &Connection, body: &Value) -> ApiResult<Value> {
         .map(|s| s.to_string());
 
     if let Some(ex_id) = body.get("id").and_then(|v| v.as_str()) {
-        let ex: Option<(i64, i64)> = db
+        let ex: Option<(i64, i64, Option<String>)> = db
             .query_row(
-                "SELECT is_pinned, is_archived FROM vibevault_snippets WHERE id = ?1",
+                "SELECT is_pinned, is_archived, folder_id FROM vibevault_snippets WHERE id = ?1",
                 params![ex_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        if let Some((old_pin, old_arch)) = ex {
+        if let Some((old_pin, old_arch, old_folder)) = ex {
+            let next_folder_id = if has_folder_key { folder_id.clone() } else { old_folder };
             let next_pin = body
                 .get("isPinned")
                 .and_then(|v| v.as_bool())
@@ -1040,7 +1042,7 @@ pub fn save_snippet(db: &Connection, body: &Value) -> ApiResult<Value> {
                      is_pinned = ?7, is_archived = ?8, updated_at = ?9
                  WHERE id = ?10",
                 params![
-                    title, language, c_code, c_tags, c_note, folder_id, next_pin, next_arch, now, ex_id
+                    title, language, c_code, c_tags, c_note, next_folder_id, next_pin, next_arch, now, ex_id
                 ],
             )?;
             let updated = db.query_row(

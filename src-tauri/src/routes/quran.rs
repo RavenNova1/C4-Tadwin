@@ -1,14 +1,19 @@
 use crate::db::connection::ensure_vault_subdirs;
 use crate::db::quran::{get_tadabbur_in_db, list_summaries_in_db, normalize_surah_number, save_tadabbur_in_db};
-use crate::error::ApiResult;
+use crate::error::{ApiResult, AppError};
 use crate::media::extract_base64_images_from_doc;
 use crate::state::{now_iso, AppState};
 use axum::{
+    body::Body,
     extract::{Path as AxumPath, State},
+    http::{header, StatusCode},
+    response::Response,
     routing::get,
     Json, Router,
 };
 use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -17,6 +22,118 @@ pub fn router() -> Router<AppState> {
             "/api/quran/tadabbur/:surah",
             get(get_tadabbur).post(save_tadabbur),
         )
+        .route("/api/quran/tadabbur-pages/:surah", get(get_tadabbur_pages_meta))
+        .route("/api/quran/tadabbur-page-image/:page", get(serve_tadabbur_page_image))
+}
+
+/// Exact Madinah Mushaf page ranges for «القرآن تدبر وعمل» across all 114 Surahs (pages 1..604).
+const MUSHAF_SURAH_PAGE_RANGES: [(u16, u16); 114] = [
+    (1, 1), (2, 49), (50, 76), (77, 106), (106, 127), (128, 150),
+    (151, 176), (177, 186), (187, 207), (208, 221), (221, 235), (235, 248),
+    (249, 255), (255, 261), (262, 267), (267, 281), (282, 293), (293, 304),
+    (305, 312), (312, 321), (322, 331), (332, 341), (342, 349), (350, 359),
+    (359, 366), (367, 376), (377, 385), (385, 396), (396, 404), (404, 410),
+    (411, 414), (415, 417), (418, 427), (428, 434), (434, 440), (440, 445),
+    (446, 452), (453, 458), (458, 467), (467, 476), (477, 482), (483, 489),
+    (489, 495), (496, 498), (499, 502), (502, 506), (507, 510), (511, 515),
+    (515, 517), (518, 520), (520, 523), (523, 525), (526, 528), (528, 531),
+    (531, 534), (534, 537), (537, 541), (542, 545), (545, 548), (549, 551),
+    (551, 552), (553, 554), (554, 555), (556, 557), (558, 559), (560, 561),
+    (562, 564), (564, 566), (566, 568), (568, 570), (570, 571), (572, 573),
+    (574, 575), (575, 577), (577, 578), (578, 580), (580, 581), (582, 583),
+    (583, 584), (585, 586), (586, 586), (587, 587), (587, 589), (589, 590),
+    (590, 590), (591, 591), (591, 592), (592, 593), (593, 594), (594, 595),
+    (595, 595), (595, 596), (596, 596), (596, 597), (597, 597), (597, 598),
+    (598, 598), (598, 599), (599, 599), (599, 600), (600, 600), (600, 600),
+    (601, 601), (601, 601), (601, 601), (602, 602), (602, 602), (602, 602),
+    (603, 603), (603, 603), (603, 603), (604, 604), (604, 604), (604, 604),
+];
+
+pub fn tadabbur_page_range_for_surah(surah: i64) -> Option<(u16, u16)> {
+    if (1..=114).contains(&surah) {
+        Some(MUSHAF_SURAH_PAGE_RANGES[(surah - 1) as usize])
+    } else {
+        None
+    }
+}
+
+fn find_tadabbur_pages_dir(vault_path: &Path) -> Option<PathBuf> {
+    let mut candidates = vec![vault_path.join("Tadabbur_Pages")];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("Tadabbur_Pages"));
+        }
+    }
+    if let Some(desk) = dirs::desktop_dir() {
+        candidates.push(desk.join("جامع المسائل وحافظ الصحابة").join("Tadabbur_Pages"));
+    }
+    candidates.into_iter().find(|p| p.is_dir())
+}
+
+async fn get_tadabbur_pages_meta(
+    State(state): State<AppState>,
+    AxumPath(surah): AxumPath<i64>,
+) -> ApiResult<Json<Value>> {
+    let num = normalize_surah_number(surah)?;
+    let Some((start, end)) = tadabbur_page_range_for_surah(num) else {
+        return Ok(Json(json!({
+            "available": false,
+            "surahNumber": num,
+            "pageStart": Value::Null,
+            "pageEnd": Value::Null,
+            "pages": [],
+        })));
+    };
+
+    let vp = state.get_vault_path();
+    let Some(dir) = find_tadabbur_pages_dir(&vp) else {
+        return Ok(Json(json!({
+            "available": false,
+            "surahNumber": num,
+            "pageStart": start,
+            "pageEnd": end,
+            "pages": [],
+        })));
+    };
+
+    let mut pages = Vec::new();
+    for p in start..=end {
+        let fpath = dir.join(format!("{p:03}.webp"));
+        if fpath.is_file() {
+            pages.push(p);
+        }
+    }
+
+    Ok(Json(json!({
+        "available": !pages.is_empty(),
+        "surahNumber": num,
+        "pageStart": start,
+        "pageEnd": end,
+        "pages": pages,
+    })))
+}
+
+async fn serve_tadabbur_page_image(
+    State(state): State<AppState>,
+    AxumPath(page): AxumPath<u16>,
+) -> ApiResult<Response> {
+    if page == 0 || page > 604 {
+        return Err(AppError::bad_request("رقم الصفحة غير صالح"));
+    }
+    let vp = state.get_vault_path();
+    let dir = find_tadabbur_pages_dir(&vp)
+        .ok_or_else(|| AppError::not_found("مجلد صفحات التدبر غير موجود"))?;
+    let fpath = dir.join(format!("{page:03}.webp"));
+    if !fpath.is_file() {
+        return Err(AppError::not_found("صورة الصفحة غير موجودة"));
+    }
+    let bytes = fs::read(&fpath)?;
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "image/webp")
+        .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
+        .body(Body::from(bytes))
+        .map_err(|e| AppError::internal(format!("Failed to build image response: {e}")))
 }
 
 async fn list_tadabbur(State(state): State<AppState>) -> ApiResult<Json<Value>> {
@@ -76,4 +193,22 @@ async fn save_tadabbur(
         save_tadabbur_in_db(db, num, surah_name, clean_content.as_ref(), plain_text)
     })?;
     Ok(Json(json!({ "success": true, "item": saved })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tadabbur_page_range_for_surah;
+
+    #[test]
+    fn maps_surah_to_tadabbur_book_pages() {
+        assert_eq!(tadabbur_page_range_for_surah(1), Some((1, 1)));
+        assert_eq!(tadabbur_page_range_for_surah(2), Some((2, 49)));
+        assert_eq!(tadabbur_page_range_for_surah(4), Some((77, 106)));
+        assert_eq!(tadabbur_page_range_for_surah(6), Some((128, 150)));
+        assert_eq!(tadabbur_page_range_for_surah(7), Some((151, 176)));
+        assert_eq!(tadabbur_page_range_for_surah(18), Some((293, 304)));
+        assert_eq!(tadabbur_page_range_for_surah(114), Some((604, 604)));
+        assert_eq!(tadabbur_page_range_for_surah(0), None);
+        assert_eq!(tadabbur_page_range_for_surah(115), None);
+    }
 }

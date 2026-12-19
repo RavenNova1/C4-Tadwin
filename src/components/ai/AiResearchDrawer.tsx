@@ -52,7 +52,11 @@ const QUICK_PROMPTS = [
 ];
 
 function plainTextToSimpleHtml(text: string): string {
-  const escaped = text
+  const trimmed = (text || '').trim();
+  if (/<(?:p|details|div|h[1-6]|ul|ol|blockquote|span)\b/i.test(trimmed)) {
+    return sanitizeAiHtmlForEditor(trimmed);
+  }
+  const escaped = trimmed
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
@@ -87,6 +91,7 @@ export const AiResearchDrawer: React.FC<AiResearchDrawerProps> = ({
   const [expandedThinking, setExpandedThinking] = useState<Record<string, boolean>>({});
 
   const abortRef = useRef<AbortController | null>(null);
+  const refreshModelsSeqRef = useRef(0);
   const feedEndRef = useRef<HTMLDivElement>(null);
 
   const scrollToBottom = useCallback(() => {
@@ -100,10 +105,12 @@ export const AiResearchDrawer: React.FC<AiResearchDrawerProps> = ({
   }, [messages.length, isOpen, scrollToBottom]);
 
   const handleRefreshModels = useCallback(async () => {
+    const reqSeq = ++refreshModelsSeqRef.current;
     setIsRefreshingModels(true);
     setModelsError(null);
     try {
       const res = await aiService.fetchModels(cfg.provider, cfg.endpoint, cfg.apiKey);
+      if (refreshModelsSeqRef.current !== reqSeq) return;
       if (res.success && res.models.length > 0) {
         const nextSelected =
           cfg.selectedModel && res.models.includes(cfg.selectedModel)
@@ -117,9 +124,12 @@ export const AiResearchDrawer: React.FC<AiResearchDrawerProps> = ({
         setModelsError(res.error || 'لم يتم العثور على نماذج متاحة.');
       }
     } catch {
+      if (refreshModelsSeqRef.current !== reqSeq) return;
       setModelsError('تعذر الاتصال بخادم الذكاء الاصطناعي.');
     } finally {
-      setIsRefreshingModels(false);
+      if (refreshModelsSeqRef.current === reqSeq) {
+        setIsRefreshingModels(false);
+      }
     }
   }, [cfg.provider, cfg.endpoint, cfg.apiKey, cfg.selectedModel, onUpdateAiSettings]);
 
@@ -131,23 +141,20 @@ export const AiResearchDrawer: React.FC<AiResearchDrawerProps> = ({
   }, [isOpen, cfg.availableModels.length]);
 
   useEffect(() => {
+    if (!isOpen && abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+      setIsStreaming(false);
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
     return () => {
       abortRef.current?.abort();
     };
   }, []);
 
   if (!isOpen) return null;
-
-  const handleSwitchProvider = (nextProvider: AiProviderType) => {
-    if (nextProvider === cfg.provider) return;
-    setModelsError(null);
-    onUpdateAiSettings({
-      provider: nextProvider,
-      endpoint: getDefaultEndpointForProvider(nextProvider),
-      availableModels: [],
-      selectedModel: '',
-    });
-  };
 
   const handleStopStreaming = () => {
     abortRef.current?.abort();
@@ -156,6 +163,20 @@ export const AiResearchDrawer: React.FC<AiResearchDrawerProps> = ({
     setMessages((prev) =>
       prev.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m))
     );
+  };
+
+  const handleSwitchProvider = (nextProvider: AiProviderType) => {
+    if (nextProvider === cfg.provider) return;
+    handleStopStreaming();
+    refreshModelsSeqRef.current += 1;
+    setIsRefreshingModels(false);
+    setModelsError(null);
+    onUpdateAiSettings({
+      provider: nextProvider,
+      endpoint: getDefaultEndpointForProvider(nextProvider),
+      availableModels: [],
+      selectedModel: '',
+    });
   };
 
   const handleSend = async (overridePrompt?: string) => {
@@ -201,10 +222,7 @@ export const AiResearchDrawer: React.FC<AiResearchDrawerProps> = ({
     const controller = new AbortController();
     abortRef.current = controller;
 
-    const effectivePrompt =
-      cfg.systemPrompt && !cfg.systemPrompt.includes('data-type="toggle"')
-        ? cfg.systemPrompt
-        : DEFAULT_AI_SYSTEM_PROMPT;
+    const effectivePrompt = cfg.systemPrompt?.trim() || DEFAULT_AI_SYSTEM_PROMPT;
 
     await aiService.streamMessage(historyPayload, {
       aiConfig: cfg,
@@ -238,8 +256,10 @@ export const AiResearchDrawer: React.FC<AiResearchDrawerProps> = ({
       },
     });
 
-    abortRef.current = null;
-    setIsStreaming(false);
+    if (abortRef.current === controller) {
+      abortRef.current = null;
+      setIsStreaming(false);
+    }
     setMessages((prev) =>
       prev.map((m) => (m.id === assistantId ? { ...m, isStreaming: false } : m))
     );
@@ -303,29 +323,28 @@ export const AiResearchDrawer: React.FC<AiResearchDrawerProps> = ({
 
       {/* Live Provider & Model Bar */}
       <div className="px-3 py-2.5 bg-[#E9E5DC] border-b border-[#D5CEC2] space-y-2">
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => handleSwitchProvider('lmstudio')}
-            className={`flex-1 py-1 px-2 rounded-lg text-xs font-semibold border transition cursor-pointer ${
-              cfg.provider === 'lmstudio'
-                ? 'bg-stone-800 text-[#F5F2EB] border-stone-800'
-                : 'bg-[#F5F2EB] text-stone-700 border-[#CFC8BB] hover:bg-[#E2DDD3]'
-            }`}
-          >
-            LM Studio محلي
-          </button>
-          <button
-            type="button"
-            onClick={() => handleSwitchProvider('gemini')}
-            className={`flex-1 py-1 px-2 rounded-lg text-xs font-semibold border transition cursor-pointer ${
-              cfg.provider === 'gemini'
-                ? 'bg-stone-800 text-[#F5F2EB] border-stone-800'
-                : 'bg-[#F5F2EB] text-stone-700 border-[#CFC8BB] hover:bg-[#E2DDD3]'
-            }`}
-          >
-            Google Gemini
-          </button>
+        <div className="grid grid-cols-2 gap-1.5">
+          {(
+            [
+              ['lmstudio', 'LM Studio محلي'],
+              ['ollama', 'Ollama محلي'],
+              ['gemini', 'Google Gemini'],
+              ['custom_openai', 'OpenAI / مخصص'],
+            ] as Array<[AiProviderType, string]>
+          ).map(([pid, label]) => (
+            <button
+              key={pid}
+              type="button"
+              onClick={() => handleSwitchProvider(pid)}
+              className={`py-1 px-2 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                cfg.provider === pid
+                  ? 'bg-stone-800 text-[#F5F2EB] border-stone-800'
+                  : 'bg-[#F5F2EB] text-stone-700 border-[#CFC8BB] hover:bg-[#E2DDD3]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
 
         <div className="flex items-center gap-1.5">

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Node, mergeAttributes } from '@tiptap/core';
+import { InputRule, Node, mergeAttributes } from '@tiptap/core';
 import { NodeViewWrapper, ReactNodeViewRenderer } from '@tiptap/react';
 import {
   ExternalLink,
@@ -13,9 +13,14 @@ import {
   AtSign,
   RefreshCw,
   Timer,
+  Edit2,
+  Check,
+  X,
 } from 'lucide-react';
 import {
   LinkPreviewMetadata,
+  MARKDOWN_LINK_BUTTON_REGEX,
+  buildLinkMentionAttrs,
   parseEmbedTarget,
 } from '../../utils/embedHelpers';
 import { hubApi } from '../../services/hubApi';
@@ -126,6 +131,7 @@ function updateNodeAttrsSilently(
   attrs: Record<string, any>,
   fallbackUpdate: (patch: Record<string, any>) => void
 ) {
+  if (!editor || editor.isDestroyed || !editor.isEditable) return;
   if (editor?.view && typeof getPos === 'function') {
     const pos = getPos();
     if (typeof pos === 'number') {
@@ -787,8 +793,15 @@ const LinkMentionView: React.FC<any> = ({
   const title: string = node.attrs.title || target.defaultTitle;
   const favicon: string = node.attrs.favicon || target.faviconUrl || '';
   const provider: string = node.attrs.provider || target.provider;
+  const hasCustomTitle = Boolean(node.attrs.customTitle);
   const isEditable = editor?.isEditable !== false;
   const editorSettings = useEditorSettings();
+  const [isRenaming, setIsRenaming] = useState(false);
+  const [draftLabel, setDraftLabel] = useState(title);
+
+  useEffect(() => {
+    setDraftLabel(title);
+  }, [title]);
 
   useEffect(() => {
     if (!rawUrl || node.attrs.metaFetched) return;
@@ -799,7 +812,7 @@ const LinkMentionView: React.FC<any> = ({
         editor,
         getPos,
         {
-          title: meta.title || target.defaultTitle,
+          ...(hasCustomTitle ? {} : { title: meta.title || target.defaultTitle }),
           favicon: meta.favicon || target.faviconUrl,
           provider: meta.provider || target.provider,
           metaFetched: true,
@@ -810,7 +823,15 @@ const LinkMentionView: React.FC<any> = ({
     return () => {
       active = false;
     };
-  }, [rawUrl, node.attrs.metaFetched]);
+  }, [rawUrl, node.attrs.metaFetched, hasCustomTitle]);
+
+  const handleSaveRename = () => {
+    const clean = draftLabel.trim();
+    if (clean) {
+      updateAttributes({ title: clean.slice(0, 120), customTitle: true });
+    }
+    setIsRenaming(false);
+  };
 
   const convertToBookmark = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -873,31 +894,92 @@ const LinkMentionView: React.FC<any> = ({
       contentEditable={false}
       className="inline-flex items-center align-baseline mx-0.5 select-none group/mention relative"
     >
-      <a
-        href={rawUrl}
-        target="_blank"
-        rel="noopener noreferrer"
-        data-embed-interactive="true"
-        title={`${title} — ${rawUrl}`}
-        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[0.86em] leading-snug font-sans font-medium no-underline transition-colors max-w-[340px] ${
-          selected
-            ? 'bg-amber-100/90 border-amber-400 text-amber-950 ring-1 ring-amber-300'
-            : 'bg-stone-100/90 hover:bg-amber-50/90 border-stone-200/90 hover:border-amber-300 text-stone-800'
-        }`}
-      >
-        <ProviderBadgeIcon provider={provider} favicon={favicon} size={13} />
-        <span className="truncate">{title}</span>
-        <ExternalLink size={10} className="text-stone-400 shrink-0" />
-      </a>
+      {isRenaming ? (
+        <span
+          data-embed-interactive="true"
+          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-amber-400 bg-white text-xs shadow-xs"
+        >
+          <input
+            type="text"
+            value={draftLabel}
+            onChange={(e) => setDraftLabel(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                e.stopPropagation();
+                handleSaveRename();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                setDraftLabel(title);
+                setIsRenaming(false);
+              }
+            }}
+            placeholder="عنوان الزر..."
+            autoFocus
+            className="w-32 px-1 py-0.5 text-[11px] font-sans text-stone-900 bg-stone-50 border border-stone-200 rounded focus:outline-none focus:border-amber-600"
+          />
+          <button
+            type="button"
+            onClick={handleSaveRename}
+            title="حفظ"
+            className="p-0.5 text-emerald-700 hover:bg-emerald-50 rounded cursor-pointer"
+          >
+            <Check size={11} />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setDraftLabel(title);
+              setIsRenaming(false);
+            }}
+            title="إلغاء"
+            className="p-0.5 text-stone-400 hover:text-stone-700 rounded cursor-pointer"
+          >
+            <X size={11} />
+          </button>
+        </span>
+      ) : (
+        <a
+          href={rawUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          data-embed-interactive="true"
+          title={`${title} — ${rawUrl}`}
+          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[0.84em] leading-snug font-sans font-medium no-underline transition-colors max-w-[340px] ${
+            selected
+              ? 'bg-amber-100/90 border-amber-400 text-amber-950 ring-1 ring-amber-300'
+              : 'bg-stone-100/90 hover:bg-amber-50/90 border-stone-200/90 hover:border-amber-300 text-stone-800'
+          }`}
+        >
+          <ProviderBadgeIcon provider={provider} favicon={favicon} size={13} />
+          <span className="truncate">{title}</span>
+          <ExternalLink size={10} className="text-stone-400 shrink-0" />
+        </a>
+      )}
 
       {/* Quiet inline switch controls on hover/select */}
-      {isEditable && (
+      {isEditable && !isRenaming && (
         <span
           data-embed-interactive="true"
           className={`inline-flex items-center gap-0.5 mr-1 px-1 py-0.5 rounded-md bg-stone-800 text-white text-[10px] transition-opacity ${
             selected ? 'opacity-100' : 'opacity-0 group-hover/mention:opacity-100'
           }`}
         >
+          <button
+            type="button"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setDraftLabel(title);
+              setIsRenaming(true);
+            }}
+            title="تعديل عنوان الزر"
+            aria-label="تعديل عنوان الزر"
+            className="p-0.5 hover:bg-white/20 rounded cursor-pointer"
+          >
+            <Edit2 size={10} />
+          </button>
           <button
             type="button"
             onClick={convertToEmbed}
@@ -1042,6 +1124,11 @@ export const LinkMention = Node.create({
       title: { default: '' },
       favicon: { default: '' },
       provider: { default: 'web' },
+      customTitle: {
+        default: false,
+        parseHTML: (el) => ((el as HTMLElement).getAttribute('data-custom-title') || (el as HTMLElement).getAttribute('customtitle')) === 'true',
+        renderHTML: (attrs) => ({ 'data-custom-title': String(Boolean(attrs.customTitle)) }),
+      },
       metaFetched: {
         default: false,
         parseHTML: (el) => ((el as HTMLElement).getAttribute('data-meta-fetched') || (el as HTMLElement).getAttribute('metafetched')) === 'true',
@@ -1056,6 +1143,23 @@ export const LinkMention = Node.create({
 
   renderHTML({ HTMLAttributes }) {
     return ['span', mergeAttributes(HTMLAttributes, { 'data-scholarly-mention': 'true' })];
+  },
+
+  addInputRules() {
+    return [
+      new InputRule({
+        find: MARKDOWN_LINK_BUTTON_REGEX,
+        handler: ({ state, range, match }) => {
+          const label = match[1];
+          const rawUrl = match[2];
+          const attrs = buildLinkMentionAttrs(rawUrl, label);
+          if (!attrs) return;
+          const mentionNode = this.type.create(attrs);
+          const spaceNode = state.schema.text(' ');
+          state.tr.replaceWith(range.from, range.to, [mentionNode, spaceNode]);
+        },
+      }),
+    ];
   },
 
   addNodeView() {

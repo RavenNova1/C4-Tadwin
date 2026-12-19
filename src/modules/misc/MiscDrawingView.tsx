@@ -385,6 +385,7 @@ export const MiscDrawingView: React.FC<MiscDrawingViewProps> = ({
     value: string;
   } | null>(null);
   const [spaceDown, setSpaceDown] = useState(false);
+  const [liveElements, setLiveElements] = useState<MiscDrawingElement[] | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -403,6 +404,8 @@ export const MiscDrawingView: React.FC<MiscDrawingViewProps> = ({
     startPanY: number;
     resizeHandle?: DrawingTransformHandle;
     dragSnapshot?: MiscDrawingElement[];
+    liveElements?: MiscDrawingElement[];
+    hasMoved?: boolean;
     erasedAny?: boolean;
   }>({
     mode: 'none',
@@ -717,7 +720,8 @@ export const MiscDrawingView: React.FC<MiscDrawingViewProps> = ({
     ctx.save();
     ctx.scale(zoom, zoom);
     ctx.translate(pan.x, pan.y);
-    for (const el of activeBoard.elements) {
+    const elementsToDraw = liveElements ?? activeBoard.elements;
+    for (const el of elementsToDraw) {
       drawElementOnCtx(ctx, el, el.id === selectedId, getCachedImage, zoom);
     }
     if (draftEl) {
@@ -751,7 +755,7 @@ export const MiscDrawingView: React.FC<MiscDrawingViewProps> = ({
 
     ctx.restore();
     ctx.restore();
-  }, [activeBoard, draftEl, getCachedImage, pan.x, pan.y, selectedId, zoom]);
+  }, [activeBoard, draftEl, getCachedImage, liveElements, pan.x, pan.y, selectedId, zoom]);
 
   renderSceneRef.current = renderScene;
 
@@ -1015,30 +1019,28 @@ export const MiscDrawingView: React.FC<MiscDrawingViewProps> = ({
     if (st.mode === 'resize' && selectedId && st.resizeHandle && st.dragSnapshot) {
       const dx = pt.x - st.startCanvasX;
       const dy = pt.y - st.startCanvasY;
+      if (Math.hypot(dx, dy) < 0.25 && !st.hasMoved) return;
       const nextEls = st.dragSnapshot.map((el) =>
         el.id === selectedId
           ? resizeDrawingElementByDelta(el, st.resizeHandle!, dx, dy, e.shiftKey)
           : el
       );
-      const now = new Date().toISOString();
-      onChangeDrawings(
-        drawings.map((b) => (b.id === activeBoard.id ? { ...b, elements: nextEls, updatedAt: now } : b)),
-        activeBoard.id
-      );
+      interactionRef.current.hasMoved = true;
+      interactionRef.current.liveElements = nextEls;
+      setLiveElements(nextEls);
       return;
     }
 
     if (st.mode === 'drag' && selectedId && st.dragSnapshot) {
       const dx = pt.x - st.startCanvasX;
       const dy = pt.y - st.startCanvasY;
+      if (Math.hypot(dx, dy) < 0.25 && !st.hasMoved) return;
       const nextEls = st.dragSnapshot.map((el) =>
         el.id === selectedId ? translateDrawingElement(el, dx, dy) : el
       );
-      const now = new Date().toISOString();
-      onChangeDrawings(
-        drawings.map((b) => (b.id === activeBoard.id ? { ...b, elements: nextEls, updatedAt: now } : b)),
-        activeBoard.id
-      );
+      interactionRef.current.hasMoved = true;
+      interactionRef.current.liveElements = nextEls;
+      setLiveElements(nextEls);
       return;
     }
 
@@ -1077,12 +1079,13 @@ export const MiscDrawingView: React.FC<MiscDrawingViewProps> = ({
 
   const handlePointerUp = () => {
     const st = interactionRef.current;
-    if ((st.mode === 'drag' || st.mode === 'resize') && activeBoard && st.dragSnapshot) {
-      setUndoMap((prev) => ({
-        ...prev,
-        [activeBoard.id]: [...(prev[activeBoard.id] || []).slice(-79), st.dragSnapshot!],
-      }));
-      setRedoMap((prev) => ({ ...prev, [activeBoard.id]: [] }));
+    if ((st.mode === 'drag' || st.mode === 'resize') && activeBoard) {
+      if (st.hasMoved && st.liveElements && st.dragSnapshot) {
+        updateActiveBoard({ elements: st.liveElements }, st.dragSnapshot);
+      }
+      st.liveElements = undefined;
+      st.hasMoved = false;
+      setLiveElements(null);
     }
     if (st.mode === 'draw' && draftEl && activeBoard) {
       let finalized = draftEl;
@@ -1678,7 +1681,10 @@ export const MiscDrawingView: React.FC<MiscDrawingViewProps> = ({
                       onPointerUp={() => {
                         const snap = interactionRef.current.dragSnapshot;
                         interactionRef.current.dragSnapshot = undefined;
-                        if (snap) {
+                        if (
+                          snap &&
+                          snap.some((el, idx) => el.opacity !== activeBoard.elements[idx]?.opacity)
+                        ) {
                           setUndoMap((prev) => ({
                             ...prev,
                             [activeBoard.id]: [...(prev[activeBoard.id] || []).slice(-79), snap],

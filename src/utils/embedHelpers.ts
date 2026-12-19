@@ -407,3 +407,51 @@ export function extractHtmlLinkMetadata(html: string, pageUrl: string): Partial<
     siteName: siteName.slice(0, 80),
   };
 }
+
+export const MARKDOWN_LINK_BUTTON_REGEX =
+  /\[([^\[\]\n]{1,120})\]\(((?:https?:\/\/|www\.)[^\s)]+)\)$/;
+
+export function normalizeSafeWebUrl(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const candidate = /^www\./i.test(trimmed) ? `https://${trimmed}` : trimmed;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function buildLinkMentionAttrs(
+  rawUrl: string,
+  customLabel?: string | null
+): {
+  url: string;
+  title: string;
+  favicon: string;
+  provider: EmbedProvider;
+  metaFetched: boolean;
+  customTitle: boolean;
+} | null {
+  const safeUrl = normalizeSafeWebUrl(rawUrl);
+  if (!safeUrl) return null;
+  const target = parseEmbedTarget(safeUrl);
+  const trimmedLabel = typeof customLabel === 'string' ? customLabel.trim() : '';
+  const isDistinctCustomLabel =
+    Boolean(trimmedLabel) &&
+    trimmedLabel !== rawUrl.trim() &&
+    trimmedLabel !== safeUrl &&
+    !/^(?:https?:\/\/|www\.)/i.test(trimmedLabel);
+
+  return {
+    url: safeUrl,
+    title: isDistinctCustomLabel ? trimmedLabel.slice(0, 120) : target.defaultTitle,
+    favicon: target.faviconUrl,
+    provider: target.provider,
+    metaFetched: false,
+    customTitle: isDistinctCustomLabel,
+  };
+}

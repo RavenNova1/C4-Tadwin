@@ -3,20 +3,27 @@ import {
   ArrowLeftRight,
   ArrowRight,
   BookOpen,
+  BookOpenText,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   FileText,
   Hash,
   Loader2,
+  Maximize2,
   Minus,
   PenLine,
   Plus,
   Search,
   Sparkles,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { AppSettings, Folder, Masala } from '../../types';
 import { DocumentEditor } from '../../components/editor/DocumentEditor';
+import { API_ENDPOINTS } from '../../shared/apiContract';
 import {
   hubApi,
   QuranTadabburRecord,
@@ -37,7 +44,11 @@ import {
   QuranDataset,
   QuranSurahMeta,
   QuranVerseInsertionPayload,
+  resolveRestoredPageIndex,
+  sanitizeTadabburMemoryState,
   searchQuranDataset,
+  TadabburReaderMemoryState,
+  TadabburReaderViewMode,
   toArabicIndicDigits,
 } from '../../utils/quranHelpers';
 
@@ -54,7 +65,26 @@ type SurahFilter = 'all' | 'meccan' | 'medinan' | 'with_notes';
 
 const TADABBUR_PANE_ID = 'quran-tadabbur';
 const SPLIT_RATIO_STORAGE_KEY = 'aljami_quran_split_ratio_v1';
-const READER_PREFS_STORAGE_KEY = 'aljami_quran_reader_prefs_v1';
+const READER_PREFS_STORAGE_KEY = 'aljami_quran_reader_prefs_v2';
+const TADABBUR_BOOK_MEMORY_KEY = 'aljami_quran_tadabbur_page_state_v1';
+
+function loadTadabburMemory(): TadabburReaderMemoryState {
+  try {
+    const raw = window.localStorage.getItem(TADABBUR_BOOK_MEMORY_KEY);
+    if (raw) return sanitizeTadabburMemoryState(JSON.parse(raw));
+  } catch {
+    // ignore storage errors
+  }
+  return sanitizeTadabburMemoryState(null);
+}
+
+function saveTadabburMemory(state: TadabburReaderMemoryState): void {
+  try {
+    window.localStorage.setItem(TADABBUR_BOOK_MEMORY_KEY, JSON.stringify(state));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 interface ReaderPrefs {
   fontSize: number;
@@ -70,8 +100,8 @@ function loadReaderPrefs(): ReaderPrefs {
       return {
         fontSize:
           typeof parsed.fontSize === 'number'
-            ? Math.min(40, Math.max(18, parsed.fontSize))
-            : 25,
+            ? Math.min(34, Math.max(15, parsed.fontSize))
+            : 19,
         withTashkeel: parsed.withTashkeel !== false,
         swapped: Boolean(parsed.swapped),
       };
@@ -79,7 +109,7 @@ function loadReaderPrefs(): ReaderPrefs {
   } catch {
     // ignore storage errors
   }
-  return { fontSize: 25, withTashkeel: true, swapped: false };
+  return { fontSize: 19, withTashkeel: true, swapped: false };
 }
 
 function loadSplitRatio(): number {
@@ -129,8 +159,42 @@ export const QuranTadabburWorkspace: React.FC<QuranTadabburWorkspaceProps> = ({
   const [copiedAyahNum, setCopiedAyahNum] = useState<number | null>(null);
   const [insertedAyahNum, setInsertedAyahNum] = useState<number | null>(null);
 
+  // "القرآن تدبر وعمل" extracted page viewer + persistent memory state (Surahs 1..114)
+  const [tadabburMemory, setTadabburMemory] = useState<TadabburReaderMemoryState>(() =>
+    loadTadabburMemory()
+  );
+  const tadabburMemoryRef = useRef<TadabburReaderMemoryState>(tadabburMemory);
+  tadabburMemoryRef.current = tadabburMemory;
+
+  const [readerViewMode, setReaderViewMode] = useState<TadabburReaderViewMode>('text');
+  const [bookPagesMeta, setBookPagesMeta] = useState<{
+    available: boolean;
+    surahNumber: number;
+    pageStart: number | null;
+    pageEnd: number | null;
+    pages: number[];
+  }>({ available: false, surahNumber: 0, pageStart: null, pageEnd: null, pages: [] });
+  const [activeBookPageIdx, setActiveBookPageIdx] = useState(0);
+  const [bookPageZoomPct, setBookPageZoomPct] = useState<number>(() =>
+    loadTadabburMemory().zoomPct
+  );
+
   const splitContainerRef = useRef<HTMLDivElement>(null);
+  const bookViewerScrollRef = useRef<HTMLDivElement>(null);
+  const didAutoResumeRef = useRef(false);
   const ayahRefs = useRef<Record<number, HTMLDivElement | null>>({});
+
+  const updateTadabburMemory = useCallback(
+    (updater: (prev: TadabburReaderMemoryState) => TadabburReaderMemoryState) => {
+      setTadabburMemory((prev) => {
+        const next = updater(prev);
+        tadabburMemoryRef.current = next;
+        saveTadabburMemory(next);
+        return next;
+      });
+    },
+    []
+  );
   const pendingJumpAyahRef = useRef<number | null>(null);
   const openRequestSeqRef = useRef<number>(0);
   const selectedSurahNumRef = useRef<number | null>(selectedSurahNum);
@@ -219,7 +283,7 @@ export const QuranTadabburWorkspace: React.FC<QuranTadabburWorkspaceProps> = ({
 
     const handleCacheReleased = () => {
       if (!mounted) return;
-      if (document.hidden || !document.hasFocus()) {
+      if (document.hidden) {
         setDataset(null);
       }
     };
@@ -264,40 +328,167 @@ export const QuranTadabburWorkspace: React.FC<QuranTadabburWorkspaceProps> = ({
     return getSurahAyatFromDataset(dataset, selectedSurahNum);
   }, [dataset, selectedSurahNum]);
 
-  // Open a Surah (optionally jumping to a specific Ayah) with sequence protection against rapid switches
-  const handleOpenSurah = useCallback(async (surahNumber: number, targetAyah?: number) => {
-    const seq = ++openRequestSeqRef.current;
-    selectedSurahNumRef.current = surahNumber;
-    setSelectedSurahNum(surahNumber);
-    setActiveTadabbur(null);
-    setJumpAyahInput('');
-    pendingJumpAyahRef.current = targetAyah ?? null;
-    setLoadingSurahDoc(true);
-    try {
-      const rec = await hubApi.getQuranTadabbur(surahNumber);
-      if (openRequestSeqRef.current !== seq) return;
-      setActiveTadabbur(rec);
-    } catch {
-      if (openRequestSeqRef.current !== seq) return;
-      const now = new Date().toISOString();
-      const surahName =
-        datasetRef.current?.surahs.find((s) => s.number === surahNumber)?.name || '';
-      setActiveTadabbur({
+  // Open a Surah (remembering mode & exact book page unless explicitly overridden) with sequence protection
+  const handleOpenSurah = useCallback(
+    async (
+      surahNumber: number,
+      targetAyah?: number,
+      preferredReaderMode?: TadabburReaderViewMode
+    ) => {
+      const seq = ++openRequestSeqRef.current;
+      selectedSurahNumRef.current = surahNumber;
+      setSelectedSurahNum(surahNumber);
+      setActiveTadabbur(null);
+      setJumpAyahInput('');
+
+      const savedForSurah = tadabburMemoryRef.current.bySurah[surahNumber];
+      const desiredMode: TadabburReaderViewMode = targetAyah
+        ? 'text'
+        : preferredReaderMode || savedForSurah?.mode || 'text';
+      const rememberedPage = savedForSurah?.pageNumber;
+
+      setReaderViewMode(desiredMode);
+      updateTadabburMemory((prev) => ({
+        ...prev,
+        lastSurahNumber: surahNumber,
+        bySurah: {
+          ...prev.bySurah,
+          [surahNumber]: {
+            ...(prev.bySurah[surahNumber] || {}),
+            mode: desiredMode,
+            ...(rememberedPage ? { pageNumber: rememberedPage } : {}),
+          },
+        },
+      }));
+
+      setBookPagesMeta({
+        available: false,
         surahNumber,
-        surahName,
-        plainText: '',
-        content: { type: 'doc', content: [{ type: 'paragraph' }] },
-        wordCount: 0,
-        updatedAt: now,
-        lastEditedAt: now,
-        hasNotes: false,
+        pageStart: null,
+        pageEnd: null,
+        pages: [],
       });
-    } finally {
-      if (openRequestSeqRef.current === seq) {
-        setLoadingSurahDoc(false);
+      setActiveBookPageIdx(0);
+      pendingJumpAyahRef.current = targetAyah ?? null;
+      setLoadingSurahDoc(true);
+
+      void hubApi
+        .getQuranTadabburPages(surahNumber)
+        .then((pagesInfo) => {
+          if (openRequestSeqRef.current !== seq) return;
+          setBookPagesMeta(pagesInfo);
+          const restoredIdx = resolveRestoredPageIndex(pagesInfo.pages, rememberedPage);
+          setActiveBookPageIdx(restoredIdx);
+          if (!pagesInfo.available && desiredMode === 'book_pages') {
+            setReaderViewMode('text');
+          }
+        })
+        .catch(() => undefined);
+
+      try {
+        const rec = await hubApi.getQuranTadabbur(surahNumber);
+        if (openRequestSeqRef.current !== seq) return;
+        setActiveTadabbur(rec);
+      } catch {
+        if (openRequestSeqRef.current !== seq) return;
+        const now = new Date().toISOString();
+        const surahName =
+          datasetRef.current?.surahs.find((s) => s.number === surahNumber)?.name || '';
+        setActiveTadabbur({
+          surahNumber,
+          surahName,
+          plainText: '',
+          content: { type: 'doc', content: [{ type: 'paragraph' }] },
+          wordCount: 0,
+          updatedAt: now,
+          lastEditedAt: now,
+          hasNotes: false,
+        });
+      } finally {
+        if (openRequestSeqRef.current === seq) {
+          setLoadingSurahDoc(false);
+        }
       }
+    },
+    [updateTadabburMemory]
+  );
+
+  // Resume the last opened Surah & book page automatically when returning to the التدبر tab
+  useEffect(() => {
+    if (didAutoResumeRef.current || !dataset) return;
+    didAutoResumeRef.current = true;
+    const lastSurah = tadabburMemoryRef.current.lastSurahNumber;
+    if (lastSurah && lastSurah >= 1 && lastSurah <= 114 && !selectedSurahNumRef.current) {
+      void handleOpenSurah(lastSurah);
     }
-  }, []);
+  }, [dataset, handleOpenSurah]);
+
+  const selectBookPageIndex = useCallback(
+    (nextIdxOrUpdater: number | ((prev: number) => number)) => {
+      setActiveBookPageIdx((prev) => {
+        const nextIdx =
+          typeof nextIdxOrUpdater === 'function' ? nextIdxOrUpdater(prev) : nextIdxOrUpdater;
+        const clamped =
+          bookPagesMeta.pages.length > 0
+            ? Math.min(Math.max(0, nextIdx), bookPagesMeta.pages.length - 1)
+            : 0;
+        const pageNum = bookPagesMeta.pages[clamped];
+        const sNum = selectedSurahNumRef.current;
+        if (sNum && pageNum) {
+          updateTadabburMemory((mem) => ({
+            ...mem,
+            lastSurahNumber: sNum,
+            bySurah: {
+              ...mem.bySurah,
+              [sNum]: {
+                mode: 'book_pages',
+                pageNumber: pageNum,
+              },
+            },
+          }));
+        }
+        return clamped;
+      });
+      if (bookViewerScrollRef.current) {
+        bookViewerScrollRef.current.scrollTop = 0;
+      }
+    },
+    [bookPagesMeta.pages, updateTadabburMemory]
+  );
+
+  const switchReaderViewMode = useCallback(
+    (nextMode: TadabburReaderViewMode) => {
+      setReaderViewMode(nextMode);
+      const sNum = selectedSurahNumRef.current;
+      if (sNum) {
+        const activePageNum = bookPagesMeta.pages[activeBookPageIdx];
+        updateTadabburMemory((mem) => ({
+          ...mem,
+          lastSurahNumber: sNum,
+          bySurah: {
+            ...mem.bySurah,
+            [sNum]: {
+              ...(mem.bySurah[sNum] || {}),
+              mode: nextMode,
+              ...(activePageNum ? { pageNumber: activePageNum } : {}),
+            },
+          },
+        }));
+      }
+    },
+    [bookPagesMeta.pages, activeBookPageIdx, updateTadabburMemory]
+  );
+
+  const adjustBookZoomPct = useCallback(
+    (delta: number) => {
+      setBookPageZoomPct((z) => {
+        const nextZoom = Math.min(200, Math.max(70, z + delta));
+        updateTadabburMemory((mem) => ({ ...mem, zoomPct: nextZoom }));
+        return nextZoom;
+      });
+    },
+    [updateTadabburMemory]
+  );
 
   const scrollToAyah = useCallback((ayahNum: number) => {
     const el = ayahRefs.current[ayahNum];
@@ -431,6 +622,7 @@ export const QuranTadabburWorkspace: React.FC<QuranTadabburWorkspaceProps> = ({
         ayahEnd: ayah.ayah,
         text,
         withTashkeel: readerPrefs.withTashkeel,
+        size: 'xs',
       };
       window.dispatchEvent(
         new CustomEvent('jami-insert-quran-verse', {
@@ -652,7 +844,7 @@ export const QuranTadabburWorkspace: React.FC<QuranTadabburWorkspaceProps> = ({
                       <span className="text-[11px] text-stone-400">فتح السورة ←</span>
                     </div>
                     <p
-                      className="text-stone-800 line-clamp-2 leading-[1.9] m-0"
+                      className="text-stone-800 line-clamp-2 leading-[2] py-0.5 m-0"
                       style={{
                         fontFamily: '"Amiri", "Traditional Arabic", serif',
                         fontSize: '16px',
@@ -718,12 +910,12 @@ export const QuranTadabburWorkspace: React.FC<QuranTadabburWorkspaceProps> = ({
                       </span>
                       <div className="min-w-0">
                         <div
-                          className="text-lg font-bold text-stone-900 group-hover:text-amber-950 truncate leading-snug"
+                          className="text-lg font-bold text-stone-900 group-hover:text-amber-950 leading-[1.85] py-0.5"
                           style={{ fontFamily: '"Amiri", "Traditional Arabic", serif' }}
                         >
                           سورة {surah.name}
                         </div>
-                        <div className="text-[11.5px] text-stone-500 mt-0.5 flex items-center gap-1.5">
+                        <div className="text-[11.5px] text-stone-500 mt-0.5 flex items-center flex-wrap gap-1.5">
                           <span>{surah.revelationType === 'medinan' ? 'مدنية' : 'مكية'}</span>
                           <span className="text-stone-300">·</span>
                           <span>{toArabicIndicDigits(surah.ayahCount)} آية</span>
@@ -759,16 +951,23 @@ export const QuranTadabburWorkspace: React.FC<QuranTadabburWorkspaceProps> = ({
   const showBismillahBanner =
     selectedSurahMeta.number !== 9 && selectedSurahMeta.number !== 1;
 
+  const activeBookPageNumber =
+    bookPagesMeta.available && bookPagesMeta.pages.length > 0
+      ? bookPagesMeta.pages[
+          Math.min(Math.max(0, activeBookPageIdx), bookPagesMeta.pages.length - 1)
+        ]
+      : null;
+
   const readerPane = (
     <div
       data-testid="quran-reader-pane"
-      className="h-full flex flex-col bg-[#FAF8F3] overflow-hidden"
+      className="h-full flex flex-col bg-[#F6F1E7] overflow-hidden"
     >
       {/* Compact Reader Controls Bar */}
-      <div className="px-4 py-2 bg-white/90 border-b border-stone-200/80 flex flex-wrap items-center justify-between gap-2 shrink-0">
+      <div className="px-3.5 py-2 bg-[#F8F3EA] border-b border-[#DFD5C5] flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2">
           <span
-            className="text-base font-bold text-stone-900"
+            className="text-[15px] font-bold text-stone-900"
             style={{ fontFamily: '"Amiri", "Traditional Arabic", serif' }}
           >
             سورة {selectedSurahMeta.name}
@@ -780,186 +979,362 @@ export const QuranTadabburWorkspace: React.FC<QuranTadabburWorkspaceProps> = ({
         </div>
 
         <div className="flex items-center flex-wrap gap-1.5">
-          {/* Font Size Controls */}
-          <div className="inline-flex items-center rounded-lg border border-stone-200 bg-stone-50 px-1 py-0.5 gap-1">
-            <button
-              type="button"
-              onClick={() =>
-                updateReaderPrefs({ fontSize: Math.max(18, readerPrefs.fontSize - 2) })
-              }
-              title="تصغير خط الآيات"
-              className="p-1 rounded text-stone-600 hover:bg-white hover:text-stone-900 cursor-pointer"
-            >
-              <Minus size={12} />
-            </button>
-            <span className="text-[11px] font-mono font-semibold text-stone-700 min-w-[26px] text-center">
-              {readerPrefs.fontSize}
-            </span>
-            <button
-              type="button"
-              onClick={() =>
-                updateReaderPrefs({ fontSize: Math.min(40, readerPrefs.fontSize + 2) })
-              }
-              title="تكبير خط الآيات"
-              className="p-1 rounded text-stone-600 hover:bg-white hover:text-stone-900 cursor-pointer"
-            >
-              <Plus size={12} />
-            </button>
-          </div>
+          {/* Switch between Text Mushaf & Extracted "القرآن تدبر وعمل" Pages (Surahs 1..6) */}
+          {bookPagesMeta.available && bookPagesMeta.pages.length > 0 && (
+            <div className="inline-flex items-center rounded-lg border border-amber-300/80 bg-[#EDE5D5] p-0.5 text-[11px] font-bold">
+              <button
+                type="button"
+                data-testid="quran-mode-text-btn"
+                onClick={() => switchReaderViewMode('text')}
+                className={`px-2 py-0.5 rounded-md transition-colors cursor-pointer ${
+                  readerViewMode === 'text'
+                    ? 'bg-[#FAF6EC] text-stone-900 shadow-2xs'
+                    : 'text-stone-600 hover:text-stone-900'
+                }`}
+              >
+                المصحف النصي
+              </button>
+              <button
+                type="button"
+                data-testid="quran-mode-book-pages-btn"
+                onClick={() => switchReaderViewMode('book_pages')}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md transition-colors cursor-pointer ${
+                  readerViewMode === 'book_pages'
+                    ? 'bg-amber-700 text-white shadow-2xs'
+                    : 'text-amber-900 hover:bg-amber-100/70'
+                }`}
+              >
+                <BookOpenText size={11.5} />
+                <span>
+                  تدبر وعمل (
+                  {bookPagesMeta.pageStart === bookPagesMeta.pageEnd
+                    ? `ص ${toArabicIndicDigits(bookPagesMeta.pageStart || 1)}`
+                    : `ص ${toArabicIndicDigits(bookPagesMeta.pageStart || 1)}–${toArabicIndicDigits(bookPagesMeta.pageEnd || 1)}`}
+                  )
+                </span>
+              </button>
+            </div>
+          )}
 
-          {/* Tashkeel Toggle */}
-          <button
-            type="button"
-            data-testid="quran-reader-tashkeel-toggle"
-            onClick={() =>
-              updateReaderPrefs({ withTashkeel: !readerPrefs.withTashkeel })
-            }
-            className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
-              readerPrefs.withTashkeel
-                ? 'bg-amber-50 border-amber-300/90 text-amber-900'
-                : 'bg-stone-50 border-stone-200 text-stone-600 hover:bg-stone-100'
-            }`}
-          >
-            {readerPrefs.withTashkeel ? 'بالتشكيل' : 'بدون تشكيل'}
-          </button>
+          {readerViewMode === 'text' ? (
+            <>
+              {/* Font Size Controls */}
+              <div className="inline-flex items-center rounded-lg border border-stone-300/80 bg-[#FAF6EC] px-1 py-0.5 gap-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateReaderPrefs({ fontSize: Math.max(15, readerPrefs.fontSize - 1) })
+                  }
+                  title="تصغير خط الآيات"
+                  className="p-1 rounded text-stone-600 hover:bg-white hover:text-stone-900 cursor-pointer"
+                >
+                  <Minus size={11} />
+                </button>
+                <span className="text-[11px] font-mono font-semibold text-stone-700 min-w-[24px] text-center">
+                  {readerPrefs.fontSize}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateReaderPrefs({ fontSize: Math.min(34, readerPrefs.fontSize + 1) })
+                  }
+                  title="تكبير خط الآيات"
+                  className="p-1 rounded text-stone-600 hover:bg-white hover:text-stone-900 cursor-pointer"
+                >
+                  <Plus size={11} />
+                </button>
+              </div>
 
-          {/* Jump to Ayah */}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const parsed = parseInt(jumpAyahInput.trim(), 10);
-              if (
-                Number.isInteger(parsed) &&
-                parsed >= 1 &&
-                parsed <= selectedSurahMeta.ayahCount
-              ) {
-                scrollToAyah(parsed);
-              }
-            }}
-            className="inline-flex items-center rounded-lg border border-stone-200 bg-white overflow-hidden"
-          >
-            <span className="pr-2 pl-1 text-stone-400">
-              <Hash size={11} />
-            </span>
-            <input
-              type="number"
-              min={1}
-              max={selectedSurahMeta.ayahCount}
-              data-testid="quran-jump-ayah-input"
-              value={jumpAyahInput}
-              onChange={(e) => setJumpAyahInput(e.target.value)}
-              placeholder={`انتقال لآية (1-${selectedSurahMeta.ayahCount})`}
-              className="w-28 py-1 pl-2 text-[11px] bg-transparent text-stone-800 placeholder:text-stone-400 focus:outline-none"
-            />
-          </form>
+              {/* Tashkeel Toggle */}
+              <button
+                type="button"
+                data-testid="quran-reader-tashkeel-toggle"
+                onClick={() =>
+                  updateReaderPrefs({ withTashkeel: !readerPrefs.withTashkeel })
+                }
+                className={`px-2 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
+                  readerPrefs.withTashkeel
+                    ? 'bg-amber-50 border-amber-300/90 text-amber-900'
+                    : 'bg-[#FAF6EC] border-stone-300/80 text-stone-600 hover:bg-stone-100'
+                }`}
+              >
+                {readerPrefs.withTashkeel ? 'بالتشكيل' : 'بدون تشكيل'}
+              </button>
+
+              {/* Jump to Ayah */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const parsed = parseInt(jumpAyahInput.trim(), 10);
+                  if (
+                    Number.isInteger(parsed) &&
+                    parsed >= 1 &&
+                    parsed <= selectedSurahMeta.ayahCount
+                  ) {
+                    scrollToAyah(parsed);
+                  }
+                }}
+                className="inline-flex items-center rounded-lg border border-stone-300/80 bg-[#FAF6EC] overflow-hidden"
+              >
+                <span className="pr-2 pl-1 text-stone-400">
+                  <Hash size={11} />
+                </span>
+                <input
+                  type="number"
+                  min={1}
+                  max={selectedSurahMeta.ayahCount}
+                  data-testid="quran-jump-ayah-input"
+                  value={jumpAyahInput}
+                  onChange={(e) => setJumpAyahInput(e.target.value)}
+                  placeholder={`آية (1-${selectedSurahMeta.ayahCount})`}
+                  className="w-24 py-1 pl-2 text-[11px] bg-transparent text-stone-800 placeholder:text-stone-400 focus:outline-none"
+                />
+              </form>
+            </>
+          ) : (
+            activeBookPageNumber !== null && (
+              <div className="flex items-center flex-wrap gap-1.5">
+                <div className="inline-flex items-center rounded-lg border border-stone-300/80 bg-[#FAF6EC] overflow-hidden">
+                  <button
+                    type="button"
+                    disabled={activeBookPageIdx <= 0}
+                    onClick={() => selectBookPageIndex((i) => Math.max(0, i - 1))}
+                    title="الصفحة السابقة"
+                    className="p-1 text-stone-700 hover:bg-amber-50 disabled:opacity-35 cursor-pointer disabled:cursor-default"
+                  >
+                    <ChevronRight size={13} />
+                  </button>
+                  <select
+                    aria-label="اختيار صفحة القرآن تدبر وعمل"
+                    value={activeBookPageIdx}
+                    onChange={(e) => selectBookPageIndex(Number(e.target.value))}
+                    className="px-2 py-0.5 text-[11px] font-bold text-stone-900 bg-transparent focus:outline-none cursor-pointer"
+                  >
+                    {bookPagesMeta.pages.map((pNum, idx) => (
+                      <option key={pNum} value={idx}>
+                        صفحة {toArabicIndicDigits(pNum)} ({toArabicIndicDigits(idx + 1)}/{toArabicIndicDigits(bookPagesMeta.pages.length)})
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={activeBookPageIdx >= bookPagesMeta.pages.length - 1}
+                    onClick={() =>
+                      selectBookPageIndex((i) =>
+                        Math.min(bookPagesMeta.pages.length - 1, i + 1)
+                      )
+                    }
+                    title="الصفحة التالية"
+                    className="p-1 text-stone-700 hover:bg-amber-50 disabled:opacity-35 cursor-pointer disabled:cursor-default"
+                  >
+                    <ChevronLeft size={13} />
+                  </button>
+                </div>
+
+                <div className="inline-flex items-center rounded-lg border border-stone-300/80 bg-[#FAF6EC] px-1 py-0.5 gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => adjustBookZoomPct(-15)}
+                    title="تصغير الصفحة"
+                    className="p-1 rounded text-stone-600 hover:bg-white cursor-pointer"
+                  >
+                    <ZoomOut size={11.5} />
+                  </button>
+                  <span className="text-[10.5px] font-mono font-bold text-stone-700 min-w-[34px] text-center">
+                    {bookPageZoomPct}%
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => adjustBookZoomPct(15)}
+                    title="تكبير الصفحة"
+                    className="p-1 rounded text-stone-600 hover:bg-white cursor-pointer"
+                  >
+                    <ZoomIn size={11.5} />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenLightbox(
+                      API_ENDPOINTS.quran.tadabburPageImage(activeBookPageNumber),
+                      `القرآن تدبر وعمل — سورة ${selectedSurahMeta.name} — صفحة ${toArabicIndicDigits(activeBookPageNumber)}`
+                    )
+                  }
+                  title="فتح الصفحة مكبّرة"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-stone-300/80 bg-[#FAF6EC] hover:bg-amber-50 text-[11px] font-semibold text-stone-800 cursor-pointer"
+                >
+                  <Maximize2 size={11.5} />
+                  <span>تكبير</span>
+                </button>
+              </div>
+            )
+          )}
         </div>
       </div>
 
-      {/* Scrollable Surah Text */}
-      <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-3">
-        {/* Bismillah Banner (skipped for At-Tawbah #9 and Al-Fatihah #1 where Ayah 1 is Bismillah) */}
-        {showBismillahBanner && (
-          <div
-            data-testid="quran-bismillah-banner"
-            className="text-center py-3 px-4 rounded-xl bg-white/80 border border-amber-200/70 text-stone-900 select-text"
-            style={{
-              fontFamily: '"Amiri", "Scheherazade New", "Traditional Arabic", serif',
-              fontSize: `${Math.min(34, readerPrefs.fontSize + 2)}px`,
-            }}
-          >
-            {readerPrefs.withTashkeel ? BISMILLAH_UTHMANI : BISMILLAH_PLAIN}
-          </div>
-        )}
-
-        {/* Ayat Cards */}
-        {selectedSurahAyat.map((ayah) => {
-          const isHighlighted = highlightedAyah === ayah.ayah;
-          const isCopied = copiedAyahNum === ayah.ayah;
-          const isInserted = insertedAyahNum === ayah.ayah;
-          const displayText = readerPrefs.withTashkeel
-            ? ayah.textUthmani
-            : ayah.textPlain;
-
-          return (
+      {/* Mode 1: Extracted «القرآن تدبر وعمل» Image Page Viewer */}
+      {readerViewMode === 'book_pages' && activeBookPageNumber !== null ? (
+        <div
+          ref={bookViewerScrollRef}
+          className="flex-1 overflow-auto bg-[#EFE8DA] p-3 sm:p-4 custom-scrollbar"
+        >
+          <div className="flex flex-col items-center gap-3">
             <div
-              key={ayah.ayah}
-              ref={(el) => {
-                ayahRefs.current[ayah.ayah] = el;
-              }}
-              data-testid={`quran-ayah-row-${ayah.ayah}`}
-              className={`group rounded-xl border px-4 py-3.5 transition-colors ${
-                isHighlighted
-                  ? 'bg-amber-50 border-amber-400 ring-2 ring-amber-400/25'
-                  : 'bg-white border-stone-200/75 hover:border-amber-200/90'
-              }`}
+              style={{ width: `${bookPageZoomPct}%`, maxWidth: '100%' }}
+              className="transition-[width] duration-150"
             >
-              <p
-                className="text-stone-900 leading-[2.2] text-right select-text m-0"
-                style={{
-                  fontFamily: '"Amiri", "Scheherazade New", "Traditional Arabic", serif',
-                  fontSize: `${readerPrefs.fontSize}px`,
+              <img
+                src={API_ENDPOINTS.quran.tadabburPageImage(activeBookPageNumber)}
+                alt={`القرآن تدبر وعمل - سورة ${selectedSurahMeta.name} - صفحة ${activeBookPageNumber}`}
+                onClick={() =>
+                  onOpenLightbox(
+                    API_ENDPOINTS.quran.tadabburPageImage(activeBookPageNumber),
+                    `القرآن تدبر وعمل — سورة ${selectedSurahMeta.name} — صفحة ${toArabicIndicDigits(activeBookPageNumber)}`
+                  )
+                }
+                className="w-full h-auto rounded-xl border border-[#D4C9B6] shadow-md bg-[#FAF6EE] cursor-zoom-in mx-auto block"
+              />
+            </div>
+
+            {bookPagesMeta.pages.length > 1 && (
+              <div className="flex items-center gap-2 pt-1 pb-2">
+                <button
+                  type="button"
+                  disabled={activeBookPageIdx <= 0}
+                  onClick={() => selectBookPageIndex((i) => Math.max(0, i - 1))}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#FAF6EC] border border-[#D4C9B6] text-xs font-bold text-stone-800 hover:bg-amber-50 disabled:opacity-40 cursor-pointer"
+                >
+                  <ChevronRight size={13} />
+                  <span>الصفحة السابقة</span>
+                </button>
+                <span className="text-xs font-bold text-stone-700 px-2 tabular-nums">
+                  صفحة {toArabicIndicDigits(activeBookPageNumber)}
+                </span>
+                <button
+                  type="button"
+                  disabled={activeBookPageIdx >= bookPagesMeta.pages.length - 1}
+                  onClick={() =>
+                    selectBookPageIndex((i) =>
+                      Math.min(bookPagesMeta.pages.length - 1, i + 1)
+                    )
+                  }
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#FAF6EC] border border-[#D4C9B6] text-xs font-bold text-stone-800 hover:bg-amber-50 disabled:opacity-40 cursor-pointer"
+                >
+                  <span>الصفحة التالية</span>
+                  <ChevronLeft size={13} />
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        /* Mode 2: Compact Scrollable Surah Text */
+        <div className="flex-1 overflow-y-auto px-3 sm:px-4 py-3.5 space-y-2 custom-scrollbar">
+          {/* Bismillah Banner (skipped for At-Tawbah #9 and Al-Fatihah #1 where Ayah 1 is Bismillah) */}
+          {showBismillahBanner && (
+            <div
+              data-testid="quran-bismillah-banner"
+              className="text-center py-2 px-3 rounded-xl bg-[#FAF6EE] border border-amber-200/70 text-stone-900 select-text"
+              style={{
+                fontFamily: '"Amiri", "Scheherazade New", "Traditional Arabic", serif',
+                fontSize: `${Math.min(26, readerPrefs.fontSize + 2)}px`,
+              }}
+            >
+              {readerPrefs.withTashkeel ? BISMILLAH_UTHMANI : BISMILLAH_PLAIN}
+            </div>
+          )}
+
+          {/* Compact Ayat Cards */}
+          {selectedSurahAyat.map((ayah) => {
+            const isHighlighted = highlightedAyah === ayah.ayah;
+            const isCopied = copiedAyahNum === ayah.ayah;
+            const isInserted = insertedAyahNum === ayah.ayah;
+            const displayText = readerPrefs.withTashkeel
+              ? ayah.textUthmani
+              : ayah.textPlain;
+
+            return (
+              <div
+                key={ayah.ayah}
+                ref={(el) => {
+                  ayahRefs.current[ayah.ayah] = el;
                 }}
+                data-testid={`quran-ayah-row-${ayah.ayah}`}
+                className={`group rounded-lg border px-3 py-2 transition-colors ${
+                  isHighlighted
+                    ? 'bg-amber-50 border-amber-400 ring-2 ring-amber-400/25'
+                    : 'bg-[#FAF7F0] border-[#E4DBCC] hover:border-amber-300/90'
+                }`}
               >
-                <span>{displayText}</span>
-                <span className="inline-block mr-2 text-amber-800/90 text-[0.78em] font-semibold select-none">
-                  ﴿{toArabicIndicDigits(ayah.ayah)}﴾
-                </span>
-              </p>
+                <p
+                  className="text-stone-900 leading-[1.92] text-right select-text m-0"
+                  style={{
+                    fontFamily: '"Amiri", "Scheherazade New", "Traditional Arabic", serif',
+                    fontSize: `${readerPrefs.fontSize}px`,
+                  }}
+                >
+                  <span>{displayText}</span>
+                  <span className="inline-block mr-1.5 text-amber-800/90 text-[0.76em] font-semibold select-none">
+                    ﴿{toArabicIndicDigits(ayah.ayah)}﴾
+                  </span>
+                </p>
 
-              {/* Quiet Per-Ayah Actions */}
-              <div className="mt-2 pt-2 border-t border-stone-100 flex items-center justify-between gap-2 text-[11px]">
-                <span className="text-stone-400 font-medium">
-                  الآية {toArabicIndicDigits(ayah.ayah)}
-                </span>
+                {/* Quiet Per-Ayah Actions */}
+                <div className="mt-1.5 pt-1.5 border-t border-stone-200/60 flex items-center justify-between gap-2 text-[10.5px]">
+                  <span className="text-stone-400 font-medium">
+                    الآية {toArabicIndicDigits(ayah.ayah)}
+                  </span>
 
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    data-testid={`copy-ayah-btn-${ayah.ayah}`}
-                    onClick={() => void handleCopyAyah(ayah)}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-stone-500 hover:text-stone-900 hover:bg-stone-100 transition-colors cursor-pointer"
-                  >
-                    {isCopied ? (
-                      <>
-                        <Check size={12} className="text-emerald-600" />
-                        <span className="text-emerald-700 font-semibold">تم النسخ</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy size={12} />
-                        <span>نسخ</span>
-                      </>
-                    )}
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid={`copy-ayah-btn-${ayah.ayah}`}
+                      onClick={() => void handleCopyAyah(ayah)}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-stone-500 hover:text-stone-900 hover:bg-stone-200/60 transition-colors cursor-pointer"
+                    >
+                      {isCopied ? (
+                        <>
+                          <Check size={11} className="text-emerald-600" />
+                          <span className="text-emerald-700 font-semibold">تم النسخ</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy size={11} />
+                          <span>نسخ</span>
+                        </>
+                      )}
+                    </button>
 
-                  <button
-                    type="button"
-                    data-testid={`insert-ayah-btn-${ayah.ayah}`}
-                    onClick={() => handleInsertAyahToTadabbur(ayah)}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-semibold transition-colors cursor-pointer ${
-                      isInserted
-                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                        : 'bg-amber-50 hover:bg-amber-100/90 text-amber-900 border border-amber-200/80'
-                    }`}
-                  >
-                    {isInserted ? (
-                      <>
-                        <Check size={12} className="text-emerald-600" />
-                        <span>أُدرجت للتدبر</span>
-                      </>
-                    ) : (
-                      <>
-                        <FileText size={12} />
-                        <span>إدراج للتدبر</span>
-                      </>
-                    )}
-                  </button>
+                    <button
+                      type="button"
+                      data-testid={`insert-ayah-btn-${ayah.ayah}`}
+                      onClick={() => handleInsertAyahToTadabbur(ayah)}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold transition-colors cursor-pointer ${
+                        isInserted
+                          ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                          : 'bg-amber-50 hover:bg-amber-100/90 text-amber-900 border border-amber-200/80'
+                      }`}
+                    >
+                      {isInserted ? (
+                        <>
+                          <Check size={11} className="text-emerald-600" />
+                          <span>أُدرجت للتدبر</span>
+                        </>
+                      ) : (
+                        <>
+                          <FileText size={11} />
+                          <span>إدراج للتدبر</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </div>
               </div>
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 
@@ -1006,7 +1381,10 @@ export const QuranTadabburWorkspace: React.FC<QuranTadabburWorkspaceProps> = ({
           <button
             type="button"
             data-testid="quran-back-to-index-btn"
-            onClick={() => setSelectedSurahNum(null)}
+            onClick={() => {
+              setSelectedSurahNum(null);
+              updateTadabburMemory((prev) => ({ ...prev, lastSurahNumber: null }));
+            }}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-stone-100 hover:bg-stone-200/80 text-stone-800 text-xs font-bold transition-colors cursor-pointer shrink-0"
           >
             <ArrowRight size={14} />

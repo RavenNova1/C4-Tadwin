@@ -25,6 +25,7 @@ import {
   Clock,
   GripVertical,
   Link2,
+  CheckCircle2,
 } from 'lucide-react';
 import { Folder, Masala, SidebarView, AppSettings, WorkbenchEntry } from '../../types';
 import { FOLDER_COLORS } from './Sidebar';
@@ -114,6 +115,7 @@ export const MasailDrawerPanel: React.FC<MasailDrawerPanelProps> = React.memo(({
   const [movingMasalaId, setMovingMasalaId] = useState<string | null>(null);
   const [recentRangeFilter, setRecentRangeFilter] = useState<'all' | 'today' | 'week'>('all');
   const [collapsedRecentBuckets, setCollapsedRecentBuckets] = useState<Record<string, boolean>>({});
+  const [finishedFolderOpen, setFinishedFolderOpen] = useState(false);
   const [draggedMasalaId, setDraggedMasalaId] = useState<string | null>(null);
   const [dragOverMasalaId, setDragOverMasalaId] = useState<string | null>(null);
   const [dragDropPosition, setDragDropPosition] = useState<'above' | 'below' | null>(null);
@@ -438,11 +440,11 @@ export const MasailDrawerPanel: React.FC<MasailDrawerPanelProps> = React.memo(({
             ? '100%'
             : `${drawerWidthPx}px`,
       }}
-      className="absolute inset-y-0 right-0 md:static h-full bg-white border-l border-stone-200/90 flex flex-col shrink-0 select-none z-40 md:z-10 shadow-2xl md:shadow-none"
+      className="absolute inset-y-0 right-0 md:static h-full bg-[#F2ECE0] border-l border-[#D8CEBC] flex flex-col shrink-0 select-none z-40 md:z-10 shadow-2xl md:shadow-none"
       dir="rtl"
     >
       {/* Header Bar */}
-      <div className="px-4 pt-4 pb-3.5 border-b border-stone-100 bg-stone-50/50 space-y-2.5">
+      <div className="px-4 pt-4 pb-3.5 border-b border-[#DCD2C1] bg-[#EAE2D3]/90 space-y-2.5">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0 flex-1 space-y-1">
             {/* Nested Folder Breadcrumbs */}
@@ -537,7 +539,7 @@ export const MasailDrawerPanel: React.FC<MasailDrawerPanelProps> = React.memo(({
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder="تصفية داخل القائمة..."
-              className="w-full pr-8 pl-6 py-1.5 text-sm font-bold bg-white border border-stone-200/90 rounded-lg focus:outline-none focus:border-amber-600 text-stone-900 placeholder:text-stone-400"
+              className="w-full pr-8 pl-6 py-1.5 text-sm font-bold bg-[#FAF6EC] border border-[#D4CBB9] rounded-lg focus:outline-none focus:border-amber-600 text-stone-900 placeholder:text-stone-400"
             />
             {searchQuery && (
               <button
@@ -552,7 +554,7 @@ export const MasailDrawerPanel: React.FC<MasailDrawerPanelProps> = React.memo(({
           </div>
 
           {/* Density Switcher */}
-          <div className="flex items-center bg-stone-200/60 p-0.5 rounded-lg shrink-0">
+          <div className="flex items-center bg-[#DED5C4]/80 p-0.5 rounded-lg shrink-0">
             <button
               type="button"
               onClick={() => setCardDensity('compact')}
@@ -561,8 +563,8 @@ export const MasailDrawerPanel: React.FC<MasailDrawerPanelProps> = React.memo(({
               aria-pressed={cardDensity === 'compact'}
               className={`p-1.5 rounded-md transition-colors cursor-pointer ${
                 cardDensity === 'compact'
-                  ? 'bg-white text-amber-900 shadow-2xs'
-                  : 'text-stone-500 hover:text-stone-800'
+                  ? 'bg-[#FAF6EC] text-amber-900 shadow-2xs'
+                  : 'text-stone-600 hover:text-stone-900'
               }`}
             >
               <List size={14} />
@@ -575,8 +577,8 @@ export const MasailDrawerPanel: React.FC<MasailDrawerPanelProps> = React.memo(({
               aria-pressed={cardDensity === 'detailed'}
               className={`p-1.5 rounded-md transition-colors cursor-pointer ${
                 cardDensity === 'detailed'
-                  ? 'bg-white text-amber-900 shadow-2xs'
-                  : 'text-stone-500 hover:text-stone-800'
+                  ? 'bg-[#FAF6EC] text-amber-900 shadow-2xs'
+                  : 'text-stone-600 hover:text-stone-900'
               }`}
             >
               <Rows size={14} />
@@ -778,8 +780,8 @@ export const MasailDrawerPanel: React.FC<MasailDrawerPanelProps> = React.memo(({
                               }}
                               className={`group contain-card rounded-xl transition-[background-color,box-shadow] duration-150 cursor-pointer text-right ${
                                 isSelected
-                                  ? 'bg-amber-50/95 shadow-[inset_0_0_0_1.5px_rgba(217,119,6,0.45)]'
-                                  : 'bg-stone-50/85 hover:bg-amber-50/45'
+                                  ? 'bg-[#FDF6E7] shadow-[inset_0_0_0_1.5px_rgba(217,119,6,0.45)]'
+                                  : 'bg-[#FAF6EC] hover:bg-[#FDF8ED]'
                               }`}
                             >
                               <div className="flex items-start justify-between gap-2">
@@ -796,7 +798,7 @@ export const MasailDrawerPanel: React.FC<MasailDrawerPanelProps> = React.memo(({
                                         ? `${Math.max(12, drawerTitleFontPx - 2)}px`
                                         : `${drawerTitleFontPx}px`,
                                   }}
-                                  className={`flex-1 min-w-0 text-right font-serif font-extrabold leading-snug cursor-pointer focus:outline-none focus:underline ${
+                                  className={`flex-1 min-w-0 text-right font-serif font-extrabold leading-[1.7] py-0.5 cursor-pointer focus:outline-none focus:underline ${
                                     cardDensity === 'compact' ? 'truncate' : 'line-clamp-1'
                                   } ${isSelected ? 'text-amber-950' : 'text-stone-900'}`}
                                 >
@@ -884,8 +886,16 @@ export const MasailDrawerPanel: React.FC<MasailDrawerPanelProps> = React.memo(({
               })}
             </div>
           )
-        ) : (
-          filteredMasail.map((m, cardIdx) => {
+        ) : (() => {
+          const isFolderMode = activeView === 'folder' && Boolean(selectedFolderId) && !searchQuery.trim();
+          const finishedInFolder = isFolderMode
+            ? filteredMasail.filter((m) => Boolean(m.isFinished))
+            : [];
+          const activeInFolder = isFolderMode
+            ? filteredMasail.filter((m) => !m.isFinished)
+            : filteredMasail;
+
+          const renderCard = (m: Masala, cardIdx: number, listLen: number) => {
             const isSelected = currentMasalaId === m.id;
             const folder = m.folderId ? folderMap.get(m.folderId) : undefined;
             const words = typeof m.wordCount === 'number' ? m.wordCount : countWords(m.plainText || '');
@@ -925,8 +935,8 @@ export const MasailDrawerPanel: React.FC<MasailDrawerPanelProps> = React.memo(({
                 }}
                 className={`group contain-card rounded-xl transition-[background-color,box-shadow,opacity] duration-150 cursor-pointer text-right ${
                   isSelected
-                    ? 'bg-amber-50/90 shadow-[inset_0_0_0_1.5px_rgba(217,119,6,0.45)]'
-                    : 'bg-stone-50/85 hover:bg-amber-50/45'
+                    ? 'bg-[#FDF6E7] shadow-[inset_0_0_0_1.5px_rgba(217,119,6,0.45)]'
+                    : 'bg-[#FAF6EC] hover:bg-[#FDF8ED]'
                 } ${isDraggingThis ? 'opacity-45 ring-2 ring-amber-500/40' : ''} ${dropIndicatorClass}`}
               >
                 {/* Row 1: Drag Handle, Title & Quick Hover Actions */}
@@ -958,7 +968,7 @@ export const MasailDrawerPanel: React.FC<MasailDrawerPanelProps> = React.memo(({
                             ? `${Math.max(12, drawerTitleFontPx - 2)}px`
                             : `${drawerTitleFontPx}px`,
                       }}
-                      className={`flex-1 min-w-0 text-right font-serif font-extrabold leading-snug cursor-pointer focus:outline-none focus:underline ${
+                      className={`flex-1 min-w-0 text-right font-serif font-extrabold leading-[1.7] py-0.5 cursor-pointer focus:outline-none focus:underline ${
                         cardDensity === 'compact' ? 'truncate' : 'line-clamp-1'
                       } ${isSelected ? 'text-amber-950' : 'text-stone-900'}`}
                     >
@@ -984,7 +994,7 @@ export const MasailDrawerPanel: React.FC<MasailDrawerPanelProps> = React.memo(({
                         </button>
                         <button
                           type="button"
-                          disabled={cardIdx >= filteredMasail.length - 1}
+                          disabled={cardIdx >= listLen - 1}
                           onClick={(e) => {
                             e.stopPropagation();
                             moveMasalaByStep(m.id, 1);
@@ -1207,8 +1217,49 @@ export const MasailDrawerPanel: React.FC<MasailDrawerPanelProps> = React.memo(({
                 )}
               </div>
             );
-          })
-        )}
+          };
+
+          return (
+            <>
+              {finishedInFolder.length > 0 && (
+                <div className="mb-1 rounded-lg border border-stone-200/80 bg-stone-100/70 overflow-hidden">
+                  <button
+                    type="button"
+                    data-testid="drawer-finished-folder-toggle"
+                    onClick={() => setFinishedFolderOpen((o) => !o)}
+                    aria-expanded={finishedFolderOpen}
+                    className="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 text-right hover:bg-stone-200/60 transition-colors cursor-pointer"
+                  >
+                    <span className="flex items-center gap-1.5 text-[11.5px] font-bold text-stone-700">
+                      {finishedFolderOpen ? (
+                        <ChevronDown size={13} className="text-emerald-700" />
+                      ) : (
+                        <ChevronLeft size={13} className="text-stone-500" />
+                      )}
+                      <CheckCircle2 size={12.5} className="text-emerald-700" />
+                      <span>انتهى</span>
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-white/90 border border-stone-200 text-[10.5px] font-mono font-bold text-stone-600 tabular-nums">
+                      {finishedInFolder.length}
+                    </span>
+                  </button>
+                  {finishedFolderOpen && (
+                    <div
+                      style={{ gap: `${drawerCardGapPx}px`, display: 'flex', flexDirection: 'column' }}
+                      className="p-2 pt-1 border-t border-stone-200/70 bg-stone-50/60"
+                    >
+                      {finishedInFolder.map((m, idx) =>
+                        renderCard(m, idx, finishedInFolder.length)
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {activeInFolder.map((m, idx) => renderCard(m, idx, activeInFolder.length))}
+            </>
+          );
+        })()}
       </div>
     </aside>
   );

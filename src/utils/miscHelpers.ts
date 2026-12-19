@@ -421,7 +421,15 @@ export function gregorianToHijri(iso: string, offsetDays: number = 0): HijriDate
       const y = Number(formattedParts.find((p) => p.type === 'year')?.value);
       const m = Number(formattedParts.find((p) => p.type === 'month')?.value);
       const d = Number(formattedParts.find((p) => p.type === 'day')?.value);
-      if (Number.isFinite(y) && Number.isFinite(m) && Number.isFinite(d) && m >= 1 && m <= 12) {
+      if (
+        Number.isFinite(y) &&
+        y >= 1200 &&
+        y <= 1700 &&
+        Number.isFinite(m) &&
+        Number.isFinite(d) &&
+        m >= 1 &&
+        m <= 12
+      ) {
         return {
           year: y,
           month: m,
@@ -650,8 +658,16 @@ export function doesEventOccurOnDate(
 
   const hSrc = gregorianToHijri(ev.date, hijriOffsetDays);
   const hDst = gregorianToHijri(targetIso, hijriOffsetDays);
-  if (ev.recurrence === 'monthly_hijri') return hDst.day === hSrc.day;
-  if (ev.recurrence === 'yearly_hijri') return hDst.month === hSrc.month && hDst.day === hSrc.day;
+  const hijriDayMatchesWithClamp = () => {
+    if (hDst.day === hSrc.day) return true;
+    if (hSrc.day === 30 && hDst.day === 29) {
+      const hTomorrow = gregorianToHijri(addDaysIso(targetIso, 1), hijriOffsetDays);
+      return hTomorrow.month !== hDst.month || hTomorrow.day === 1;
+    }
+    return false;
+  };
+  if (ev.recurrence === 'monthly_hijri') return hijriDayMatchesWithClamp();
+  if (ev.recurrence === 'yearly_hijri') return hDst.month === hSrc.month && hijriDayMatchesWithClamp();
   return false;
 }
 
@@ -663,7 +679,7 @@ export function getNextOccurrenceIso(
   fromIso: string,
   hijriOffsetDays: number = 0
 ): string | null {
-  if (ev.recurrence === 'once') return ev.date;
+  if (ev.recurrence === 'once') return ev.date >= fromIso ? ev.date : null;
   const startScan = fromIso >= ev.date ? fromIso : ev.date;
   for (let d = 0; d <= 400; d++) {
     const candidate = addDaysIso(startScan, d);
@@ -671,7 +687,7 @@ export function getNextOccurrenceIso(
       return candidate;
     }
   }
-  return ev.date;
+  return null;
 }
 
 /**
@@ -1044,11 +1060,15 @@ export function getDrawingElementBounds(el: MiscDrawingElement): DrawingBounding
 
   if (el.type === 'text') {
     const fs = el.fontSize || 18;
-    const estW = Math.max(52, (el.text || '').length * (fs * 0.62));
-    const estH = fs * 1.45;
+    const lines = String(el.text || '').split(/\r?\n/);
+    const maxChars = lines.reduce((m, l) => Math.max(m, l.length), 0);
+    const estW = Math.max(52, maxChars * (fs * 0.62));
+    const lineH = fs * 1.35;
+    const singleH = fs * 1.45;
+    const estH = lines.length <= 1 ? singleH : singleH + (lines.length - 1) * lineH;
     return {
       x: roundCoord(x),
-      y: roundCoord(y - estH),
+      y: roundCoord(y - singleH),
       w: roundCoord(estW),
       h: roundCoord(estH),
     };
@@ -1319,8 +1339,16 @@ export function buildDrawingSvgExport(
       );
     } else if (el.type === 'text' && el.text) {
       const fs = el.fontSize || 18;
+      const lines = el.text.split(/\r?\n/);
+      const lineStep = roundCoord(fs * 1.35);
+      const tspans = lines
+        .map(
+          (line, i) =>
+            `<tspan x="${el.x ?? 0}" dy="${i === 0 ? 0 : lineStep}">${escapeXmlAttr(line)}</tspan>`
+        )
+        .join('');
       parts.push(
-        `<text x="${el.x ?? 0}" y="${el.y ?? 0}" fill="${color}" font-size="${fs}" font-family="Cairo, Segoe UI, sans-serif" font-weight="700" opacity="${op}">${escapeXmlAttr(el.text)}</text>`
+        `<text x="${el.x ?? 0}" y="${el.y ?? 0}" fill="${color}" font-size="${fs}" font-family="Cairo, Segoe UI, sans-serif" font-weight="700" opacity="${op}">${tspans}</text>`
       );
     }
   }

@@ -114,37 +114,56 @@ export const aiService = {
     let streamError: string | undefined;
 
     try {
+      const processSseLine = (rawLine: string): boolean => {
+        const line = rawLine.trim();
+        if (!line || line.startsWith(':')) return false;
+        const jsonStr = line.startsWith('data:') ? line.slice(5).trim() : line;
+        if (!jsonStr || jsonStr === '[DONE]') return false;
+
+        let ev: any;
+        try {
+          ev = JSON.parse(jsonStr);
+        } catch {
+          return false;
+        }
+
+        if (ev.type === 'thinking' && typeof ev.text === 'string') {
+          options.onThinking?.(ev.text);
+        } else if (ev.type === 'content' && typeof ev.text === 'string') {
+          options.onContent?.(ev.text);
+        } else if (ev.type === 'error') {
+          streamError = String(ev.error || 'حدث خطأ أثناء التوليد.');
+          options.onError?.(streamError);
+          return true;
+        } else if (ev.type === 'done') {
+          gotDone = true;
+          options.onDone?.();
+        }
+        return false;
+      };
+
       while (true) {
         const { value, done } = await reader.read();
-        if (done) break;
+        if (done) {
+          buffer += decoder.decode();
+          break;
+        }
         buffer += decoder.decode(value, { stream: true });
 
         let nlIdx: number;
         while ((nlIdx = buffer.indexOf('\n')) !== -1) {
-          const line = buffer.slice(0, nlIdx).trim();
+          const line = buffer.slice(0, nlIdx);
           buffer = buffer.slice(nlIdx + 1);
-          if (!line || line.startsWith(':')) continue;
-          const jsonStr = line.startsWith('data:') ? line.slice(5).trim() : line;
-          if (!jsonStr || jsonStr === '[DONE]') continue;
-
-          let ev: any;
-          try {
-            ev = JSON.parse(jsonStr);
-          } catch {
-            continue;
-          }
-
-          if (ev.type === 'thinking' && typeof ev.text === 'string') {
-            options.onThinking?.(ev.text);
-          } else if (ev.type === 'content' && typeof ev.text === 'string') {
-            options.onContent?.(ev.text);
-          } else if (ev.type === 'error') {
-            streamError = String(ev.error || 'حدث خطأ أثناء التوليد.');
-            options.onError?.(streamError);
+          if (processSseLine(line)) {
             return { ok: false, error: streamError };
-          } else if (ev.type === 'done') {
-            gotDone = true;
-            options.onDone?.();
+          }
+        }
+      }
+
+      if (buffer.trim()) {
+        for (const remLine of buffer.split('\n')) {
+          if (processSseLine(remLine)) {
+            return { ok: false, error: streamError };
           }
         }
       }
@@ -170,12 +189,16 @@ export const aiService = {
       aiConfig?: Partial<AiSettings>;
     }
   ): Promise<AiChatResponse> {
+    const reqHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (options?.aiConfig?.apiKey?.trim()) {
+      reqHeaders['x-ai-api-key'] = options.aiConfig.apiKey.trim();
+    }
     const res = await fetch(API_ENDPOINTS.ai.chat, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: reqHeaders,
       body: JSON.stringify({
         messages: messages.map((m) => ({ role: m.role, content: m.content })),
-        settings: options?.aiConfig,
+        aiConfig: options?.aiConfig,
       }),
     });
     const data = await res.json().catch(() => ({}));
@@ -205,7 +228,7 @@ export const aiService = {
       body: JSON.stringify({
         query: keywords,
         settings: options?.shamelaMcpEndpoint
-          ? { shamelaMcpUrl: options.shamelaMcpEndpoint }
+          ? { shamelaMcpEndpoint: options.shamelaMcpEndpoint }
           : undefined,
       }),
     });

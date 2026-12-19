@@ -7,11 +7,13 @@ import {
   computeThreeTrackTimeline,
   computeTimelineRulerTicks,
   detectMediaKindFromExt,
+  evaluateClipCloudSyncStatus,
   formatTimeMMSS,
   getEffectiveClipRangeSec,
   getNextQueueStep,
   inferAyahRangeFromFilename,
   inferReciterFromFilename,
+  normalizeRecitationStyle,
   parseTimeMMSS,
   pickBestTrackForRange,
   sanitizeTilawaStore,
@@ -184,4 +186,97 @@ test('pickBestTrackForRange and computeThreeTrackTimeline place overlapping clip
   assert.equal(ticks1x[0], 1);
   assert.equal(ticks1x[ticks1x.length - 1], 176);
   assert.ok(ticks6x.length > ticks1x.length);
+});
+
+test('normalizeRecitationStyle and sanitizeTilawaStore preserve murattal/mujawwad/gold labels', () => {
+  assert.equal(normalizeRecitationStyle('murattal'), 'murattal');
+  assert.equal(normalizeRecitationStyle('mujawwad'), 'mujawwad');
+  assert.equal(normalizeRecitationStyle('gold'), 'gold');
+  assert.equal(normalizeRecitationStyle('invalid'), '');
+
+  const sanitized = sanitizeTilawaStore({
+    clips: [
+      { id: 'g1', surahNumber: 4, ayahStart: 1, ayahEnd: 5, filePath: 'a.opus', recitationStyle: 'gold' },
+      { id: 'm1', surahNumber: 4, ayahStart: 6, ayahEnd: 10, filePath: 'b.opus', recitationStyle: 'mujawwad' },
+      { id: 'u1', surahNumber: 4, ayahStart: 11, ayahEnd: 15, filePath: 'c.opus', recitationStyle: 'bad_value' },
+    ],
+  });
+  assert.equal(sanitized.clips[0].recitationStyle, 'gold');
+  assert.equal(sanitized.clips[1].recitationStyle, 'mujawwad');
+  assert.equal(sanitized.clips[2].recitationStyle, undefined);
+});
+
+test('getNextQueueStep repeats single clip cleanly when loopQueue is enabled', () => {
+  const stepLoopOn = getNextQueueStep(1, 0, 1, 1, true);
+  assert.equal(stepLoopOn.action, 'advance');
+  assert.equal(stepLoopOn.nextIndex, 0);
+
+  const stepLoopOff = getNextQueueStep(1, 0, 1, 1, false);
+  assert.equal(stepLoopOff.action, 'stop');
+});
+
+test('evaluateClipCloudSyncStatus accurately detects up_to_date vs needs_update vs new clips', () => {
+  const localClip = makeClip({
+    id: 'clip-1',
+    surahNumber: 4,
+    ayahStart: 89,
+    ayahEnd: 96,
+    reciter: 'محمود خليل الحصري',
+    title: 'المقطع الأول',
+    note: '',
+    recitationStyle: 'mujawwad',
+    hifzStatus: 'memorizing',
+    trackIndex: 0,
+    filePath: 'C:\\Tilawa_Audio\\c1.opus',
+    extension: 'opus',
+    fileSize: 1100000,
+  });
+
+  assert.equal(evaluateClipCloudSyncStatus(localClip, undefined).status, 'new');
+
+  const serverMatch = {
+    id: 'clip-1',
+    surahNumber: 4,
+    ayahStart: 89,
+    ayahEnd: 96,
+    isFullSurah: false,
+    reciter: 'محمود خليل الحصري',
+    title: 'المقطع الأول',
+    note: '',
+    trackIndex: 0,
+    hifzStatus: 'memorizing',
+    recitationStyle: 'mujawwad',
+    sizeBytes: 1100000,
+    sha256: 'abc123',
+  };
+  const ledgerMatch = {
+    serverSha256: 'abc123',
+    filePath: 'C:\\Tilawa_Audio\\c1.opus',
+    fileSize: 1100000,
+    trimStartSec: null,
+    trimEndSec: null,
+  };
+
+  assert.equal(
+    evaluateClipCloudSyncStatus(localClip, serverMatch, ledgerMatch, 176).status,
+    'up_to_date'
+  );
+
+  // Changing recitation style or trim marks it as needs_update immediately
+  const styleChanged = evaluateClipCloudSyncStatus(
+    { ...localClip, recitationStyle: 'gold' },
+    serverMatch,
+    ledgerMatch,
+    176
+  );
+  assert.equal(styleChanged.status, 'needs_update');
+  assert.ok(styleChanged.reasons.length > 0);
+
+  const trimChanged = evaluateClipCloudSyncStatus(
+    { ...localClip, trimStartSec: 4.5 },
+    serverMatch,
+    ledgerMatch,
+    176
+  );
+  assert.equal(trimChanged.status, 'needs_update');
 });

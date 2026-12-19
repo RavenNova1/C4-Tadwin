@@ -1,3 +1,4 @@
+import { EditorState } from '@tiptap/pm/state';
 import {
   extractToggleBodyNodes,
   extractToggleTitleText,
@@ -1380,6 +1381,32 @@ export function resolveScopedSelectAllSelection(state: any, createTextSelectionB
   }
 
   return null;
+}
+
+/**
+ * Hydrates or replaces editor document content without leaving the previous (or empty)
+ * document on the ProseMirror Undo stack, preventing Ctrl+Z from wiping a freshly loaded draft.
+ */
+export function setEditorContentCleanly(
+  editor: any,
+  content: any,
+  options?: { resetHistory?: boolean }
+): boolean {
+  if (!editor || editor.isDestroyed) return false;
+  const resetHistory = options?.resetHistory !== false;
+  editor.commands.setContent(content, { emitUpdate: false });
+  if (resetHistory && editor.view && editor.state) {
+    try {
+      const freshState = EditorState.create({
+        doc: editor.state.doc,
+        plugins: editor.state.plugins,
+      });
+      editor.view.updateState(freshState);
+    } catch {
+      // ignore if ProseMirror view is torn down
+    }
+  }
+  return true;
 }
 
 

@@ -17,6 +17,8 @@ import {
   parseQuranReference,
   parseTadabburSurahNumber,
   QuranDataset,
+  resolveRestoredPageIndex,
+  sanitizeTadabburMemoryState,
   searchQuranDataset,
   stepQuranVerseSize,
   toArabicIndicDigits,
@@ -202,5 +204,26 @@ test('QuranVerseSize defaults to compact sm and steps cleanly across xs..lg', ()
   assert.equal(stepQuranVerseSize('md', 1), 'lg');
   assert.equal(stepQuranVerseSize('lg', 1), 'lg');
   assert.ok(parseFloat(QURAN_VERSE_SIZE_PRESETS.sm.fontSizeEm) < parseFloat(QURAN_VERSE_SIZE_PRESETS.lg.fontSizeEm));
+});
+
+test('sanitizeTadabburMemoryState and resolveRestoredPageIndex remember per-surah page and zoom safely', () => {
+  const clean = sanitizeTadabburMemoryState({
+    lastSurahNumber: 4,
+    zoomPct: 145,
+    bySurah: {
+      2: { mode: 'book_pages', pageNumber: 28 },
+      4: { mode: 'book_pages', pageNumber: 91 },
+      999: { mode: 'book_pages', pageNumber: 5 },
+    },
+  });
+  assert.equal(clean.lastSurahNumber, 4);
+  assert.equal(clean.zoomPct, 145);
+  assert.deepEqual(clean.bySurah[2], { mode: 'book_pages', pageNumber: 28 });
+  assert.equal(clean.bySurah[999], undefined);
+
+  const baqarahPages = [2, 3, 4, 28, 49];
+  assert.equal(resolveRestoredPageIndex(baqarahPages, 28), 3);
+  assert.equal(resolveRestoredPageIndex(baqarahPages, 1), 0);
+  assert.equal(resolveRestoredPageIndex(baqarahPages, 99), 4);
 });
 

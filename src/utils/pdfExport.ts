@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import html2canvas from 'html2canvas';
 import { Masala, Folder } from '../types';
+import { getTodayIsoDate } from './dateChipHelpers';
 import {
   masalaToPrintableHtml,
   allMasailToCompendiumHtml,
@@ -1062,7 +1063,7 @@ export async function exportMultipleMasailToPdf(
     authorName?: string;
   }
 ): Promise<boolean> {
-  const safeDate = new Date().toISOString().slice(0, 10);
+  const safeDate = getTodayIsoDate();
   const defaultName =
     masail.length === 1
       ? sanitizePdfFilename(masail[0].title || 'مسألة')

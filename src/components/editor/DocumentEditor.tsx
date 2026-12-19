@@ -41,7 +41,9 @@ import { EmbedBlock, BookmarkBlock, LinkMention } from './EmbedNodes';
 import { MasalaLink, MediaTimestamp } from './CrossLinkAndTimestampNodes';
 import { SectionTransclusion } from './SectionTransclusionNode';
 import { DateChip, SallallahuAutoExpand } from './DateChipNode';
-import { DatePickerPopover } from './DatePickerPopover';
+const DatePickerPopover = lazy(() =>
+  import('./DatePickerPopover').then((m) => ({ default: m.DatePickerPopover }))
+);
 import { DateChipAttributes, getTodayIsoDate } from '../../utils/dateChipHelpers';
 import { QuranVerse } from './QuranVerseNode';
 const QuranVersePopover = lazy(() =>
@@ -71,10 +73,16 @@ const MasalaLinkPopover = lazy(() =>
   import('./MasalaLinkPopover').then((m) => ({ default: m.MasalaLinkPopover }))
 );
 import { BacklinksPanel } from './BacklinksPanel';
-import { PasteLinkPopover, InsertEmbedUrlDialog, PasteLinkChoice } from './PasteLinkPopover';
+import type { PasteLinkChoice } from './PasteLinkPopover';
+const PasteLinkPopover = lazy(() =>
+  import('./PasteLinkPopover').then((m) => ({ default: m.PasteLinkPopover }))
+);
+const InsertEmbedUrlDialog = lazy(() =>
+  import('./PasteLinkPopover').then((m) => ({ default: m.InsertEmbedUrlDialog }))
+);
 import { EditorSettingsContext } from './EditorSettingsContext';
 import { classifyMediaFile } from '../../utils/mediaHelpers';
-import { extractStandaloneUrl, parseEmbedTarget } from '../../utils/embedHelpers';
+import { buildLinkMentionAttrs, extractStandaloneUrl, parseEmbedTarget } from '../../utils/embedHelpers';
 import {
   MasalaLinkCandidate,
   detectWikiEmbedTrigger,
@@ -130,7 +138,9 @@ import {
   normalizeShortcutSpec,
   matchesKeyboardShortcut,
   applyOrToggleQuickInkColor,
+  setEditorContentCleanly,
 } from '../../utils/editorHelpers';
+import { tryHandleMarkdownPaste } from '../../utils/markdownHelpers';
 import {
   isDraftFolder,
   computeDocumentContentFingerprint,
@@ -158,6 +168,7 @@ import {
   Layers,
   Link2,
   Paperclip,
+  CheckCircle2,
 } from 'lucide-react';
 import { ExportMenu } from '../export/ExportMenu';
 
@@ -207,6 +218,52 @@ interface DocumentEditorProps {
   onRegisterFlush?: (fn: ((targetMasalaId?: string) => Promise<void>) | null) => void;
   variant?: 'masala' | 'tadabbur';
   defaultQuranSurah?: number;
+}
+
+interface DraftPaperErrorBoundaryState {
+  hasError: boolean;
+}
+
+class DraftPaperErrorBoundary extends React.Component<
+  { children: React.ReactNode; onClose: () => void },
+  DraftPaperErrorBoundaryState
+> {
+  constructor(props: { children: React.ReactNode; onClose: () => void }) {
+    super(props);
+    this.state = { hasError: false };
+  }
+  static getDerivedStateFromError(): DraftPaperErrorBoundaryState {
+    return { hasError: true };
+  }
+  componentDidCatch(error: unknown) {
+    console.error('MasalaDraftPaper boundary caught error:', error);
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <aside className="relative h-full w-80 md:w-[420px] border-r border-stone-200 bg-[#F4F0E7] flex flex-col items-center justify-center p-6 text-center gap-3 shrink-0">
+          <p className="text-xs font-bold text-stone-700">تعذر فتح ورقة المسودة في هذه اللحظة</p>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => this.setState({ hasError: false })}
+              className="px-3 py-1.5 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold cursor-pointer"
+            >
+              إعادة المحاولة
+            </button>
+            <button
+              type="button"
+              onClick={this.props.onClose}
+              className="px-3 py-1.5 rounded-lg bg-stone-200 hover:bg-stone-300 text-stone-800 text-xs font-bold cursor-pointer"
+            >
+              إغلاق
+            </button>
+          </div>
+        </aside>
+      );
+    }
+    return this.props.children;
+  }
 }
 
 export const DocumentEditor: React.FC<DocumentEditorProps> = ({
@@ -319,6 +376,9 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
   // Link Preview Popover when clicking existing hyperlink inside document
   const [activeLinkCard, setActiveLinkCard] = useState<{
     href: string;
+    from: number;
+    to: number;
+    text: string;
     top: number;
     left: number;
   } | null>(null);
@@ -1168,7 +1228,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
           });
           return true;
         }
-        return false;
+        return tryHandleMarkdownPaste(ed, event);
       },
       handleDrop: (_view: any, event: DragEvent) => {
         setIsExternalFileDragging(false);
@@ -1225,13 +1285,44 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
           const rawHref = targetEl.getAttribute('href') || '';
           const safeHref = sanitizeLinkUrl(rawHref);
           if (safeHref) {
+            let rangeFrom = _pos;
+            let rangeTo = _pos;
+            const doc = _view?.state?.doc;
+            if (doc) {
+              const clampPos = Math.max(0, Math.min(_pos, doc.content.size));
+              const $p = doc.resolve(clampPos);
+              const parentStart = $p.start();
+              let offset = 0;
+              $p.parent.forEach((child: any, childOffset: number) => {
+                const start = parentStart + childOffset;
+                const end = start + child.nodeSize;
+                if (
+                  clampPos >= start &&
+                  clampPos <= end &&
+                  child.isText &&
+                  child.marks?.some((m: any) => m.type.name === 'link')
+                ) {
+                  rangeFrom = start;
+                  rangeTo = end;
+                }
+                offset += child.nodeSize;
+              });
+              void offset;
+            }
             const rect = targetEl.getBoundingClientRect();
             const safePos = clampFloatingPosition(
               { top: rect.bottom + 8, left: rect.left },
-              { width: 280, height: 84 },
+              { width: 320, height: 84 },
               { width: window.innerWidth, height: window.innerHeight, padding: 12 }
             );
-            setActiveLinkCard({ href: safeHref, top: safePos.top, left: safePos.left });
+            setActiveLinkCard({
+              href: safeHref,
+              from: rangeFrom,
+              to: rangeTo,
+              text: (targetEl.textContent || '').trim(),
+              top: safePos.top,
+              left: safePos.left,
+            });
           }
           return false; // Keep normal cursor selection for editing link text
         }
@@ -1299,7 +1390,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
     },
     onUpdate: ({ editor: ed, transaction }) => {
       // Ignore programmatic syncs and non-document transactions (e.g. setEditable)
-      if (isSyncingContentRef.current || (transaction && !transaction.docChanged)) return;
+      if (isSyncingContentRef.current || readOnlyRef.current || (transaction && !transaction.docChanged)) return;
 
       const isPassiveUpdate =
         Boolean(transaction?.getMeta?.('preserveUpdatedAt')) ||
@@ -1411,7 +1502,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
       lastAppliedContentJsonRef.current = cleanTarget ? JSON.stringify(cleanTarget) : null;
       isSyncingContentRef.current = true;
       try {
-        editor.commands.setContent(preparedTarget, { emitUpdate: false });
+        setEditorContentCleanly(editor, preparedTarget);
         const targetEditable = !readOnly && !effectiveFocusMode;
         if (editor.isEditable !== targetEditable) editor.setEditable(targetEditable, false);
         baselineFingerprintRef.current = computeDocumentContentFingerprint(
@@ -1465,7 +1556,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
           lastAppliedContentJsonRef.current = incomingSerialized;
           isSyncingContentRef.current = true;
           try {
-            editor.commands.setContent(cleanIncoming, { emitUpdate: false });
+            setEditorContentCleanly(editor, cleanIncoming);
             baselineFingerprintRef.current = computeDocumentContentFingerprint(
               editor.getJSON(),
               editor.getText()
@@ -1534,6 +1625,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
     setWikiSelectedIndex(0);
   }, [wikiQuery, wikiMenuOpen]);
 
+  const wikiSectionReqSeqRef = useRef(0);
   useEffect(() => {
     setWikiSectionSelectedIndex(0);
   }, [wikiSectionQuery, wikiActiveSectionMasala?.id, wikiTargetTab]);
@@ -1543,6 +1635,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
       candidate: MasalaLinkCandidate,
       options?: { preferredTab?: WikiTargetPickerTab; fromManualButton?: boolean }
     ) => {
+      const reqId = ++wikiSectionReqSeqRef.current;
       wikiManualSectionPickRef.current = Boolean(options?.fromManualButton);
       setWikiActiveSectionMasala(candidate);
       setWikiSectionSelectedIndex(0);
@@ -1575,15 +1668,19 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
       setWikiBlocks([]);
       try {
         const full = await vaultService.getMasala(candidate.id);
+        if (reqId !== wikiSectionReqSeqRef.current) return;
         if (full) {
           masalaQuickPeekCache.set(candidate.id, full);
           loadTargetsFromDoc(full.content);
         }
       } catch {
+        if (reqId !== wikiSectionReqSeqRef.current) return;
         setWikiSections([]);
         setWikiBlocks([]);
       } finally {
-        setWikiLoadingSections(false);
+        if (reqId === wikiSectionReqSeqRef.current) {
+          setWikiLoadingSections(false);
+        }
       }
     },
     [masail, masala.id, masala.content]
@@ -2002,9 +2099,11 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
       setQuranVersePopover((prev) => ({ ...prev, isOpen: false }));
       return;
     }
-    ed.chain().focus().insertQuranVerse(payload).run();
+    const enriched: QuranVerseInsertionPayload =
+      isTadabburMode && !payload.size ? { ...payload, size: 'xs' } : payload;
+    ed.chain().focus().insertQuranVerse(enriched).run();
     setQuranVersePopover((prev) => ({ ...prev, isOpen: false }));
-  }, []);
+  }, [isTadabburMode]);
 
   // Listen for external Quran verse insertions (e.g. "إدراج للتدبر" from Surah Reader beside this editor)
   useEffect(() => {
@@ -2014,13 +2113,17 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
       if (detail.paneId && detail.paneId !== paneId) return;
       const ed = editorRef.current;
       if (!ed || ed.isDestroyed || readOnlyRef.current) return;
-      ed.chain().focus().insertQuranVerse(detail.verse).run();
+      const versePayload =
+        isTadabburMode && !detail.verse.size
+          ? { ...detail.verse, size: 'xs' as const }
+          : detail.verse;
+      ed.chain().focus().insertQuranVerse(versePayload).run();
     };
     window.addEventListener('jami-insert-quran-verse', handleExternalInsert as EventListener);
     return () => {
       window.removeEventListener('jami-insert-quran-verse', handleExternalInsert as EventListener);
     };
-  }, [paneId]);
+  }, [paneId, isTadabburMode]);
 
   const editorContextValue = useMemo(
     () => ({
@@ -2609,7 +2712,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
     const cleanSnapshot = sanitizeTipTapContent(snap.contentJson);
     isSyncingContentRef.current = true;
     try {
-      ed.commands.setContent(cleanSnapshot, { emitUpdate: false });
+      setEditorContentCleanly(ed, cleanSnapshot);
     } finally {
       isSyncingContentRef.current = false;
     }
@@ -2656,7 +2759,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
         const cleanRestored = restored.content ? sanitizeTipTapContent(restored.content) : '';
         isSyncingContentRef.current = true;
         try {
-          ed.commands.setContent(cleanRestored, { emitUpdate: false });
+          setEditorContentCleanly(ed, cleanRestored);
           if (!ed.isEditable) ed.setEditable(true, false);
         } finally {
           isSyncingContentRef.current = false;
@@ -2838,6 +2941,16 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
           }
           return next;
         });
+        return;
+      }
+
+      // Ctrl+K -> Open Link / Small Link Button Popover
+      const isKKey = e.code === 'KeyK' || e.key.toLowerCase() === 'k' || e.key === 'ن';
+      if (mod && !e.shiftKey && !e.altKey && isKKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (readOnlyRef.current) return;
+        setExternalLinkTrigger((n) => n + 1);
         return;
       }
 
@@ -3341,9 +3454,10 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
   };
   const paperBgMap: Record<string, string> = {
     'pure-white': '#FFFFFF',
-    'warm-cream': '#FBF9F3',
+    'soft-cream': '#FDFBF6',
+    'warm-cream': '#F9F4E8',
     sepia: '#F4ECD8',
-    'soft-stone': '#F6F5F2',
+    'soft-stone': '#F2EFE8',
   };
 
   const rawPaperPadX = settings.paperPaddingX !== undefined ? settings.paperPaddingX : 48;
@@ -3351,7 +3465,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
   const paperPadX = enableNotionBlocks ? Math.max(rawPaperPadX, 60) : rawPaperPadX;
   const paperPadY = settings.paperPaddingY !== undefined ? settings.paperPaddingY : 44;
   const paperRadius = settings.paperBorderRadius !== undefined ? settings.paperBorderRadius : 16;
-  const paperBgColor = paperBgMap[settings.paperBackground || 'pure-white'] || '#FFFFFF';
+  const paperBgColor = paperBgMap[settings.paperBackground || 'warm-cream'] || '#F9F4E8';
   const showPaperBorder = settings.paperBorderVisible !== false;
   const showPaperShadow = settings.paperShadowVisible !== false;
   const paragraphGap = settings.paragraphSpacing !== undefined ? settings.paragraphSpacing : 14;
@@ -3551,7 +3665,13 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
       }
 
       const surfaceEl = e.currentTarget;
-      const pmRoot = editor.view.dom;
+      let pmRoot: HTMLElement | null = null;
+      try {
+        pmRoot = editor.view.dom as HTMLElement;
+      } catch {
+        return;
+      }
+      if (!pmRoot) return;
       const pmRect = pmRoot.getBoundingClientRect();
 
       const isBareContainerTarget =
@@ -3868,14 +3988,18 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
       )}
 
       {/* Inline /date Picker & Hijri <-> Gregorian Quick Converter Popover */}
-      <DatePickerPopover
-        isOpen={datePopoverState.isOpen}
-        position={datePopoverState.position}
-        mode={datePopoverState.mode}
-        initialAttrs={datePopoverState.initialAttrs}
-        onConfirm={handleConfirmDateChip}
-        onClose={() => setDatePopoverState((prev) => ({ ...prev, isOpen: false }))}
-      />
+      {datePopoverState.isOpen && (
+        <Suspense fallback={null}>
+          <DatePickerPopover
+            isOpen={datePopoverState.isOpen}
+            position={datePopoverState.position}
+            mode={datePopoverState.mode}
+            initialAttrs={datePopoverState.initialAttrs}
+            onConfirm={handleConfirmDateChip}
+            onClose={() => setDatePopoverState((prev) => ({ ...prev, isOpen: false }))}
+          />
+        </Suspense>
+      )}
 
       {/* [[ Masala Cross-Link & ![[ Section Transclusion Autocomplete Popover */}
       {wikiMenuOpen && (
@@ -3998,20 +4122,28 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
       )}
 
       {/* Notion-style "Paste as" Floating Menu (Mention / Embed / Bookmark / URL) */}
-      <PasteLinkPopover
-        isOpen={Boolean(pasteLinkState)}
-        url={pasteLinkState?.url || ''}
-        position={pasteLinkState?.position || { top: 200, left: 200 }}
-        onChoose={handlePasteLinkChoice}
-        onDismiss={() => setPasteLinkState(null)}
-      />
+      {Boolean(pasteLinkState) && (
+        <Suspense fallback={null}>
+          <PasteLinkPopover
+            isOpen={Boolean(pasteLinkState)}
+            url={pasteLinkState?.url || ''}
+            position={pasteLinkState?.position || { top: 200, left: 200 }}
+            onChoose={handlePasteLinkChoice}
+            onDismiss={() => setPasteLinkState(null)}
+          />
+        </Suspense>
+      )}
 
       {/* Slash Command Embed / Bookmark URL Dialog */}
-      <InsertEmbedUrlDialog
-        mode={embedDialogMode}
-        onConfirm={handleInsertEmbedFromDialog}
-        onClose={() => setEmbedDialogMode(null)}
-      />
+      {Boolean(embedDialogMode) && (
+        <Suspense fallback={null}>
+          <InsertEmbedUrlDialog
+            mode={embedDialogMode}
+            onConfirm={handleInsertEmbedFromDialog}
+            onClose={() => setEmbedDialogMode(null)}
+          />
+        </Suspense>
+      )}
 
       {/* Clickable Hyperlink Quick Card */}
       {activeLinkCard && (
@@ -4031,6 +4163,33 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
             <ExternalLink size={13} className="shrink-0" />
             <span className="truncate">{activeLinkCard.href}</span>
           </a>
+          {!readOnly && activeLinkCard.to > activeLinkCard.from && (
+            <button
+              type="button"
+              onClick={() => {
+                const mentionAttrs = buildLinkMentionAttrs(
+                  activeLinkCard.href,
+                  activeLinkCard.text
+                );
+                if (editor && !editor.isDestroyed && mentionAttrs) {
+                  editor
+                    .chain()
+                    .focus()
+                    .deleteRange({ from: activeLinkCard.from, to: activeLinkCard.to })
+                    .insertContent([
+                      { type: 'linkMention', attrs: mentionAttrs },
+                      { type: 'text', text: ' ' },
+                    ])
+                    .run();
+                }
+                setActiveLinkCard(null);
+              }}
+              title="تحويل هذا الرابط إلى زر صغير مدمج"
+              className="px-2 py-1 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200/80 font-bold text-[11px] cursor-pointer shrink-0"
+            >
+              تصغير كزر
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -4094,7 +4253,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
             {!isTadabburMode && !effectiveFocusMode && isCurrentMasalaDraft && (
               <div
                 id="draft-special-toolbar"
-                className="p-2.5 rounded-xl bg-[#FAF9F6] border border-stone-200/90 flex flex-wrap items-center justify-between gap-2"
+                className="p-2.5 rounded-xl bg-[#F5EFE4] border border-[#DFD5C5] flex flex-wrap items-center justify-between gap-2"
               >
                 <div className="flex items-center gap-2">
                   <span className="w-7 h-7 rounded-lg bg-stone-900 text-amber-300 flex items-center justify-center shrink-0">
@@ -4395,6 +4554,36 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
                     <span>{masala.isFavorite ? 'مثبتة' : 'تثبيت'}</span>
                   </button>
 
+                  {!masala.isDeleted && (
+                    <button
+                      type="button"
+                      data-testid="doc-meta-finished-btn"
+                      onClick={() =>
+                        onUpdateMasala(
+                          { isFinished: !masala.isFinished },
+                          masala.id,
+                          { preserveUpdatedAt: true }
+                        )
+                      }
+                      title={
+                        masala.isFinished
+                          ? 'إرجاعها للقائمة النشطة (إلغاء علامة الانتهاء)'
+                          : 'نقل إلى قسم «انتهى» أعلى المجلد'
+                      }
+                      className={`flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                        masala.isFinished
+                          ? 'bg-emerald-700 text-white'
+                          : 'text-stone-600 hover:text-emerald-900 hover:bg-emerald-50/70'
+                      }`}
+                    >
+                      <CheckCircle2
+                        size={13}
+                        className={masala.isFinished ? 'text-emerald-200' : 'text-emerald-600/85'}
+                      />
+                      <span>{masala.isFinished ? 'مكتملة ✓' : 'انتهى'}</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() =>
@@ -4486,7 +4675,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
                   {masala.title}
                 </h2>
               ) : (
-                <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex flex-col items-center text-center gap-1 pt-0.5 pb-1">
                   <input
                     type="text"
                     value={masala.title}
@@ -4505,12 +4694,17 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
                     }}
                     style={{ fontSize: `${titleFontPx}px` }}
                     placeholder="عنوان المسألة أو المبحث المحرر..."
-                    className="flex-1 min-w-[200px] font-bold text-gray-900 bg-transparent border-0 focus:outline-none focus:ring-0 placeholder:text-gray-300 font-serif leading-snug py-0"
+                    className="w-full text-center font-bold text-stone-900 bg-transparent border-0 focus:outline-none focus:ring-0 placeholder:text-stone-400 font-serif leading-snug py-0"
                   />
 
-                  {/* Inline Tags Ribbon beside Title */}
+                  <div
+                    data-testid="masala-title-accent-line"
+                    className="mx-auto w-24 h-[2px] rounded-full bg-gradient-to-l from-transparent via-amber-600/80 to-transparent"
+                  />
+
+                  {/* Inline Tags Ribbon centered beneath Title */}
                   {showTagsRibbon && (
-                    <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                    <div className="flex items-center justify-center gap-1.5 flex-wrap pt-0.5">
                       {masala.tags &&
                         masala.tags.map((tag) => (
                           <span
@@ -4533,7 +4727,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
                         ))}
 
                       {!readOnly && (showTagInput ? (
-                        <div className="inline-flex items-center gap-1 bg-white border border-teal-300 rounded-md px-2 py-0.5 shadow-2xs">
+                        <div className="inline-flex items-center gap-1 bg-[#FAF6EC] border border-teal-300 rounded-md px-2 py-0.5 shadow-2xs">
                           <input
                             type="text"
                             value={tagInput}
@@ -4569,7 +4763,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
                         <button
                           type="button"
                           onClick={() => setShowTagInput(true)}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs text-stone-400 hover:text-teal-800 hover:bg-teal-50/70 transition-colors cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs text-stone-500 hover:text-teal-800 hover:bg-teal-50/70 transition-colors cursor-pointer"
                         >
                           <Plus size={12} />
                           <span>إضافة وسم</span>
@@ -4810,28 +5004,30 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
           </Suspense>
         )}
 
-        {/* Pinned Rich Draft Paper on the side (Lazy-loaded on first open) */}
+        {/* Pinned Rich Draft Paper on the side */}
         {!effectiveFocusMode && !readOnly && isDraftPinned && isDraftOpen && (
-          <Suspense fallback={null}>
-            <MasalaDraftPaper
-              mainEditor={editor}
-              masalaId={masala.id}
-              masalaTitle={masala.title}
-              isMasalaSummary={Boolean(masala.isSummary)}
-              draftContent={masala.draftContent}
-              draftPlainText={masala.draftPlainText}
-              legacyDraftNotes={masala.draftNotes}
-              onSaveMasalaDraft={(targetId, payload) =>
-                void onUpdateMasala(payload, targetId, { preserveUpdatedAt: true })
-              }
-              settings={settings}
-              readOnly={readOnly}
-              isOpen={isDraftOpen}
-              onClose={() => setIsDraftOpen(false)}
-              isPinned={true}
-              onTogglePinned={() => setIsDraftPinned(false)}
-            />
-          </Suspense>
+          <DraftPaperErrorBoundary onClose={() => setIsDraftOpen(false)}>
+            <Suspense fallback={null}>
+              <MasalaDraftPaper
+                mainEditor={editor}
+                masalaId={masala.id}
+                masalaTitle={masala.title}
+                isMasalaSummary={Boolean(masala.isSummary)}
+                draftContent={masala.draftContent}
+                draftPlainText={masala.draftPlainText}
+                legacyDraftNotes={masala.draftNotes}
+                onSaveMasalaDraft={(targetId, payload) =>
+                  void onUpdateMasala(payload, targetId, { preserveUpdatedAt: true })
+                }
+                settings={settings}
+                readOnly={readOnly}
+                isOpen={isDraftOpen}
+                onClose={() => setIsDraftOpen(false)}
+                isPinned={true}
+                onTogglePinned={() => setIsDraftPinned(false)}
+              />
+            </Suspense>
+          </DraftPaperErrorBoundary>
         )}
 
         {/* Pinned Chapters Roadmap Drawer on the side */}
@@ -4899,26 +5095,28 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
 
         {/* Floating Masala Draft Paper */}
         {!effectiveFocusMode && !readOnly && !isDraftPinned && isDraftOpen && (
-          <Suspense fallback={null}>
-            <MasalaDraftPaper
-              mainEditor={editor}
-              masalaId={masala.id}
-              masalaTitle={masala.title}
-              isMasalaSummary={Boolean(masala.isSummary)}
-              draftContent={masala.draftContent}
-              draftPlainText={masala.draftPlainText}
-              legacyDraftNotes={masala.draftNotes}
-              onSaveMasalaDraft={(targetId, payload) =>
-                void onUpdateMasala(payload, targetId, { preserveUpdatedAt: true })
-              }
-              settings={settings}
-              readOnly={readOnly}
-              isOpen={isDraftOpen}
-              onClose={() => setIsDraftOpen(false)}
-              isPinned={false}
-              onTogglePinned={() => setIsDraftPinned(true)}
-            />
-          </Suspense>
+          <DraftPaperErrorBoundary onClose={() => setIsDraftOpen(false)}>
+            <Suspense fallback={null}>
+              <MasalaDraftPaper
+                mainEditor={editor}
+                masalaId={masala.id}
+                masalaTitle={masala.title}
+                isMasalaSummary={Boolean(masala.isSummary)}
+                draftContent={masala.draftContent}
+                draftPlainText={masala.draftPlainText}
+                legacyDraftNotes={masala.draftNotes}
+                onSaveMasalaDraft={(targetId, payload) =>
+                  void onUpdateMasala(payload, targetId, { preserveUpdatedAt: true })
+                }
+                settings={settings}
+                readOnly={readOnly}
+                isOpen={isDraftOpen}
+                onClose={() => setIsDraftOpen(false)}
+                isPinned={false}
+                onTogglePinned={() => setIsDraftPinned(true)}
+              />
+            </Suspense>
+          </DraftPaperErrorBoundary>
         )}
       </div>
 

@@ -20,6 +20,11 @@ export const FINISHED_BOOK_SECTIONS: ReadonlyArray<{
     label: 'مقتطفات',
     description: 'أبواب ومقدمات وفصول مختارة من كتب كبرى',
   },
+  {
+    id: 'listened',
+    label: 'مسموع',
+    description: 'الكتب الصوتية وسلاسل الاستماع التي أتممتها',
+  },
 ] as const;
 
 export const DEFAULT_FINISHED_BOOKS: readonly FinishedBookItem[] = [
@@ -70,7 +75,7 @@ export function normalizeFinishedSearch(raw: string): string {
 
 export function sanitizeFinishedBooks(raw: unknown): FinishedBookItem[] {
   if (!Array.isArray(raw)) return cloneDefaultFinishedBooks();
-  const validSections = new Set<FinishedBookSection>(['books', 'under_ten', 'excerpts']);
+  const validSections = new Set<FinishedBookSection>(['books', 'under_ten', 'excerpts', 'listened']);
   const seen = new Set<string>();
   const out: FinishedBookItem[] = [];
 
@@ -92,6 +97,10 @@ export function sanitizeFinishedBooks(raw: unknown): FinishedBookItem[] {
       title,
       author: typeof obj.author === 'string' ? obj.author.trim() : '',
       section,
+      ...(obj.mediaFormat === 'playlist' || obj.mediaFormat === 'audiobook'
+        ? { mediaFormat: obj.mediaFormat }
+        : {}),
+      ...(typeof obj.link === 'string' && obj.link.trim() ? { link: obj.link.trim() } : {}),
       ...(typeof obj.note === 'string' && obj.note.trim() ? { note: obj.note.trim() } : {}),
       ...(typeof obj.finishedAt === 'string' && obj.finishedAt.trim()
         ? { finishedAt: obj.finishedAt.trim() }
@@ -108,6 +117,7 @@ export function countFinishedBooksBySection(
     books: 0,
     under_ten: 0,
     excerpts: 0,
+    listened: 0,
   };
   for (const item of items) {
     counts[item.section] = (counts[item.section] || 0) + 1;

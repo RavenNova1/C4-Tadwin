@@ -964,7 +964,12 @@ export const GraphWorkspace: React.FC<GraphWorkspaceProps> = ({
             onChange={(e) => updateSetting('searchQuery', e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
+                const q = settings.searchQuery.trim().toLowerCase();
                 const target =
+                  (q
+                    ? simRef.current.nodes.find((n) => n.label.toLowerCase().includes(q)) ||
+                      simRef.current.nodes.find((n) => n.subtitle?.toLowerCase().includes(q))
+                    : undefined) ||
                   simRef.current.nodes.find((n) => n.kind === 'masala') ||
                   simRef.current.nodes[0];
                 if (target) {

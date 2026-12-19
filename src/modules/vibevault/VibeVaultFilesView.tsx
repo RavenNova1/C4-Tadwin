@@ -199,11 +199,15 @@ export const VibeVaultFilesView: React.FC<VibeVaultFilesViewProps> = ({
     void loadData();
   }, [loadData]);
 
+  const versionsReqSeqRef = useRef(0);
+
   const loadVersions = useCallback(
     async (fileId: string) => {
+      const reqSeq = ++versionsReqSeqRef.current;
       setLoadingVersions(true);
       try {
         const res = await vibeVaultService.listVersions(fileId);
+        if (versionsReqSeqRef.current !== reqSeq) return;
         const list = res.versions || [];
         setVersions(list);
         if (list.length >= 2) {
@@ -217,9 +221,12 @@ export const VibeVaultFilesView: React.FC<VibeVaultFilesViewProps> = ({
           setOldVersionId('');
         }
       } catch (err: any) {
+        if (versionsReqSeqRef.current !== reqSeq) return;
         onToast(err?.message || 'Failed to load version history');
       } finally {
-        setLoadingVersions(false);
+        if (versionsReqSeqRef.current === reqSeq) {
+          setLoadingVersions(false);
+        }
       }
     },
     [onToast]
@@ -502,8 +509,19 @@ export const VibeVaultFilesView: React.FC<VibeVaultFilesViewProps> = ({
   const executeDelete = async (target: { kind: 'file' | 'folder' | 'version'; id: string; label: string }) => {
     try {
       if (target.kind === 'folder') {
+        const deletedIds = new Set<string>([target.id]);
+        let added = true;
+        while (added) {
+          added = false;
+          for (const f of folders) {
+            if (f.parentId && deletedIds.has(f.parentId) && !deletedIds.has(f.id)) {
+              deletedIds.add(f.id);
+              added = true;
+            }
+          }
+        }
         await vibeVaultService.deleteFolder(target.id);
-        if (selectedFolderId === target.id) setSelectedFolderId(null);
+        if (selectedFolderId && deletedIds.has(selectedFolderId)) setSelectedFolderId(null);
         await loadData();
         onToast('Folder deleted');
       } else if (target.kind === 'file') {
@@ -624,7 +642,9 @@ export const VibeVaultFilesView: React.FC<VibeVaultFilesViewProps> = ({
                     e.stopPropagation();
                     setFolderModal({ mode: 'rename', folderId: folder.id, name: folder.name });
                   }}
-                  className="p-0.5 text-[#8b949e] hover:text-white cursor-pointer"
+                  className={`p-0.5 text-[#8b949e] cursor-pointer ${
+                    isDark ? 'hover:text-white' : 'hover:text-[#1f2328]'
+                  }`}
                 >
                   <Edit3 size={10} />
                 </button>
@@ -1385,12 +1405,20 @@ export const VibeVaultFilesView: React.FC<VibeVaultFilesViewProps> = ({
                       key={i}
                       className={
                         line.startsWith('+') && !line.startsWith('+++')
-                          ? 'text-[#3fb950]'
+                          ? isDark
+                            ? 'text-[#3fb950]'
+                            : 'text-[#116329]'
                           : line.startsWith('-') && !line.startsWith('---')
-                          ? 'text-[#f85149]'
+                          ? isDark
+                            ? 'text-[#f85149]'
+                            : 'text-[#cf222e]'
                           : line.startsWith('@@')
-                          ? 'text-[#58a6ff]'
-                          : 'text-[#8b949e]'
+                          ? isDark
+                            ? 'text-[#58a6ff]'
+                            : 'text-[#0969da]'
+                          : isDark
+                          ? 'text-[#8b949e]'
+                          : 'text-[#57606a]'
                       }
                     >
                       {line || ' '}
@@ -1593,7 +1621,9 @@ export const VibeVaultFilesView: React.FC<VibeVaultFilesViewProps> = ({
               <button
                 type="button"
                 onClick={() => setFolderModal(null)}
-                className="text-[#8b949e] hover:text-white cursor-pointer"
+                className={`text-[#8b949e] cursor-pointer ${
+                  isDark ? 'hover:text-white' : 'hover:text-[#1f2328]'
+                }`}
               >
                 <X size={15} />
               </button>
@@ -1647,7 +1677,9 @@ export const VibeVaultFilesView: React.FC<VibeVaultFilesViewProps> = ({
               <button
                 type="button"
                 onClick={() => setNewFileModal(null)}
-                className="text-[#8b949e] hover:text-white cursor-pointer"
+                className={`text-[#8b949e] cursor-pointer ${
+                  isDark ? 'hover:text-white' : 'hover:text-[#1f2328]'
+                }`}
               >
                 <X size={15} />
               </button>

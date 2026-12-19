@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Schema } from '@tiptap/pm/model';
+import { EditorState } from '@tiptap/pm/state';
+import { history, undo, undoDepth } from '@tiptap/pm/history';
 import {
   detectSlashTrigger,
   filterSlashCommands,
@@ -24,6 +27,7 @@ import {
   shortcutFromKeyboardEvent,
   matchesKeyboardShortcut,
   areAllSelectedTextRunsColored,
+  setEditorContentCleanly,
 } from './editorHelpers';
 import { isShortcutTargetedToPane } from '../components/editor/EditorWorkspaceContext';
 
@@ -484,6 +488,48 @@ test('cleanPastedHtml preserves toggle details/summary/toggle-body structure and
   assert.ok(cleaned.includes('data-type="toggle-body"'));
   assert.ok(cleaned.includes('class="toggle-content text-gray-800"'));
   assert.ok(cleaned.includes('<p>المتن الداخلي الأول</p><p>المتن الداخلي الثاني</p>'));
+});
+
+test('setEditorContentCleanly resets ProseMirror Undo stack so Ctrl+Z never wipes hydrated draft text', () => {
+  const miniSchema = new Schema({
+    nodes: {
+      doc: { content: 'block+' },
+      paragraph: { content: 'inline*', group: 'block', toDOM: () => ['p', 0] },
+      text: { group: 'inline' },
+    },
+  });
+  const emptyDoc = miniSchema.node('doc', null, [miniSchema.node('paragraph')]);
+  const loadedDoc = miniSchema.node('doc', null, [
+    miniSchema.node('paragraph', null, [miniSchema.text('محتوى المسودة المحفوظة مسبقاً')]),
+  ]);
+
+  let currentState = EditorState.create({
+    doc: emptyDoc,
+    plugins: [history()],
+  });
+  const fakeEditor: any = {
+    isDestroyed: false,
+    get state() {
+      return currentState;
+    },
+    view: {
+      updateState(nextState: EditorState) {
+        currentState = nextState;
+      },
+    },
+    commands: {
+      // Simulates TipTap's default setContent pushing EMPTY -> loaded onto undo history
+      setContent(doc: any) {
+        const tr = currentState.tr.replaceWith(0, currentState.doc.content.size, doc.content);
+        currentState = currentState.apply(tr);
+      },
+    },
+  };
+
+  setEditorContentCleanly(fakeEditor, loadedDoc);
+  assert.equal(undoDepth(fakeEditor.state), 0);
+  assert.equal(undo(fakeEditor.state), false);
+  assert.equal(fakeEditor.state.doc.textContent, 'محتوى المسودة المحفوظة مسبقاً');
 });
 
 

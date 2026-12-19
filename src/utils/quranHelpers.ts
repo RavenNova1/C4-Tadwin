@@ -25,6 +25,7 @@ export interface QuranVerseInsertionPayload {
   ayahEnd: number;
   text: string;
   withTashkeel: boolean;
+  size?: QuranVerseSize;
 }
 
 export interface QuranSearchResult {
@@ -693,24 +694,24 @@ export const QURAN_VERSE_SIZE_PRESETS: Record<QuranVerseSize, QuranVerseSizePres
   xs: {
     id: 'xs',
     label: 'مصغّر',
-    wrapperClass: 'my-1.5 rounded-lg px-3 pt-2 pb-1.5',
-    fontSizeEm: '0.9em',
-    lineHeight: 1.78,
-    citationClass: 'mt-1 text-[10px]',
-    exportMargin: '6px 0',
-    exportPadding: '7px 11px',
-    exportCitationFontSize: '0.78em',
+    wrapperClass: 'my-1 rounded-lg px-2.5 pt-1.5 pb-1',
+    fontSizeEm: '0.84em',
+    lineHeight: 1.66,
+    citationClass: 'mt-0.5 text-[9.5px]',
+    exportMargin: '5px 0',
+    exportPadding: '6px 10px',
+    exportCitationFontSize: '0.75em',
   },
   sm: {
     id: 'sm',
     label: 'مدمج',
-    wrapperClass: 'my-2 rounded-xl px-3.5 pt-2.5 pb-2',
-    fontSizeEm: '1.01em',
-    lineHeight: 1.92,
-    citationClass: 'mt-1.5 text-[11px]',
-    exportMargin: '10px 0',
-    exportPadding: '10px 14px',
-    exportCitationFontSize: '0.82em',
+    wrapperClass: 'my-1.5 rounded-lg px-3 pt-2 pb-1.5',
+    fontSizeEm: '0.92em',
+    lineHeight: 1.78,
+    citationClass: 'mt-1 text-[10.5px]',
+    exportMargin: '8px 0',
+    exportPadding: '8px 12px',
+    exportCitationFontSize: '0.8em',
   },
   md: {
     id: 'md',
@@ -751,4 +752,74 @@ export function stepQuranVerseSize(
   const idx = QURAN_VERSE_SIZE_ORDER.indexOf(norm);
   const nextIdx = Math.max(0, Math.min(QURAN_VERSE_SIZE_ORDER.length - 1, idx + delta));
   return QURAN_VERSE_SIZE_ORDER[nextIdx];
+}
+
+export type TadabburReaderViewMode = 'text' | 'book_pages';
+
+export interface TadabburSurahMemory {
+  mode: TadabburReaderViewMode;
+  pageNumber?: number;
+}
+
+export interface TadabburReaderMemoryState {
+  lastSurahNumber: number | null;
+  zoomPct: number;
+  bySurah: Record<number, TadabburSurahMemory>;
+}
+
+export function sanitizeTadabburMemoryState(raw: unknown): TadabburReaderMemoryState {
+  const base: TadabburReaderMemoryState = {
+    lastSurahNumber: null,
+    zoomPct: 100,
+    bySurah: {},
+  };
+  if (!raw || typeof raw !== 'object') return base;
+  const obj = raw as Record<string, unknown>;
+
+  if (
+    typeof obj.lastSurahNumber === 'number' &&
+    Number.isInteger(obj.lastSurahNumber) &&
+    obj.lastSurahNumber >= 1 &&
+    obj.lastSurahNumber <= 114
+  ) {
+    base.lastSurahNumber = obj.lastSurahNumber;
+  }
+
+  if (typeof obj.zoomPct === 'number' && Number.isFinite(obj.zoomPct)) {
+    base.zoomPct = Math.min(200, Math.max(70, Math.round(obj.zoomPct)));
+  }
+
+  if (obj.bySurah && typeof obj.bySurah === 'object' && !Array.isArray(obj.bySurah)) {
+    for (const [key, val] of Object.entries(obj.bySurah)) {
+      const sNum = Number(key);
+      if (!Number.isInteger(sNum) || sNum < 1 || sNum > 114 || !val || typeof val !== 'object') {
+        continue;
+      }
+      const entry = val as Record<string, unknown>;
+      const mode: TadabburReaderViewMode =
+        entry.mode === 'book_pages' ? 'book_pages' : 'text';
+      const pageNumber =
+        typeof entry.pageNumber === 'number' &&
+        Number.isInteger(entry.pageNumber) &&
+        entry.pageNumber >= 1 &&
+        entry.pageNumber <= 604
+          ? entry.pageNumber
+          : undefined;
+      base.bySurah[sNum] = pageNumber ? { mode, pageNumber } : { mode };
+    }
+  }
+
+  return base;
+}
+
+export function resolveRestoredPageIndex(
+  pages: readonly number[],
+  rememberedPage?: number | null
+): number {
+  if (!Array.isArray(pages) || pages.length === 0) return 0;
+  if (typeof rememberedPage !== 'number' || !Number.isInteger(rememberedPage)) return 0;
+  const exactIdx = pages.indexOf(rememberedPage);
+  if (exactIdx >= 0) return exactIdx;
+  if (rememberedPage > pages[pages.length - 1]) return pages.length - 1;
+  return 0;
 }

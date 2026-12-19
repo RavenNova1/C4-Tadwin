@@ -1,9 +1,15 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { Folder, Moon, Sun } from 'lucide-react';
 import { vibeVaultService } from '../../services/vibeVaultService';
-import { VibeVaultFilesView } from './VibeVaultFilesView';
-import { VibeVaultSnippetsView } from './VibeVaultSnippetsView';
-import { VibeVaultSettingsView } from './VibeVaultSettingsView';
+const VibeVaultFilesView = lazy(() =>
+  import('./VibeVaultFilesView').then((m) => ({ default: m.VibeVaultFilesView }))
+);
+const VibeVaultSnippetsView = lazy(() =>
+  import('./VibeVaultSnippetsView').then((m) => ({ default: m.VibeVaultSnippetsView }))
+);
+const VibeVaultSettingsView = lazy(() =>
+  import('./VibeVaultSettingsView').then((m) => ({ default: m.VibeVaultSettingsView }))
+);
 import {
   DEFAULT_VIBEVAULT_SETTINGS,
   VibeVaultSettings,
@@ -376,38 +382,40 @@ export const VibeVaultWorkspace: React.FC = () => {
 
         {/* Active Workspace Content */}
         <div className="flex-1 min-w-0 min-h-0 flex overflow-hidden">
-          {subView === 'files' && (
-            <VibeVaultFilesView
-              key={`files-${refreshNonce}`}
-              settings={settings}
-              onToast={showToast}
-              onCountChange={setFilesCount}
-              onStatusChange={setStatusInfo}
-              shortcutSignal={shortcutTick}
-            />
-          )}
-          {subView === 'snippets' && (
-            <VibeVaultSnippetsView
-              key={`snippets-${refreshNonce}`}
-              settings={settings}
-              onToast={showToast}
-              onCountChange={setSnippetsCount}
-              onStatusChange={setStatusInfo}
-              shortcutSignal={shortcutTick}
-            />
-          )}
-          {subView === 'settings' && (
-            <VibeVaultSettingsView
-              settings={settings}
-              onUpdateSettings={updateSettings}
-              onResetSettings={resetSettings}
-              onToast={showToast}
-              onDataImported={() => {
-                setRefreshNonce((n) => n + 1);
-                void loadWorkspaceCounts();
-              }}
-            />
-          )}
+          <Suspense fallback={null}>
+            {subView === 'files' && (
+              <VibeVaultFilesView
+                key={`files-${refreshNonce}`}
+                settings={settings}
+                onToast={showToast}
+                onCountChange={setFilesCount}
+                onStatusChange={setStatusInfo}
+                shortcutSignal={shortcutTick}
+              />
+            )}
+            {subView === 'snippets' && (
+              <VibeVaultSnippetsView
+                key={`snippets-${refreshNonce}`}
+                settings={settings}
+                onToast={showToast}
+                onCountChange={setSnippetsCount}
+                onStatusChange={setStatusInfo}
+                shortcutSignal={shortcutTick}
+              />
+            )}
+            {subView === 'settings' && (
+              <VibeVaultSettingsView
+                settings={settings}
+                onUpdateSettings={updateSettings}
+                onResetSettings={resetSettings}
+                onToast={showToast}
+                onDataImported={() => {
+                  setRefreshNonce((n) => n + 1);
+                  void loadWorkspaceCounts();
+                }}
+              />
+            )}
+          </Suspense>
         </div>
       </div>
 

@@ -81,6 +81,13 @@ export const VibeVaultSnippetsView: React.FC<VibeVaultSnippetsViewProps> = ({
   const [draftFolderId, setDraftFolderId] = useState<string | null>(null);
   const [tagsText, setTagsText] = useState('');
   const [isDirty, setIsDirty] = useState(false);
+  const editSeqRef = useRef(0);
+
+  useEffect(() => {
+    if (isDirty) {
+      editSeqRef.current += 1;
+    }
+  }, [isDirty, draftTitle, draftLanguage, draftCode, draftNote, draftFolderId, tagsText]);
   const [saving, setSaving] = useState(false);
   const [copiedSnippet, setCopiedSnippet] = useState(false);
 
@@ -226,13 +233,8 @@ export const VibeVaultSnippetsView: React.FC<VibeVaultSnippetsViewProps> = ({
     });
   }, [draftTitle, lineCount, draftCode.length, onStatusChange]);
 
-  const handleNewSnippet = useCallback(() => {
-    loadSnippetIntoEditor(null);
-    setDraftFolderId(selectedFolderId);
-    setIsDirty(true);
-  }, [loadSnippetIntoEditor, selectedFolderId]);
-
   const handleSaveSnippet = useCallback(async () => {
+    const saveSeq = editSeqRef.current;
     const title = draftTitle.trim() || 'Untitled Snippet';
     const tags = parseCommaTags(tagsText);
     setSaving(true);
@@ -259,7 +261,9 @@ export const VibeVaultSnippetsView: React.FC<VibeVaultSnippetsViewProps> = ({
         setSelectedSnippetId(created.id);
         onToast(`Created snippet "${created.title}"`);
       }
-      setIsDirty(false);
+      if (editSeqRef.current === saveSeq) {
+        setIsDirty(false);
+      }
       await loadData();
     } catch (err: any) {
       onToast(err?.message || 'Failed to save snippet');
@@ -277,6 +281,15 @@ export const VibeVaultSnippetsView: React.FC<VibeVaultSnippetsViewProps> = ({
     loadData,
     onToast,
   ]);
+
+  const handleNewSnippet = useCallback(() => {
+    if (isDirty && selectedSnippetId) {
+      void handleSaveSnippet();
+    }
+    loadSnippetIntoEditor(null);
+    setDraftFolderId(selectedFolderId);
+    setIsDirty(true);
+  }, [isDirty, selectedSnippetId, handleSaveSnippet, loadSnippetIntoEditor, selectedFolderId]);
 
   const lastShortcutSeqRef = useRef<number>(0);
 
@@ -401,8 +414,19 @@ export const VibeVaultSnippetsView: React.FC<VibeVaultSnippetsViewProps> = ({
   const executeDelete = async (target: { kind: 'snippet' | 'folder'; id: string; label: string }) => {
     try {
       if (target.kind === 'folder') {
+        const deletedIds = new Set<string>([target.id]);
+        let added = true;
+        while (added) {
+          added = false;
+          for (const f of folders) {
+            if (f.parentId && deletedIds.has(f.parentId) && !deletedIds.has(f.id)) {
+              deletedIds.add(f.id);
+              added = true;
+            }
+          }
+        }
         await vibeVaultService.deleteFolder(target.id);
-        if (selectedFolderId === target.id) setSelectedFolderId(null);
+        if (selectedFolderId && deletedIds.has(selectedFolderId)) setSelectedFolderId(null);
         await loadData();
         onToast('Folder deleted');
       } else {
@@ -507,7 +531,9 @@ export const VibeVaultSnippetsView: React.FC<VibeVaultSnippetsViewProps> = ({
                     e.stopPropagation();
                     setFolderModal({ mode: 'rename', folderId: folder.id, name: folder.name });
                   }}
-                  className="p-0.5 text-[#8b949e] hover:text-white cursor-pointer"
+                  className={`p-0.5 text-[#8b949e] cursor-pointer ${
+                    isDark ? 'hover:text-white' : 'hover:text-[#1f2328]'
+                  }`}
                 >
                   <Edit3 size={10} />
                 </button>
@@ -694,7 +720,12 @@ export const VibeVaultSnippetsView: React.FC<VibeVaultSnippetsViewProps> = ({
               return (
                 <div
                   key={snip.id}
-                  onClick={() => loadSnippetIntoEditor(snip)}
+                  onClick={() => {
+                    if (snip.id !== selectedSnippetId && isDirty && selectedSnippetId) {
+                      void handleSaveSnippet();
+                    }
+                    loadSnippetIntoEditor(snip);
+                  }}
                   className={`relative group px-3 ${
                     settings.density === 'compact' ? 'py-1.5' : 'py-2.5'
                   } rounded-md border cursor-pointer transition-colors ${
@@ -896,6 +927,7 @@ export const VibeVaultSnippetsView: React.FC<VibeVaultSnippetsViewProps> = ({
             data-testid="vibevault-snippet-code-textarea"
             value={draftCode}
             style={codeStyle}
+            wrap={settings.defaultWrapLines ? 'soft' : 'off'}
             onKeyDown={handleCodeTabKey}
             onScroll={(e) => {
               if (gutterRef.current) {
@@ -911,6 +943,8 @@ export const VibeVaultSnippetsView: React.FC<VibeVaultSnippetsViewProps> = ({
             className={`flex-1 min-w-0 h-full py-3 ${
               settings.showLineNumbers ? 'pl-2' : 'pl-3.5'
             } pr-32 bg-transparent vibevault-mono focus:outline-none resize-none vibevault-scrollbar select-text ${
+              settings.defaultWrapLines ? '' : 'whitespace-pre overflow-x-auto '
+            }${
               isDark ? 'text-[#d4d4d4] placeholder:text-[#484f58]' : 'text-[#24292f] placeholder:text-[#8c959f]'
             }`}
           />

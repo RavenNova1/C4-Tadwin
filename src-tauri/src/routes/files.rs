@@ -1,6 +1,9 @@
 use crate::db::connection::{get_kv_in_db, set_kv_in_db};
 use crate::error::{ApiResult, AppError};
-use crate::media::{get_file_extension, get_media_mime_type, parse_byte_range, ByteRangeResult};
+use crate::media::{
+    get_file_extension, get_media_mime_type, parse_byte_range, stream_file_range_body,
+    ByteRangeResult,
+};
 use crate::state::{system_time_iso, AppState};
 use axum::{
     body::Body,
@@ -35,6 +38,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/files/inspect", post(inspect_external_file))
         .route("/api/files/resolve-dropped", post(resolve_dropped_file))
         .route("/api/files/open", post(open_external_file))
+        .route("/api/files/open-url", post(open_external_url))
         .route("/api/files/reveal", post(reveal_external_file))
         .route("/api/files/library", get(list_workbench_file_library))
         .route("/api/files/library/standalone", post(add_standalone_library_files))
@@ -73,6 +77,14 @@ fn file_stream_mime_type(filename: &str) -> String {
 }
 
 /// Scans ASCII / Latin1 PDF header + trailer slices quickly for `/Type /Pages ... /Count N`.
+fn floor_char_boundary_idx(s: &str, max_idx: usize) -> usize {
+    let mut end = max_idx.min(s.len());
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    end
+}
+
 pub fn extract_pdf_page_count_from_bytes(bytes: &[u8]) -> Option<u32> {
     if bytes.len() < 16 {
         return None;
@@ -87,7 +99,7 @@ pub fn extract_pdf_page_count_from_bytes(bytes: &[u8]) -> Option<u32> {
         let next_byte = text.as_bytes().get(abs + 6).copied().unwrap_or(b' ');
         // Ensure token boundary (/Pages not /PagesSomething)
         if !next_byte.is_ascii_alphanumeric() {
-            let win_end = (abs + 420).min(text.len());
+            let win_end = floor_char_boundary_idx(&text, abs + 420);
             let slice = &text[abs..win_end];
             if let Some(count_rel) = slice.find("/Count") {
                 let after = slice[count_rel + 6..].trim_start();
@@ -147,7 +159,7 @@ pub fn extract_pdf_page_count_from_bytes(bytes: &[u8]) -> Option<u32> {
                 let p_abs = sub_idx + pr;
                 let nb = inf_txt.as_bytes().get(p_abs + 6).copied().unwrap_or(b' ');
                 if !nb.is_ascii_alphanumeric() {
-                    let w_end = (p_abs + 420).min(inf_txt.len());
+                    let w_end = floor_char_boundary_idx(&inf_txt, p_abs + 420);
                     let slice = &inf_txt[p_abs..w_end];
                     if let Some(cr) = slice.find("/Count") {
                         let after = slice[cr + 6..].trim_start();
@@ -509,16 +521,22 @@ async fn browse_external_files(
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Windows.Forms
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
 $dlg = New-Object System.Windows.Forms.OpenFileDialog
 $dlg.Title = '{title}'
 $dlg.Filter = '{filter_str}'
 $dlg.Multiselect = {multi_flag}
 $dlg.CheckFileExists = $true
 if ('{hint_name}' -ne '') {{ $dlg.FileName = '{hint_name}' }}
-if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
-    foreach ($f in $dlg.FileNames) {{
-        Write-Output $f
+try {{
+    if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {{
+        foreach ($f in $dlg.FileNames) {{
+            Write-Output $f
+        }}
     }}
+}} finally {{
+    $owner.Dispose()
 }}
 "#
         );
@@ -655,6 +673,50 @@ async fn open_external_file(Json(body): Json<Value>) -> ApiResult<Json<Value>> {
         "success": true,
         "path": candidate.to_string_lossy().to_string(),
     })))
+}
+
+fn validate_external_web_url(raw: &str) -> ApiResult<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 4096 || trimmed.chars().any(|c| c.is_control()) {
+        return Err(AppError::bad_request("الرابط غير صالح"));
+    }
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|_| AppError::bad_request("صيغة الرابط غير صالحة"))?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return Err(AppError::bad_request("يُسمح بفتح روابط http و https فقط"));
+    }
+    Ok(parsed.to_string())
+}
+
+async fn open_external_url(Json(body): Json<Value>) -> ApiResult<Json<Value>> {
+    let raw = body.get("url").and_then(|v| v.as_str()).unwrap_or("");
+    let clean_url = validate_external_web_url(raw)?;
+
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = std::process::Command::new("rundll32.exe");
+        cmd.args(["url.dll,FileProtocolHandler", &clean_url])
+            .creation_flags(CREATE_NO_WINDOW_FILES);
+        cmd.spawn()
+            .map_err(|e| AppError::internal(format!("تعذر فتح الرابط في المتصفح: {e}")))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&clean_url)
+            .spawn()
+            .map_err(|e| AppError::internal(format!("تعذر فتح الرابط في المتصفح: {e}")))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&clean_url)
+            .spawn()
+            .map_err(|e| AppError::internal(format!("تعذر فتح الرابط في المتصفح: {e}")))?;
+    }
+
+    Ok(Json(json!({ "success": true, "url": clean_url })))
 }
 
 async fn reveal_external_file(Json(body): Json<Value>) -> ApiResult<Json<Value>> {
@@ -1105,17 +1167,22 @@ async fn stream_external_file(
             if method == Method::HEAD {
                 return Ok((StatusCode::PARTIAL_CONTENT, resp_headers, Body::empty()).into_response());
             }
-            let buf = tokio::task::spawn_blocking(move || -> ApiResult<Vec<u8>> {
-                let mut f = fs::File::open(&canonical_file)?;
-                f.seek(SeekFrom::Start(start))?;
-                let limited = f.take(chunk_size);
-                let mut out = Vec::with_capacity(chunk_size.min(8 * 1024 * 1024) as usize);
-                std::io::copy(&mut std::io::BufReader::new(limited), &mut out)?;
-                Ok(out)
-            })
-            .await
-            .map_err(|e| AppError::internal(format!("File read failed: {e}")))??;
-            Ok((StatusCode::PARTIAL_CONTENT, resp_headers, Body::from(buf)).into_response())
+            if chunk_size <= 256 * 1024 {
+                let buf = tokio::task::spawn_blocking(move || -> ApiResult<Vec<u8>> {
+                    let mut f = fs::File::open(&canonical_file)?;
+                    f.seek(SeekFrom::Start(start))?;
+                    let limited = f.take(chunk_size);
+                    let mut out = Vec::with_capacity(chunk_size as usize);
+                    std::io::copy(&mut std::io::BufReader::new(limited), &mut out)?;
+                    Ok(out)
+                })
+                .await
+                .map_err(|e| AppError::internal(format!("File read failed: {e}")))??;
+                Ok((StatusCode::PARTIAL_CONTENT, resp_headers, Body::from(buf)).into_response())
+            } else {
+                let body = stream_file_range_body(canonical_file, start, chunk_size);
+                Ok((StatusCode::PARTIAL_CONTENT, resp_headers, body).into_response())
+            }
         }
         ByteRangeResult::Full => {
             resp_headers.insert(
@@ -1142,6 +1209,7 @@ async fn stream_external_file(
 mod tests {
     use super::{
         extract_pdf_page_count_from_bytes, find_matching_file_in_roots, is_picture_or_video_ext,
+        validate_external_web_url,
     };
     use flate2::{write::ZlibEncoder, Compression};
     use std::fs;
@@ -1152,6 +1220,12 @@ mod tests {
     fn extracts_pdf_page_count_from_pages_dictionary_compressed_objstm_or_leaf_pages() {
         let classic = b"%PDF-1.7\n1 0 obj\n<< /Type /Pages /Count 342 /Kids [2 0 R] >>\nendobj\n";
         assert_eq!(extract_pdf_page_count_from_bytes(classic), Some(342));
+
+        // Multi-byte UTF-8 text near /Count must never panic on byte-slicing
+        let mut utf8_pdf = b"%PDF-1.7\n".to_vec();
+        utf8_pdf.extend_from_slice("بسم الله الرحمن الرحيم ".repeat(20).as_bytes());
+        utf8_pdf.extend_from_slice(b"<< /Type /Pages /Count 19 /Kids [2 0 R] >>");
+        assert_eq!(extract_pdf_page_count_from_bytes(&utf8_pdf), Some(19));
 
         let leaves = b"%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n2 0 obj << /Type /Page >> endobj\n";
         assert_eq!(extract_pdf_page_count_from_bytes(leaves), Some(2));
@@ -1207,5 +1281,16 @@ mod tests {
         assert_eq!(miss, None);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn validates_external_web_urls_safely() {
+        assert_eq!(
+            validate_external_web_url("https://www.youtube.com/watch?v=abc&t=10").unwrap(),
+            "https://www.youtube.com/watch?v=abc&t=10"
+        );
+        assert!(validate_external_web_url("http://example.com").is_ok());
+        assert!(validate_external_web_url("javascript:alert(1)").is_err());
+        assert!(validate_external_web_url("file:///C:/Windows/System32/cmd.exe").is_err());
     }
 }

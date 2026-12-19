@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  MARKDOWN_LINK_BUTTON_REGEX,
+  buildLinkMentionAttrs,
   extractHtmlLinkMetadata,
   extractStandaloneUrl,
   isPublicPreviewUrl,
+  normalizeSafeWebUrl,
   parseEmbedTarget,
   parseYouTubeTimestamp,
 } from './embedHelpers';
@@ -159,4 +162,27 @@ test('embedBlock, bookmarkBlock, and linkMention serialize cleanly in exports an
   const plain = masalaToPlainText(mockMasala);
   assert.match(plain, /\[تضمين\] درس مرئي مضمّن/);
   assert.match(plain, /\[بطاقة مرجعية\] المكتبة الشاملة — كتاب الأصول/);
+});
+
+test('buildLinkMentionAttrs and MARKDOWN_LINK_BUTTON_REGEX convert inline links into compact buttons', () => {
+  const custom = buildLinkMentionAttrs('https://www.ibenalnajaf.com/p/25_25.html', 'مقال ابن النجف');
+  assert.ok(custom);
+  assert.equal(custom.title, 'مقال ابن النجف');
+  assert.equal(custom.customTitle, true);
+  assert.equal(custom.provider, 'web');
+
+  const autoShort = buildLinkMentionAttrs('www.shamela.ws/book/123', 'https://www.shamela.ws/book/123');
+  assert.ok(autoShort);
+  assert.equal(autoShort.url, 'https://www.shamela.ws/book/123');
+  assert.equal(autoShort.customTitle, false);
+  assert.ok(autoShort.title.length > 0 && !autoShort.title.startsWith('http'));
+
+  assert.equal(normalizeSafeWebUrl('javascript:alert(1)'), null);
+
+  const match = 'راجع [المرجع هنا](https://www.ibenalnajaf.com/p/25_25.html)'.match(
+    MARKDOWN_LINK_BUTTON_REGEX
+  );
+  assert.ok(match);
+  assert.equal(match[1], 'المرجع هنا');
+  assert.equal(match[2], 'https://www.ibenalnajaf.com/p/25_25.html');
 });

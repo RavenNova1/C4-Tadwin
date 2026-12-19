@@ -606,7 +606,7 @@ export const QuranVersePopover: React.FC<QuranVersePopoverProps> = ({
                     </span>
                   </div>
                   <p
-                    className="text-stone-900 leading-[1.9] line-clamp-2 m-0"
+                    className="text-stone-900 leading-[2.05] py-0.5 line-clamp-2 m-0"
                     style={{
                       fontFamily: '"Amiri", "Traditional Arabic", serif',
                       fontSize: '15.5px',
@@ -756,7 +756,7 @@ export const QuranVersePopover: React.FC<QuranVersePopoverProps> = ({
                         </div>
                       </div>
                       <p
-                        className="text-stone-900 leading-[2] line-clamp-3 m-0"
+                        className="text-stone-900 leading-[2.1] py-0.5 line-clamp-3 m-0"
                         style={{
                           fontFamily: '"Amiri", "Traditional Arabic", serif',
                           fontSize: '16px',

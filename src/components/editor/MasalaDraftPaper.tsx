@@ -77,6 +77,11 @@ import { SelectionBubbleMenu } from './SelectionBubbleMenu';
 import { SlashCommandMenu } from './SlashCommandMenu';
 import { NotionBlockOverlay } from './NotionBlockOverlay';
 import {
+  EditorLinkOverlays,
+  QuickLinkToolbarControl,
+  useEditorLinkTools,
+} from './EditorLinkSupport';
+import {
   HEADING_LEVEL_OPTIONS,
   SCHOLARLY_COLOR_GROUPS,
   SCHOLARLY_HIGHLIGHT_COLORS,
@@ -90,7 +95,9 @@ import {
   detectSlashTrigger,
   sanitizeTipTapContent,
   serializeProseMirrorNodeToText,
+  setEditorContentCleanly,
 } from '../../utils/editorHelpers';
+import { tryHandleMarkdownPaste } from '../../utils/markdownHelpers';
 import {
   buildDraftDocFromLegacyNotes,
   computeDraftWordCount,
@@ -237,8 +244,23 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
   const onSaveMasalaDraftRef = useRef(onSaveMasalaDraft);
   onSaveMasalaDraftRef.current = onSaveMasalaDraft;
   const draftSurfaceRef = useRef<HTMLDivElement | null>(null);
+  const draftEditorRef = useRef<Editor | null>(null);
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
+
+  const linkTools = useEditorLinkTools({
+    editorRef: draftEditorRef,
+    isOpen,
+    readOnly,
+    defaultEmbedWidth: settings?.defaultVideoWidth || 'full',
+    onAfterOpenPopover: () => {
+      setShowStyleMenu(false);
+      setShowColorMenu(false);
+      setShowHighlightMenu(false);
+      setShowBlocksMenu(false);
+      setShowSendMenu(false);
+    },
+  });
 
   const showTempNotice = useCallback((msg: string) => {
     setNotice(msg);
@@ -421,15 +443,19 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
       const wc = computeDraftWordCount(plainText);
       const nonEmpty = hasNonEmptyDraftDoc(docJson, plainText);
 
+      const savedDoc = nonEmpty ? docJson : null;
       if (targetScope === 'local') {
         if (!targetMasalaId) return;
+        // Keep hydrated signature in sync BEFORE React echoes props back so setContent() never fires while typing
+        hydratedSignatureRef.current = JSON.stringify([savedDoc, plainText]);
         onSaveMasalaDraftRef.current(targetMasalaId, {
-          draftContent: nonEmpty ? docJson : null,
+          draftContent: savedDoc,
           draftPlainText: plainText,
           draftWordCount: wc,
           hasDraft: nonEmpty,
         });
       } else {
+        hydratedSignatureRef.current = JSON.stringify(docJson);
         persistGlobalDoc(docJson, plainText);
       }
 
@@ -489,6 +515,7 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
 
   const draftEditor = useEditor({
     extensions,
+    shouldRerenderOnTransaction: false,
     content: EMPTY_DOC,
     editable: !readOnly,
     editorProps: {
@@ -512,14 +539,20 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
           : '';
       },
       transformPastedHTML: (html: string) => cleanPastedHtml(html),
+      handlePaste: (_view: any, event: ClipboardEvent) =>
+        linkTools.handlePasteStandaloneUrl(event) ||
+        tryHandleMarkdownPaste(draftEditorRef.current, event),
+      handleClickOn: (view: any, pos: number, _node: any, _nodePos: number, event: MouseEvent) =>
+        linkTools.handleClickOnLink(view, pos, event),
     },
     onSelectionUpdate: ({ editor: ed }) => {
       setFormatTick((t) => (t + 1) % 100000);
       syncDraftSlashMenu(ed);
     },
-    onUpdate: ({ editor: ed }) => {
+    onUpdate: ({ editor: ed, transaction }) => {
       setFormatTick((t) => (t + 1) % 100000);
       syncDraftSlashMenu(ed);
+      linkTools.syncPastePopoverOnUpdate(ed, transaction);
 
       if (isHydratingRef.current) return;
       const plain = ed.getText().trim();
@@ -538,16 +571,15 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
     },
   });
 
-  // Load content whenever Mas'alah switches or Scope changes
+  draftEditorRef.current = draftEditor;
+
+  // Load content whenever Mas'alah switches or Scope changes (or external store/restore updates while clean)
+  const hydratedSignatureRef = useRef<string>('');
   useEffect(() => {
     if (!draftEditor || draftEditor.isDestroyed) return;
     if (scope === 'local' && isMasalaSummary) return;
 
     const targetKey = scope === 'local' ? `local:${masalaId}` : 'global';
-    if (loadedKeyRef.current === targetKey) return;
-
-    flushPendingDraftSave(draftEditor);
-
     let initialDoc: any = EMPTY_DOC;
     if (scope === 'local') {
       if (draftContent && typeof draftContent === 'object' && draftContent.type === 'doc') {
@@ -572,21 +604,52 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
           : EMPTY_DOC;
     }
 
+    const incomingNonEmpty = hasNonEmptyDraftDoc(initialDoc, draftPlainText || '');
+    const nextSignature =
+      scope === 'local'
+        ? JSON.stringify([
+            draftContent && typeof draftContent === 'object' && draftContent.type === 'doc'
+              ? initialDoc
+              : null,
+            typeof draftPlainText === 'string' ? draftPlainText : '',
+          ])
+        : JSON.stringify(globalDraftDoc ?? null);
+
+    if (loadedKeyRef.current === targetKey) {
+      if (dirtyRef.current || hydratedSignatureRef.current === nextSignature) return;
+      // Never wipe/teleport an actively focused draft editor on an echo prop update
+      if (draftEditor.isFocused) {
+        const liveSanitized = JSON.stringify([
+          incomingNonEmpty ? sanitizeTipTapContent(draftEditor.getJSON()) : null,
+          extractPlainTextFromDraftDoc(sanitizeTipTapContent(draftEditor.getJSON())),
+        ]);
+        if (liveSanitized === nextSignature) {
+          hydratedSignatureRef.current = nextSignature;
+          return;
+        }
+      }
+    } else {
+      flushPendingDraftSave(draftEditor);
+    }
+
     isHydratingRef.current = true;
     loadedKeyRef.current = targetKey;
+    hydratedSignatureRef.current = nextSignature;
     loadedScopeRef.current = scope;
     loadedMasalaIdRef.current = masalaId;
     dirtyRef.current = false;
     setConfirmClear(false);
     setSlashMenuState((s) => ({ ...s, isOpen: false }));
 
-    draftEditor.commands.setContent(initialDoc, { emitUpdate: false });
+    try {
+      setEditorContentCleanly(draftEditor, initialDoc);
+    } catch {
+      setEditorContentCleanly(draftEditor, EMPTY_DOC);
+    }
     const plain = draftEditor.getText().trim();
     setWordCount(computeDraftWordCount(plain));
     setSaveBadge('idle');
-    window.setTimeout(() => {
-      isHydratingRef.current = false;
-    }, 0);
+    isHydratingRef.current = false;
   }, [
     draftEditor,
     scope,
@@ -626,7 +689,12 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
   // Close all popovers on outside click
   useEffect(() => {
     const anyOpen =
-      showStyleMenu || showColorMenu || showHighlightMenu || showBlocksMenu || showSendMenu;
+      showStyleMenu ||
+      showColorMenu ||
+      showHighlightMenu ||
+      showBlocksMenu ||
+      showSendMenu ||
+      linkTools.showLinkPopover;
     if (!anyOpen) return;
     const onDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
@@ -636,10 +704,18 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
       setShowHighlightMenu(false);
       setShowBlocksMenu(false);
       setShowSendMenu(false);
+      linkTools.setShowLinkPopover(false);
     };
     document.addEventListener('mousedown', onDown);
     return () => document.removeEventListener('mousedown', onDown);
-  }, [showStyleMenu, showColorMenu, showHighlightMenu, showBlocksMenu, showSendMenu]);
+  }, [
+    showStyleMenu,
+    showColorMenu,
+    showHighlightMenu,
+    showBlocksMenu,
+    showSendMenu,
+    linkTools.showLinkPopover,
+  ]);
 
   const closeAllMenus = () => {
     setShowStyleMenu(false);
@@ -647,6 +723,7 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
     setShowHighlightMenu(false);
     setShowBlocksMenu(false);
     setShowSendMenu(false);
+    linkTools.setShowLinkPopover(false);
   };
 
   const editorContextValue: EditorContextSettings = useMemo(
@@ -665,14 +742,15 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
     [settings]
   );
 
-  const toggleSummary = useMemo(
-    () =>
-      draftEditor && !draftEditor.isDestroyed
-        ? summarizeToggleOpenStates(draftEditor.state.doc)
-        : { total: 0, nextOpen: false },
+  const toggleSummary = useMemo(() => {
+    if (!draftEditor || draftEditor.isDestroyed) return { total: 0, nextOpen: false };
+    try {
+      return summarizeToggleOpenStates(draftEditor.state.doc);
+    } catch {
+      return { total: 0, nextOpen: false };
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [draftEditor, wordCount]
-  );
+  }, [draftEditor, wordCount]);
 
   if (!isOpen) return null;
 
@@ -887,6 +965,7 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
     <aside
       id="masala-draft-paper"
       data-testid="masala-draft-paper"
+      data-editor-pane-id="draft-paper"
       className={containerClass}
       style={{ direction: 'rtl' }}
     >
@@ -1507,7 +1586,7 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
                         .focus()
                         .insertContent({
                           type: 'dateChip',
-                          attrs: { date: getTodayIsoDate(), calendar: 'gregorian', variant: 'pill' },
+                          attrs: { isoDate: getTodayIsoDate(), calendarMode: 'gregorian' },
                         })
                         .run();
                       setShowBlocksMenu(false);
@@ -1536,6 +1615,18 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
                 </div>
               )}
             </div>
+
+            <QuickLinkToolbarControl
+              editor={draftEditor}
+              isOpen={linkTools.showLinkPopover}
+              onToggle={() => {
+                closeAllMenus();
+                linkTools.toggleLinkPopover();
+              }}
+              onClose={() => linkTools.setShowLinkPopover(false)}
+              buttonClassName={fmtBtn(linkTools.showLinkPopover || draftEditor.isActive('link'))}
+              popoverAttr={{ 'data-draft-popover': 'true' }}
+            />
 
             <span className="h-4 w-px bg-stone-200 mx-0.5" />
 
@@ -1730,11 +1821,11 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
       )}
 
       {/* Floating Selection Bubble Menu & Slash Commands inside Draft Paper */}
-      {!readOnly && draftEditor && (
+      {!readOnly && draftEditor && !draftEditor.isDestroyed && !(scope === 'local' && isMasalaSummary) && (
         <>
           <SelectionBubbleMenu
             editor={draftEditor}
-            isSuppressed={slashMenuState.isOpen}
+            isSuppressed={slashMenuState.isOpen || linkTools.hasActiveOverlay}
             quickInkColor={settings?.quickInkColor || DEFAULT_QUICK_INK_COLOR}
             quickInkShortcut={settings?.quickInkShortcut || DEFAULT_QUICK_INK_SHORTCUT}
           />
@@ -1747,18 +1838,33 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
             onClose={() => setSlashMenuState((s) => ({ ...s, isOpen: false }))}
             position={slashMenuState.position}
             onTriggerImageUpload={() => showTempNotice('لإدراج صورة أو ملف استخدم المسألة الرئيسية')}
+            onTriggerLinkInsert={() => linkTools.openLinkPopover()}
+            onTriggerEmbedInsert={() => linkTools.setEmbedDialogMode('embed')}
+            onTriggerBookmarkInsert={() => linkTools.setEmbedDialogMode('bookmark')}
             onTriggerDateInsert={() => {
               draftEditor
                 .chain()
                 .focus()
                 .insertContent({
                   type: 'dateChip',
-                  attrs: { date: getTodayIsoDate(), calendar: 'gregorian', variant: 'pill' },
+                  attrs: { isoDate: getTodayIsoDate(), calendarMode: 'gregorian' },
                 })
                 .run();
             }}
             keyHandlerRef={slashKeyHandlerRef}
             paneId="draft-paper"
+          />
+          <EditorLinkOverlays
+            editor={draftEditor}
+            readOnly={readOnly}
+            pasteLinkState={linkTools.pasteLinkState}
+            onChoosePaste={linkTools.handlePasteLinkChoice}
+            onDismissPaste={() => linkTools.setPasteLinkState(null)}
+            embedDialogMode={linkTools.embedDialogMode}
+            onConfirmEmbed={linkTools.handleConfirmEmbedDialog}
+            onCloseEmbed={() => linkTools.setEmbedDialogMode(null)}
+            activeLinkCard={linkTools.activeLinkCard}
+            onCloseLinkCard={() => linkTools.setActiveLinkCard(null)}
           />
         </>
       )}
@@ -1770,7 +1876,9 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
             ref={draftSurfaceRef}
             data-testid="draft-paper-surface"
             data-notion-blocks-active={!readOnly ? 'true' : 'false'}
-            onClick={() => {
+            onClick={(e) => {
+              const target = e.target as HTMLElement | null;
+              if (target?.closest('.ProseMirror')) return;
               if (draftEditor && !draftEditor.isDestroyed && !draftEditor.isFocused) {
                 draftEditor.commands.focus();
               }
@@ -1788,17 +1896,18 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
               <span className="text-[10px] text-stone-400 shrink-0">مسودة حرة</span>
             </div>
 
-            {scope === 'local' && isMasalaSummary ? (
+            {scope === 'local' && isMasalaSummary && (
               <div className="p-10 space-y-3 select-none">
                 <div className="h-3.5 w-2/3 bg-stone-200/50 rounded" />
                 <div className="h-3.5 w-full bg-stone-200/40 rounded" />
                 <div className="h-3.5 w-4/5 bg-stone-200/35 rounded" />
               </div>
-            ) : (
-              <EditorContent editor={draftEditor} className="min-h-[480px]" />
             )}
+            <div className={scope === 'local' && isMasalaSummary ? 'hidden' : undefined}>
+              <EditorContent editor={draftEditor} className="min-h-[480px]" />
+            </div>
 
-            {!readOnly && draftEditor && (
+            {!readOnly && draftEditor && !draftEditor.isDestroyed && !(scope === 'local' && isMasalaSummary) && (
               <NotionBlockOverlay
                 editor={draftEditor}
                 surfaceRef={draftSurfaceRef}

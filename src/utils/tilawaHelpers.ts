@@ -3,6 +3,7 @@ import type { QuranSurahMeta } from './quranHelpers';
 export type TilawaClipColor = 'emerald' | 'amber' | 'sky' | 'indigo' | 'rose' | 'teal';
 export type TilawaHifzStatus = 'saved' | 'memorizing' | 'review' | 'mastered';
 export type TilawaSurahHifzStatus = 'not_started' | 'in_progress' | 'memorized';
+export type TilawaRecitationStyle = 'murattal' | 'mujawwad' | 'gold' | '';
 export type TilawaMediaKind = 'audio' | 'video';
 export type TilawaTrackIndex = 0 | 1 | 2;
 
@@ -26,6 +27,7 @@ export interface TilawaClip {
   durationSec?: number | null;
   color: TilawaClipColor;
   hifzStatus: TilawaHifzStatus;
+  recitationStyle?: TilawaRecitationStyle;
   playCount: number;
   note?: string;
   tags: string[];
@@ -156,6 +158,41 @@ export const TILAWA_HIFZ_STATUS_META: Record<
     badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-300',
   },
 };
+
+export const TILAWA_RECITATION_STYLE_ORDER: readonly Exclude<TilawaRecitationStyle, ''>[] = [
+  'murattal',
+  'mujawwad',
+  'gold',
+] as const;
+
+export const TILAWA_RECITATION_STYLE_META: Record<
+  Exclude<TilawaRecitationStyle, ''>,
+  { label: string; shortLabel: string; badgeClass: string; activeBtnClass: string }
+> = {
+  murattal: {
+    label: 'مرتل',
+    shortLabel: 'مرتل',
+    badgeClass: 'bg-sky-50 text-sky-800 border-sky-200',
+    activeBtnClass: 'bg-sky-700 text-white border-sky-700',
+  },
+  mujawwad: {
+    label: 'مجود',
+    shortLabel: 'مجود',
+    badgeClass: 'bg-violet-50 text-violet-800 border-violet-200',
+    activeBtnClass: 'bg-violet-700 text-white border-violet-700',
+  },
+  gold: {
+    label: 'ذهبية ★',
+    shortLabel: 'ذهبية ★',
+    badgeClass: 'bg-amber-100 text-amber-900 border-amber-300 font-extrabold',
+    activeBtnClass: 'bg-amber-600 text-white border-amber-700',
+  },
+};
+
+export function normalizeRecitationStyle(raw: unknown): TilawaRecitationStyle {
+  if (raw === 'murattal' || raw === 'mujawwad' || raw === 'gold') return raw;
+  return '';
+}
 
 export const SUGGESTED_RECITERS: readonly string[] = [
   'محمود خليل الحصري',
@@ -691,6 +728,9 @@ export function sanitizeTilawaStore(raw: unknown): TilawaStoreData {
           typeof c.hifzStatus === 'string' && validStatuses.has(c.hifzStatus)
             ? (c.hifzStatus as TilawaHifzStatus)
             : 'saved',
+        ...(normalizeRecitationStyle(c.recitationStyle)
+          ? { recitationStyle: normalizeRecitationStyle(c.recitationStyle) }
+          : {}),
         playCount:
           typeof c.playCount === 'number' && Number.isFinite(c.playCount) && c.playCount >= 0
             ? Math.floor(c.playCount)
@@ -786,4 +826,126 @@ export function sanitizeTilawaStore(raw: unknown): TilawaStoreData {
     recentReciters,
     ...(activeSurahNumber ? { activeSurahNumber } : {}),
   };
+}
+
+export interface TilawaCloudSyncLedgerEntry {
+  serverSha256: string;
+  filePath: string;
+  fileSize: number;
+  trimStartSec?: number | null;
+  trimEndSec?: number | null;
+  uploadedAt?: string;
+}
+
+export interface TilawaCloudItemComparable {
+  id: string;
+  surahNumber: number;
+  ayahStart: number;
+  ayahEnd: number;
+  isFullSurah?: boolean;
+  reciter: string;
+  title?: string;
+  note?: string;
+  trackIndex?: number;
+  hifzStatus?: string;
+  recitationStyle?: string;
+  sizeBytes: number;
+  sha256: string;
+}
+
+export type TilawaClipSyncStatus = 'new' | 'needs_update' | 'up_to_date';
+
+export interface TilawaClipSyncEvaluation {
+  status: TilawaClipSyncStatus;
+  reasons: string[];
+}
+
+function normOptNum(v: number | null | undefined): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : 0;
+}
+
+/**
+ * Compares a local TilawaClip against its live QAudio server entry + local sync ledger
+ * so "تحديث" / "تحديث الكل" only fires when metadata or audio actually changed.
+ */
+export function evaluateClipCloudSyncStatus(
+  clip: TilawaClip,
+  serverItem: TilawaCloudItemComparable | undefined,
+  ledgerEntry?: TilawaCloudSyncLedgerEntry,
+  surahAyahCount?: number
+): TilawaClipSyncEvaluation {
+  if (!serverItem) {
+    return { status: 'new', reasons: ['غير مرفوع بعد'] };
+  }
+
+  const reasons: string[] = [];
+
+  if (Number(clip.surahNumber) !== Number(serverItem.surahNumber)) {
+    reasons.push('تغيّرت السورة');
+  }
+  if (
+    Number(clip.ayahStart) !== Number(serverItem.ayahStart) ||
+    Number(clip.ayahEnd) !== Number(serverItem.ayahEnd)
+  ) {
+    reasons.push('تغيّر نطاق الآيات');
+  }
+  if (surahAyahCount && surahAyahCount > 0) {
+    const localFull = clip.ayahStart <= 1 && clip.ayahEnd >= surahAyahCount;
+    if (localFull !== Boolean(serverItem.isFullSurah)) {
+      reasons.push('تغيّر وصف السورة الكاملة');
+    }
+  }
+  if ((clip.reciter || '').trim() !== (serverItem.reciter || '').trim()) {
+    reasons.push('تغيّر اسم القارئ');
+  }
+  if ((clip.title || '').trim() !== (serverItem.title || '').trim()) {
+    reasons.push('تغيّر العنوان');
+  }
+  if ((clip.note || '').trim() !== (serverItem.note || '').trim()) {
+    reasons.push('تغيّرت الملاحظة');
+  }
+  if (
+    normalizeRecitationStyle(clip.recitationStyle) !==
+    normalizeRecitationStyle(serverItem.recitationStyle)
+  ) {
+    reasons.push('تغيّر نوع التلاوة (مرتل/مجود/ذهبية)');
+  }
+  if ((clip.hifzStatus || 'memorizing') !== (serverItem.hifzStatus || 'memorizing')) {
+    reasons.push('تغيّرت حالة الحفظ');
+  }
+  if (Number(clip.trackIndex ?? 0) !== Number(serverItem.trackIndex ?? 0)) {
+    reasons.push('تغيّر المسار');
+  }
+
+  if (ledgerEntry) {
+    if (ledgerEntry.serverSha256 && serverItem.sha256 && ledgerEntry.serverSha256 !== serverItem.sha256) {
+      reasons.push('نسخة السيرفر تغيّرت');
+    } else if (
+      ledgerEntry.filePath !== clip.filePath ||
+      (clip.fileSize && ledgerEntry.fileSize && Number(ledgerEntry.fileSize) !== Number(clip.fileSize)) ||
+      Math.abs(normOptNum(ledgerEntry.trimStartSec) - normOptNum(clip.trimStartSec)) > 0.05 ||
+      Math.abs(normOptNum(ledgerEntry.trimEndSec) - normOptNum(clip.trimEndSec)) > 0.1
+    ) {
+      reasons.push('تغيّر الملف أو القص');
+    }
+  } else {
+    // Fallback before ledger entry exists: compare byte size for untrimmed opus clips
+    const hasTrim =
+      normOptNum(clip.trimStartSec) > 0.05 || normOptNum(clip.trimEndSec) > 0.1;
+    if (hasTrim) {
+      reasons.push('يحتوي قصاً لم يُؤكَّد رفعه');
+    } else if (
+      clip.extension?.toLowerCase() === 'opus' &&
+      clip.fileSize &&
+      serverItem.sizeBytes &&
+      Number(clip.fileSize) !== Number(serverItem.sizeBytes)
+    ) {
+      reasons.push('حجم الملف المحلي يختلف عن السيرفر');
+    }
+  }
+
+  if (reasons.length > 0) {
+    return { status: 'needs_update', reasons };
+  }
+  return { status: 'up_to_date', reasons: [] };
 }

@@ -1,13 +1,16 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
   BookOpen,
   Check,
+  CheckCircle2,
   CheckSquare,
   ChevronDown,
   ChevronUp,
+  CloudUpload,
   Combine,
+  Download,
   Eye,
   EyeOff,
   FileAudio,
@@ -30,6 +33,7 @@ import {
   Search,
   SkipBack,
   SkipForward,
+  Smartphone,
   Sparkles,
   Square,
   Trash2,
@@ -60,13 +64,25 @@ import {
   sanitizeTilawaStore,
   TILAWA_COLOR_STYLES,
   TILAWA_HIFZ_STATUS_META,
+  TILAWA_RECITATION_STYLE_META,
   TilawaClip,
+  TilawaRecitationStyle,
   TilawaStitchPreset,
   TilawaStoreData,
   TilawaSurahHifzStatus,
   TilawaTrackIndex,
+  normalizeRecitationStyle,
 } from '../../utils/tilawaHelpers';
-import { TilawaClipDraft, TilawaClipModal } from './TilawaClipModal';
+import type {
+  TilawaClipDraft,
+  TilawaModalSourceMode,
+} from './TilawaClipModal';
+const TilawaClipModal = lazy(() =>
+  import('./TilawaClipModal').then((m) => ({ default: m.TilawaClipModal }))
+);
+const TilawaCloudModal = lazy(() =>
+  import('./TilawaCloudModal').then((m) => ({ default: m.TilawaCloudModal }))
+);
 import { TilawaTimeline } from './TilawaTimeline';
 
 const TILAWA_CACHE_KEY = 'aljami_tilawa_cache_v1';
@@ -122,6 +138,7 @@ export const TilawaWorkspace: React.FC = () => {
   const [store, setStore] = useState<TilawaStoreData>(() => loadCachedTilawa());
   const [hydrated, setHydrated] = useState(false);
   const saveTimerRef = useRef<number | null>(null);
+  const latestStoreRef = useRef<TilawaStoreData | null>(null);
 
   // 3. Environment & status
   const [ffmpegStatus, setFfmpegStatus] = useState<{
@@ -129,10 +146,15 @@ export const TilawaWorkspace: React.FC = () => {
     path: string | null;
     audioDir: string;
     defaultBitrateKbps: number;
-  }>({ available: false, path: null, audioDir: '', defaultBitrateKbps: 16 });
+  }>({ available: false, path: null, audioDir: '', defaultBitrateKbps: 24 });
   const [toastMsg, setToastMsg] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null);
   const [busyClipId, setBusyClipId] = useState<string | null>(null);
   const [busyStitchExport, setBusyStitchExport] = useState(false);
+  const [cloudModalOpen, setCloudModalOpen] = useState(false);
+  const [cloudConfigured, setCloudConfigured] = useState(false);
+  const [cloudSyncedIds, setCloudSyncedIds] = useState<Set<string>>(new Set());
+  const [uploadingCloudId, setUploadingCloudId] = useState<string | null>(null);
+  const [busyCloudChain, setBusyCloudChain] = useState(false);
 
   // 4. Navigation & filters
   const [navMode, setNavMode] = useState<LeftNavMode>('surahs');
@@ -145,6 +167,7 @@ export const TilawaWorkspace: React.FC = () => {
   // 5. Selection & Modal state
   const [selectedClipIds, setSelectedClipIds] = useState<Set<string>>(new Set());
   const [modalOpen, setModalOpen] = useState(false);
+  const [modalSourceMode, setModalSourceMode] = useState<TilawaModalSourceMode>('local');
   const [editingClip, setEditingClip] = useState<TilawaClip | null>(null);
   const [prefillRange, setPrefillRange] = useState<{ ayahStart: number; ayahEnd: number } | null>(null);
   const [prefillTrack, setPrefillTrack] = useState<TilawaTrackIndex | undefined>(undefined);
@@ -235,6 +258,23 @@ export const TilawaWorkspace: React.FC = () => {
       .catch(() => {
         if (!cancelled) setHydrated(true);
       });
+    hubApi
+      .getTilawaCloudConfig()
+      .then((cfg) => {
+        if (cancelled) return;
+        setCloudConfigured(Boolean(cfg.configured));
+        if (cfg.configured) {
+          void hubApi
+            .listTilawaCloudItems()
+            .then((res) => {
+              if (!cancelled && Array.isArray(res.items)) {
+                setCloudSyncedIds(new Set(res.items.map((x) => x.id)));
+              }
+            })
+            .catch(() => undefined);
+        }
+      })
+      .catch(() => undefined);
     return () => {
       cancelled = true;
     };
@@ -243,7 +283,35 @@ export const TilawaWorkspace: React.FC = () => {
   // Persist store changes debounced to SQLite kv_store + local cache mirror
   const updateStore = useCallback((updater: (prev: TilawaStoreData) => TilawaStoreData) => {
     setStore((prev) => {
-      const next = updater(prev);
+      const rawNext = updater(prev);
+      const validIds = new Set(rawNext.clips.map((c) => c.id));
+      const presetsNeedClean =
+        rawNext.clips.length !== prev.clips.length &&
+        rawNext.presets.some((p) => p.clipIds.some((id) => !validIds.has(id)));
+      const next = presetsNeedClean
+        ? {
+            ...rawNext,
+            presets: rawNext.presets
+              .map((p) => {
+                const clipIds = p.clipIds.filter((id) => validIds.has(id));
+                if (clipIds.length === p.clipIds.length) return p;
+                const nextRepeats = p.clipRepeats
+                  ? Object.fromEntries(
+                      Object.entries(p.clipRepeats).filter(([cid]) => validIds.has(cid))
+                    )
+                  : undefined;
+                return {
+                  ...p,
+                  clipIds,
+                  ...(nextRepeats && Object.keys(nextRepeats).length > 0
+                    ? { clipRepeats: nextRepeats }
+                    : { clipRepeats: undefined }),
+                };
+              })
+              .filter((p) => p.clipIds.length > 0),
+          }
+        : rawNext;
+      latestStoreRef.current = next;
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
       }
@@ -261,7 +329,18 @@ export const TilawaWorkspace: React.FC = () => {
 
   useEffect(() => {
     return () => {
-      if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+        if (latestStoreRef.current) {
+          try {
+            window.localStorage.setItem(TILAWA_CACHE_KEY, JSON.stringify(latestStoreRef.current));
+          } catch {
+            // ignore
+          }
+          void hubApi.saveTilawaData(latestStoreRef.current).catch(() => {});
+        }
+      }
     };
   }, []);
 
@@ -389,11 +468,47 @@ export const TilawaWorkspace: React.FC = () => {
     }
   }, [playbackRate, activeClip?.id]);
 
+  // Keep queue, selection, and queue index valid if clips are removed
+  useEffect(() => {
+    if (!hydrated) return;
+    setQueueIds((prev) => {
+      const filtered = prev.filter((id) => clipsById.has(id));
+      return filtered.length === prev.length ? prev : filtered;
+    });
+    setSelectedClipIds((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      prev.forEach((id) => {
+        if (clipsById.has(id)) next.add(id);
+        else changed = true;
+      });
+      return changed ? next : prev;
+    });
+  }, [hydrated, clipsById]);
+
+  useEffect(() => {
+    if (activeQueueIndex >= queueClips.length) {
+      setActiveQueueIndex(Math.max(0, queueClips.length - 1));
+    }
+  }, [activeQueueIndex, queueClips.length]);
+
   // Load new media source cleanly whenever activeClip changes
   useEffect(() => {
     const el = mediaElRef.current;
-    if (!el || !activeClip) {
+    if (!el) {
       loadedClipKeyRef.current = null;
+      return;
+    }
+    if (!activeClip) {
+      el.pause();
+      el.removeAttribute('src');
+      el.load();
+      pendingSeekRef.current = null;
+      loadedClipKeyRef.current = null;
+      setIsPlaying(false);
+      setShouldAutoPlayOnLoad(false);
+      setCurrentTime(0);
+      setMediaDuration(0);
       return;
     }
     const key = `${activeClip.id}:${activeClip.filePath}`;
@@ -433,19 +548,20 @@ export const TilawaWorkspace: React.FC = () => {
     if (queueClips.length <= 1) {
       const singleTargetRepeat =
         queueClips.length === 1
-          ? queueRepeats[activeClip.id] ?? (loopQueue ? 0 : repeatEach)
-          : loopQueue
-            ? 0
-            : repeatEach;
+          ? queueRepeats[activeClip.id] ?? repeatEach
+          : repeatEach;
       const resolution = getNextQueueStep(1, 0, singleTargetRepeat, currentRepeatIter, loopQueue);
-      if (resolution.action === 'replay-same' && el) {
+      if ((resolution.action === 'replay-same' || resolution.action === 'advance') && el) {
         const { startSec } = getEffectiveClipRangeSec(activeClip, mediaDuration || activeClip.durationSec);
         el.currentTime = startSec;
         setCurrentTime(startSec);
         setCurrentRepeatIter(resolution.nextIteration);
+        setShouldAutoPlayOnLoad(true);
+        setIsPlaying(true);
         void el.play().catch(() => {});
         return;
       }
+      el?.pause();
       setIsPlaying(false);
       setShouldAutoPlayOnLoad(false);
       setCurrentRepeatIter(1);
@@ -489,6 +605,7 @@ export const TilawaWorkspace: React.FC = () => {
       return;
     }
 
+    el?.pause();
     setIsPlaying(false);
     setShouldAutoPlayOnLoad(false);
     setCurrentRepeatIter(1);
@@ -581,6 +698,26 @@ export const TilawaWorkspace: React.FC = () => {
     [updateStore]
   );
 
+  const handleCycleClipStyle = useCallback(
+    (clipId: string) => {
+      const cycle: readonly TilawaRecitationStyle[] = ['', 'murattal', 'mujawwad', 'gold'];
+      updateStore((prev) => ({
+        ...prev,
+        clips: prev.clips.map((c) => {
+          if (c.id !== clipId) return c;
+          const cur = normalizeRecitationStyle(c.recitationStyle);
+          const next = cycle[(cycle.indexOf(cur) + 1) % cycle.length];
+          return {
+            ...c,
+            ...(next ? { recitationStyle: next } : { recitationStyle: undefined }),
+            updatedAt: new Date().toISOString(),
+          };
+        }),
+      }));
+    },
+    [updateStore]
+  );
+
   // Save new or edited clip (auto-placing overlaps onto free Audacity Track 0/1/2 cleanly)
   const handleSaveClipDraft = async (draft: TilawaClipDraft) => {
     setModalOpen(false);
@@ -600,7 +737,7 @@ export const TilawaWorkspace: React.FC = () => {
       try {
         const comp = await hubApi.compressTilawaClip({
           sourcePath: draft.filePath,
-          bitrateKbps: draft.bitrateKbps || 16,
+          bitrateKbps: draft.bitrateKbps || 24,
           trimStartSec: draft.trimStartSec,
           trimEndSec: draft.trimEndSec,
           clipId,
@@ -647,9 +784,10 @@ export const TilawaWorkspace: React.FC = () => {
       fileSize: finalSize,
       trimStartSec: finalTrimStart,
       trimEndSec: finalTrimEnd,
-      durationSec: editingClip?.durationSec ?? null,
+      durationSec: draft.durationSec ?? editingClip?.durationSec ?? null,
       color: draft.color,
       hifzStatus: draft.hifzStatus,
+      ...(draft.recitationStyle ? { recitationStyle: draft.recitationStyle } : {}),
       playCount: editingClip?.playCount ?? 0,
       note: draft.note,
       tags: draft.tags,
@@ -695,14 +833,14 @@ export const TilawaWorkspace: React.FC = () => {
     setPrefillTrack(undefined);
   };
 
-  // Compress existing heavy clip on demand to 16kbps Opus in Tilawa_Audio
+  // Compress existing heavy clip on demand to 24kbps Opus in Tilawa_Audio
   const handleCompressExistingClip = async (clip: TilawaClip) => {
     if (!ffmpegStatus.available || busyClipId) return;
     setBusyClipId(clip.id);
     try {
       const comp = await hubApi.compressTilawaClip({
         sourcePath: clip.filePath,
-        bitrateKbps: 16,
+        bitrateKbps: 24,
         trimStartSec: clip.trimStartSec,
         trimEndSec: clip.trimEndSec,
         clipId: clip.id,
@@ -726,7 +864,7 @@ export const TilawaWorkspace: React.FC = () => {
       }));
       if (activeClip?.id === clip.id) loadedClipKeyRef.current = null;
       showToast(
-        `تم ضغط التلاوة إلى Opus 16kbps: ${formatBytesCompact(comp.originalSize)} ← ${formatBytesCompact(comp.compressedSize)}`,
+        `تم ضغط التلاوة إلى Opus 24kbps: ${formatBytesCompact(comp.originalSize)} ← ${formatBytesCompact(comp.compressedSize)}`,
         'ok'
       );
     } catch (err: any) {
@@ -736,7 +874,7 @@ export const TilawaWorkspace: React.FC = () => {
     }
   };
 
-  // Export & Fuse active Connected Chain into a single Opus 16k file (including per-clip repeat!)
+  // Export & Fuse active Connected Chain into a single Opus 24k file (including per-clip repeat!)
   const handleStitchQueueToSingleOpus = async () => {
     if (queueClips.length < 2 || busyStitchExport) return;
     setBusyStitchExport(true);
@@ -759,11 +897,11 @@ export const TilawaWorkspace: React.FC = () => {
       const defaultName = `chain_s${activeSurahNumber}_${queueClips.length}clips`;
       const res = await hubApi.stitchTilawaClipsToOpus({
         name: defaultName,
-        bitrateKbps: 16,
+        bitrateKbps: 24,
         segments: expandedSegments,
       });
       showToast(
-        `تم دمج السلسلة (${queueClips.length} مقاطع) في ملف Opus 16kbps واحد (${formatBytesCompact(res.compressedSize)})`,
+        `تم دمج السلسلة (${queueClips.length} مقاطع) في ملف Opus 24kbps واحد (${formatBytesCompact(res.compressedSize)})`,
         'ok'
       );
       await fileApi.revealInExplorer(res.file.path).catch(() => undefined);
@@ -771,6 +909,127 @@ export const TilawaWorkspace: React.FC = () => {
       showToast(err?.message || 'تعذر دمج السلسلة في ملف واحد', 'err');
     } finally {
       setBusyStitchExport(false);
+    }
+  };
+
+  const handleUploadClipToCloud = async (clip: TilawaClip) => {
+    if (!cloudConfigured) {
+      setCloudModalOpen(true);
+      showToast('اضبط رابط السيرفر والتوكن السري أولاً للرفع للهاتف', 'err');
+      return;
+    }
+    if (uploadingCloudId) return;
+    setUploadingCloudId(clip.id);
+    try {
+      const sName = surahMap.get(clip.surahNumber)?.name || '';
+      await hubApi.uploadTilawaClipToCloud({
+        id: clip.id,
+        surahNumber: clip.surahNumber,
+        surahName: sName,
+        ayahStart: clip.ayahStart,
+        ayahEnd: clip.ayahEnd,
+        reciter: clip.reciter,
+        title: clip.title,
+        note: clip.note,
+        trackIndex: clip.trackIndex,
+        hifzStatus: clip.hifzStatus,
+        recitationStyle: normalizeRecitationStyle(clip.recitationStyle),
+        color: clip.color,
+        filePath: clip.filePath,
+        trimStartSec: clip.trimStartSec ?? null,
+        trimEndSec: clip.trimEndSec ?? null,
+        bitrateKbps: 24,
+      });
+      setCloudSyncedIds((prev) => new Set(prev).add(clip.id));
+      showToast(`تم رفع تلاوة ${clip.reciter || 'القارئ'} للهاتف بنجاح ✓`, 'ok');
+    } catch (err: any) {
+      showToast(err?.message || 'تعذر رفع المقطع للهاتف', 'err');
+    } finally {
+      setUploadingCloudId(null);
+    }
+  };
+
+  const handleUploadChainToCloud = async () => {
+    if (!cloudConfigured) {
+      setCloudModalOpen(true);
+      showToast('اضبط رابط السيرفر والتوكن السري أولاً للرفع للهاتف', 'err');
+      return;
+    }
+    if (queueClips.length === 0 || busyCloudChain) return;
+    setBusyCloudChain(true);
+    try {
+      const expandedSegments: Array<{
+        filePath: string;
+        trimStartSec: number | null;
+        trimEndSec: number | null;
+      }> = [];
+      const summary: Array<{
+        reciter: string;
+        ayahStart: number;
+        ayahEnd: number;
+        surahName: string;
+        repeat: number;
+      }> = [];
+      let minStart = Infinity;
+      let maxEnd = 0;
+      const reciterNames = new Set<string>();
+
+      for (const c of queueClips) {
+        const rep = Math.min(10, Math.max(1, queueRepeats[c.id] ?? 1));
+        const sName = surahMap.get(c.surahNumber)?.name || '';
+        minStart = Math.min(minStart, c.ayahStart);
+        maxEnd = Math.max(maxEnd, c.ayahEnd);
+        if (c.reciter) reciterNames.add(c.reciter);
+        summary.push({
+          reciter: c.reciter || 'قارئ',
+          ayahStart: c.ayahStart,
+          ayahEnd: c.ayahEnd,
+          surahName: sName,
+          repeat: rep,
+        });
+        for (let i = 0; i < rep; i++) {
+          expandedSegments.push({
+            filePath: c.filePath,
+            trimStartSec: c.trimStartSec ?? null,
+            trimEndSec: c.trimEndSec ?? null,
+          });
+        }
+      }
+
+      const firstClip = queueClips[0];
+      const mainSurahNum = firstClip?.surahNumber || activeSurahNumber;
+      const mainSurahName = surahMap.get(mainSurahNum)?.name || activeSurahMeta?.name || '';
+      const combinedReciters = Array.from(reciterNames).join(' + ') || 'سلسلة قرّاء';
+      const chainTitle = `سلسلة ${mainSurahName} (${queueClips.length} مقاطع)`;
+
+      const chainStyles = new Set(
+        queueClips
+          .map((c) => normalizeRecitationStyle(c.recitationStyle))
+          .filter(Boolean)
+      );
+      const chainStyle: TilawaRecitationStyle =
+        chainStyles.size === 1 ? Array.from(chainStyles)[0] : '';
+
+      const res = await hubApi.uploadTilawaChainToCloud({
+        name: chainTitle,
+        surahNumber: mainSurahNum,
+        surahName: mainSurahName,
+        ayahStart: Number.isFinite(minStart) ? minStart : 1,
+        ayahEnd: Math.max(1, maxEnd),
+        reciter: combinedReciters,
+        recitationStyle: chainStyle,
+        bitrateKbps: 24,
+        segments: expandedSegments,
+        segmentsSummary: summary,
+      });
+      if (res?.item?.id) {
+        setCloudSyncedIds((prev) => new Set(prev).add(String(res.item.id)));
+      }
+      showToast(`تم دمج السلسلة ورفعها للهاتف بنجاح (${queueClips.length} مقاطع) ✓`, 'ok');
+    } catch (err: any) {
+      showToast(err?.message || 'تعذر دمج ورفع السلسلة للهاتف', 'err');
+    } finally {
+      setBusyCloudChain(false);
     }
   };
 
@@ -924,6 +1183,135 @@ export const TilawaWorkspace: React.FC = () => {
         ? queueRepeats[activeClip.id] ?? repeatEach
         : repeatEach;
 
+  const handleTogglePlayPause = useCallback(() => {
+    const el = mediaElRef.current;
+    if (!el || !activeClip) return;
+    if (el.paused) {
+      if (
+        el.currentTime < activeTrimInfo.startSec ||
+        (activeTrimInfo.endSec && el.currentTime >= activeTrimInfo.endSec - 0.1)
+      ) {
+        el.currentTime = activeTrimInfo.startSec;
+      }
+      setShouldAutoPlayOnLoad(true);
+      void el.play().catch(() => {});
+    } else {
+      setShouldAutoPlayOnLoad(false);
+      el.pause();
+    }
+  }, [activeClip, activeTrimInfo.startSec, activeTrimInfo.endSec]);
+
+  const handlePrevClip = useCallback(() => {
+    if (!activeClip) return;
+    if (queueClips.length > 1 && activeQueueIndex > 0) {
+      handleStartConnectedChain(queueClips, activeQueueIndex - 1);
+    } else if (mediaElRef.current) {
+      mediaElRef.current.currentTime = activeTrimInfo.startSec;
+    }
+  }, [activeClip, queueClips, activeQueueIndex, handleStartConnectedChain, activeTrimInfo.startSec]);
+
+  const handleNextClip = useCallback(() => {
+    if (!activeClip || queueClips.length <= 1) return;
+    const nextIdx = activeQueueIndex + 1 < queueClips.length ? activeQueueIndex + 1 : 0;
+    handleStartConnectedChain(queueClips, nextIdx);
+  }, [activeClip, queueClips, activeQueueIndex, handleStartConnectedChain]);
+
+  const taskbarActionsRef = useRef({
+    toggle: handleTogglePlayPause,
+    prev: handlePrevClip,
+    next: handleNextClip,
+  });
+  taskbarActionsRef.current = {
+    toggle: handleTogglePlayPause,
+    prev: handlePrevClip,
+    next: handleNextClip,
+  };
+
+  useEffect(() => {
+    const w = window as Window & {
+      __jamiTilawaControl?: (cmd: 'toggle' | 'prev' | 'next') => void;
+    };
+    w.__jamiTilawaControl = (cmd) => {
+      if (cmd === 'prev') taskbarActionsRef.current.prev();
+      else if (cmd === 'next') taskbarActionsRef.current.next();
+      else taskbarActionsRef.current.toggle();
+    };
+    return () => {
+      delete w.__jamiTilawaControl;
+    };
+  }, []);
+
+  useEffect(() => {
+    const title = activeClip
+      ? `${activeClip.reciter || 'قارئ'} — ${activeClipAyat.surahName} (${activeClip.ayahStart}–${activeClip.ayahEnd})`
+      : '';
+    void hubApi.setTilawaPlayerState({
+      hasClip: Boolean(activeClip),
+      isPlaying: Boolean(activeClip && isPlaying),
+      hasNext: Boolean(activeClip && queueClips.length > 1),
+      title,
+    });
+  }, [activeClip, activeClipAyat.surahName, isPlaying, queueClips.length]);
+
+  useEffect(() => {
+    return () => {
+      void hubApi.setTilawaPlayerState({
+        hasClip: false,
+        isPlaying: false,
+        hasNext: false,
+        title: '',
+      });
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    if (!activeClip) {
+      ms.metadata = null;
+      ms.playbackState = 'none';
+      return;
+    }
+    if (typeof MediaMetadata !== 'undefined') {
+      ms.metadata = new MediaMetadata({
+        title: `${activeClipAyat.surahName} (${activeClip.ayahStart}–${activeClip.ayahEnd})`,
+        artist: activeClip.reciter || 'قارئ',
+        album: 'جامع المسائل — تلاوة',
+      });
+    }
+    ms.playbackState = isPlaying ? 'playing' : 'paused';
+    const bind = (action: MediaSessionAction, fn: MediaSessionActionHandler | null) => {
+      try {
+        ms.setActionHandler(action, fn);
+      } catch {
+        // Unsupported action handler in current WebView build
+      }
+    };
+    bind('play', () => {
+      const el = mediaElRef.current;
+      if (el && el.paused) taskbarActionsRef.current.toggle();
+    });
+    bind('pause', () => {
+      const el = mediaElRef.current;
+      if (el && !el.paused) taskbarActionsRef.current.toggle();
+    });
+    bind('previoustrack', () => taskbarActionsRef.current.prev());
+    bind('nexttrack', queueClips.length > 1 ? () => taskbarActionsRef.current.next() : null);
+    bind('seekbackward', (details) => {
+      const el = mediaElRef.current;
+      if (el) el.currentTime = Math.max(0, el.currentTime - (details.seekOffset || 5));
+    });
+    bind('seekforward', (details) => {
+      const el = mediaElRef.current;
+      if (el) {
+        el.currentTime = Math.min(
+          mediaDuration || 99999,
+          el.currentTime + (details.seekOffset || 5)
+        );
+      }
+    });
+  }, [activeClip, activeClipAyat.surahName, isPlaying, queueClips.length, mediaDuration]);
+
   return (
     <div
       dir="rtl"
@@ -937,7 +1325,7 @@ export const TilawaWorkspace: React.FC = () => {
         }
       }}
       onDrop={(e) => void handleDropFiles(e)}
-      className="flex-1 w-full h-full flex overflow-hidden bg-[#FAF8F4] text-stone-900 relative select-none"
+      className="flex-1 w-full h-full overflow-y-auto overflow-x-hidden bg-[#FAF8F4] text-stone-900 relative select-none flex flex-col"
     >
       {/* Drag Overlay */}
       {isDragOver && (
@@ -948,7 +1336,7 @@ export const TilawaWorkspace: React.FC = () => {
               أفلت ملف التلاوة هنا لإضافته للخط الزمني
             </p>
             <p className="text-xs text-stone-600">
-              يمكنك ربطه مباشرة من مكانه أو ضغطه إلى Opus 16kbps خارج قاعدة البيانات
+              يمكنك ربطه مباشرة من مكانه أو ضغطه إلى Opus 24kbps خارج قاعدة البيانات
             </p>
           </div>
         </div>
@@ -974,6 +1362,8 @@ export const TilawaWorkspace: React.FC = () => {
         </div>
       )}
 
+      {/* Main 3-Pane Tilawa Workspace (full above-the-fold height, identical layout) */}
+      <div className="w-full h-full shrink-0 flex overflow-hidden">
       {/* ================================================================ */}
       {/* 1. RIGHT PANE: SURAH & RECITER NAVIGATOR                         */}
       {/* ================================================================ */}
@@ -1133,7 +1523,11 @@ export const TilawaWorkspace: React.FC = () => {
             </div>
           ) : (
             recitersDirectory
-              .filter((r) => !navSearch.trim() || r.name.includes(navSearch.trim()))
+              .filter(
+                (r) =>
+                  !navSearch.trim() ||
+                  normalizeQuranSearchText(r.name).includes(normalizeQuranSearchText(navSearch))
+              )
               .map((r) => {
                 const isActive = selectedReciterFilter === r.name;
                 return (
@@ -1166,7 +1560,7 @@ export const TilawaWorkspace: React.FC = () => {
 
         <div className="px-3 py-2 border-t border-[#DFD7C8] bg-[#ECE6DA] text-[10.5px] text-stone-600 flex items-center justify-between gap-2">
           <span className="truncate">
-            {ffmpegStatus.available ? 'Opus 16k متاح (خارج القاعدة)' : 'ربط مباشر خارج القاعدة'}
+            {ffmpegStatus.available ? 'Opus 24k متاح (خارج القاعدة)' : 'ربط مباشر خارج القاعدة'}
           </span>
           <span className="font-bold text-stone-800">{store.clips.length} مقطع</span>
         </div>
@@ -1266,11 +1660,42 @@ export const TilawaWorkspace: React.FC = () => {
               )}
               <button
                 type="button"
+                onClick={() => setCloudModalOpen(true)}
+                title="إعدادات مزامنة الصوتيات مع تطبيق الهاتف"
+                className={`h-8 px-2.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                  cloudConfigured
+                    ? 'bg-sky-50 hover:bg-sky-100 border-sky-300 text-sky-900'
+                    : 'bg-white hover:bg-stone-100 border-stone-300 text-stone-700'
+                }`}
+              >
+                <Smartphone className="w-3.5 h-3.5 text-sky-700" />
+                <span>مزامنة الهاتف</span>
+                {cloudConfigured && <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />}
+              </button>
+              <button
+                type="button"
                 onClick={() => {
                   setEditingClip(null);
                   setPrefillRange(null);
                   setPrefillTrack(undefined);
                   setPrefillFile(null);
+                  setModalSourceMode('ayah_download');
+                  setModalOpen(true);
+                }}
+                title="تنزيل آيات محددة لشيخ أو مقطع يوتيوب / Shorts بضغط Opus"
+                className="h-8 px-3 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-emerald-700" />
+                <span>تنزيل آيات / يوتيوب</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingClip(null);
+                  setPrefillRange(null);
+                  setPrefillTrack(undefined);
+                  setPrefillFile(null);
+                  setModalSourceMode('local');
                   setModalOpen(true);
                 }}
                 className="h-8 px-3.5 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
@@ -1303,6 +1728,7 @@ export const TilawaWorkspace: React.FC = () => {
                 setPrefillFile(null);
                 setPrefillTrack(trackIdx);
                 setPrefillRange({ ayahStart: start, ayahEnd: end });
+                setModalSourceMode('local');
                 setModalOpen(true);
               }}
             />
@@ -1420,6 +1846,8 @@ export const TilawaWorkspace: React.FC = () => {
               {displayedClips.map((clip) => {
                 const palette = TILAWA_COLOR_STYLES[clip.color] || TILAWA_COLOR_STYLES.emerald;
                 const statusMeta = TILAWA_HIFZ_STATUS_META[clip.hifzStatus];
+                const clipStyle = normalizeRecitationStyle(clip.recitationStyle);
+                const styleMeta = clipStyle ? TILAWA_RECITATION_STYLE_META[clipStyle] : null;
                 const isSelected = clip.id === activeClip?.id;
                 const isChecked = selectedClipIds.has(clip.id);
                 const chainOrder = queueOrderMap.get(clip.id);
@@ -1499,6 +1927,22 @@ export const TilawaWorkspace: React.FC = () => {
                           >
                             {statusMeta.label}
                           </span>
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleCycleClipStyle(clip.id);
+                            }}
+                            title="انقر لتبديل التصنيف: غير محدد / مرتل / مجود / ذهبية"
+                            className={`px-1.5 py-0.5 rounded-md border text-[10.5px] font-bold transition cursor-pointer ${
+                              styleMeta
+                                ? styleMeta.badgeClass
+                                : 'bg-stone-50 hover:bg-amber-50 border-dashed border-stone-300 text-stone-500'
+                            }`}
+                          >
+                            {styleMeta ? styleMeta.label : '+ مرتل/مجود/ذهبية'}
+                          </button>
 
                           {clip.extension === 'opus' ? (
                             <span className="px-1.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-semibold">
@@ -1585,7 +2029,7 @@ export const TilawaWorkspace: React.FC = () => {
                               e.stopPropagation();
                               void handleCompressExistingClip(clip);
                             }}
-                            title="ضغط إلى Opus 16kbps"
+                            title="ضغط إلى Opus 24kbps"
                             className="h-7 px-2 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-800 text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                           >
                             {isBusy ? (
@@ -1593,9 +2037,37 @@ export const TilawaWorkspace: React.FC = () => {
                             ) : (
                               <Wand2 className="w-3 h-3" />
                             )}
-                            <span>16k</span>
+                            <span>24k</span>
                           </button>
                         )}
+
+                        <button
+                          type="button"
+                          disabled={uploadingCloudId === clip.id}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleUploadClipToCloud(clip);
+                          }}
+                          title={
+                            cloudSyncedIds.has(clip.id)
+                              ? 'مرفوع للهاتف (انقر لإعادة الرفع)'
+                              : 'رفع المقطع إلى سيرفر الهاتف'
+                          }
+                          className={`h-7 px-2 rounded-lg border text-[10.5px] font-bold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50 ${
+                            cloudSyncedIds.has(clip.id)
+                              ? 'bg-sky-50 border-sky-300 text-sky-800 hover:bg-sky-100'
+                              : 'bg-white hover:bg-sky-50 border-stone-300 text-stone-700'
+                          }`}
+                        >
+                          {uploadingCloudId === clip.id ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : cloudSyncedIds.has(clip.id) ? (
+                            <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                          ) : (
+                            <CloudUpload className="w-3 h-3 text-sky-700" />
+                          )}
+                          <span>{cloudSyncedIds.has(clip.id) ? 'بالهاتف' : 'للهاتف'}</span>
+                        </button>
 
                         <button
                           type="button"
@@ -1697,7 +2169,7 @@ export const TilawaWorkspace: React.FC = () => {
                       type="button"
                       disabled={busyStitchExport}
                       onClick={() => void handleStitchQueueToSingleOpus()}
-                      title="دمج السلسلة في ملف Opus 16kbps واحد"
+                      title="دمج السلسلة في ملف Opus 24kbps واحد"
                       className="h-6 px-2 rounded-md bg-emerald-700 hover:bg-emerald-800 text-white text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
                     >
                       {busyStitchExport ? (
@@ -1706,6 +2178,22 @@ export const TilawaWorkspace: React.FC = () => {
                         <Combine className="w-3 h-3" />
                       )}
                       <span>دمج Opus</span>
+                    </button>
+                  )}
+                  {ffmpegStatus.available && queueClips.length >= 1 && (
+                    <button
+                      type="button"
+                      disabled={busyCloudChain}
+                      onClick={() => void handleUploadChainToCloud()}
+                      title="دمج هذه السلسلة ورفعها مباشرةً لتطبيق الهاتف"
+                      className="h-6 px-2 rounded-md bg-sky-700 hover:bg-sky-800 text-white text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                    >
+                      {busyCloudChain ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <CloudUpload className="w-3 h-3" />
+                      )}
+                      <span>{queueClips.length >= 2 ? 'رفع مدمجة' : 'رفع للهاتف'}</span>
                     </button>
                   )}
                   <button
@@ -1878,8 +2366,10 @@ export const TilawaWorkspace: React.FC = () => {
                             onClick={(e) => {
                               e.stopPropagation();
                               setQueueIds((prev) => prev.filter((id) => id !== qClip.id));
-                              if (activeQueueIndex >= idx && activeQueueIndex > 0) {
+                              if (activeQueueIndex > idx) {
                                 setActiveQueueIndex((i) => Math.max(0, i - 1));
+                              } else if (activeQueueIndex === idx) {
+                                setActiveQueueIndex((i) => Math.min(i, Math.max(0, queueClips.length - 2)));
                               }
                             }}
                             className="p-0.5 rounded hover:bg-rose-50 text-stone-400 hover:text-rose-700 cursor-pointer"
@@ -2120,13 +2610,7 @@ export const TilawaWorkspace: React.FC = () => {
             <button
               type="button"
               disabled={!activeClip}
-              onClick={() => {
-                if (queueClips.length > 1 && activeQueueIndex > 0) {
-                  handleStartConnectedChain(queueClips, activeQueueIndex - 1);
-                } else if (mediaElRef.current) {
-                  mediaElRef.current.currentTime = activeTrimInfo.startSec;
-                }
-              }}
+              onClick={handlePrevClip}
               className="w-8 h-8 rounded-lg hover:bg-white/10 text-stone-300 inline-flex items-center justify-center cursor-pointer disabled:opacity-35"
               title="المقطع السابق"
             >
@@ -2150,23 +2634,7 @@ export const TilawaWorkspace: React.FC = () => {
             <button
               type="button"
               disabled={!activeClip}
-              onClick={() => {
-                const el = mediaElRef.current;
-                if (!el || !activeClip) return;
-                if (el.paused) {
-                  if (
-                    el.currentTime < activeTrimInfo.startSec ||
-                    (activeTrimInfo.endSec && el.currentTime >= activeTrimInfo.endSec - 0.1)
-                  ) {
-                    el.currentTime = activeTrimInfo.startSec;
-                  }
-                  setShouldAutoPlayOnLoad(true);
-                  void el.play().catch(() => {});
-                } else {
-                  setShouldAutoPlayOnLoad(false);
-                  el.pause();
-                }
-              }}
+              onClick={handleTogglePlayPause}
               className="w-10 h-10 rounded-full bg-amber-500 hover:bg-amber-400 text-stone-950 inline-flex items-center justify-center shadow cursor-pointer disabled:opacity-40"
             >
               {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 fill-current ml-0.5" />}
@@ -2192,11 +2660,7 @@ export const TilawaWorkspace: React.FC = () => {
             <button
               type="button"
               disabled={!activeClip || queueClips.length <= 1}
-              onClick={() => {
-                const nextIdx =
-                  activeQueueIndex + 1 < queueClips.length ? activeQueueIndex + 1 : 0;
-                handleStartConnectedChain(queueClips, nextIdx);
-              }}
+              onClick={handleNextClip}
               className="w-8 h-8 rounded-lg hover:bg-white/10 text-stone-300 inline-flex items-center justify-center cursor-pointer disabled:opacity-35"
               title="المقطع التالي"
             >
@@ -2288,27 +2752,95 @@ export const TilawaWorkspace: React.FC = () => {
           </div>
         </div>
       </aside>
+      </div>
+
+      {/* Full-Width Expanded Timeline Copy Below Everything (scroll down to view edge-to-edge) */}
+      {navMode === 'surahs' && activeSurahMeta && (
+        <div className="w-full shrink-0 border-t-2 border-[#D8CEBC] bg-[#F4EFE4] px-5 py-5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-extrabold text-stone-900">
+                الخط الزمني الموسَّع بكامل العرض — سورة {activeSurahMeta.name}
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-white border border-[#D8CEBC] text-[11px] font-bold text-stone-700">
+                {toArabicIndicDigits(activeSurahMeta.ayahCount)} آية
+              </span>
+            </div>
+            <span className="text-[11px] text-stone-500">
+              نسخة مطابقة عريضة بكامل الشاشة لتصفح المسارات والتفاصيل بدون تضييق
+            </span>
+          </div>
+          <TilawaTimeline
+            surahName={activeSurahMeta.name}
+            totalAyat={activeSurahMeta.ayahCount}
+            clips={activeSurahClips}
+            activeClipId={activeClip?.id || null}
+            queueIds={queueIds}
+            isPlaying={isPlaying}
+            onSelectClip={(clip) => {
+              setFocusedClipId(clip.id);
+              const idx = queueClips.findIndex((c) => c.id === clip.id);
+              if (idx !== -1) setActiveQueueIndex(idx);
+            }}
+            onPlayClip={handlePlaySingleClip}
+            onToggleQueue={handleToggleQueueClip}
+            onMoveClipTrack={handleMoveClipTrack}
+            onAddAtGap={(start, end, trackIdx) => {
+              setEditingClip(null);
+              setPrefillFile(null);
+              setPrefillTrack(trackIdx);
+              setPrefillRange({ ayahStart: start, ayahEnd: end });
+              setModalSourceMode('local');
+              setModalOpen(true);
+            }}
+          />
+        </div>
+      )}
 
       {/* Add/Edit Clip Modal */}
-      <TilawaClipModal
-        isOpen={modalOpen}
-        dataset={dataset}
-        existingClips={store.clips}
-        recentReciters={store.recentReciters}
-        initialSurahNumber={activeSurahNumber}
-        editingClip={editingClip}
-        prefillRange={prefillRange}
-        prefillTrack={prefillTrack}
-        prefillFile={prefillFile}
-        onClose={() => {
-          setModalOpen(false);
-          setEditingClip(null);
-          setPrefillRange(null);
-          setPrefillTrack(undefined);
-          setPrefillFile(null);
-        }}
-        onSave={(draft) => void handleSaveClipDraft(draft)}
-      />
+      {modalOpen && (
+        <Suspense fallback={null}>
+          <TilawaClipModal
+            isOpen={modalOpen}
+            dataset={dataset}
+            existingClips={store.clips}
+            recentReciters={store.recentReciters}
+            initialSurahNumber={activeSurahNumber}
+            initialSourceMode={modalSourceMode}
+            editingClip={editingClip}
+            prefillRange={prefillRange}
+            prefillTrack={prefillTrack}
+            prefillFile={prefillFile}
+            onClose={() => {
+              setModalOpen(false);
+              setEditingClip(null);
+              setPrefillRange(null);
+              setPrefillTrack(undefined);
+              setPrefillFile(null);
+            }}
+            onSave={(draft) => void handleSaveClipDraft(draft)}
+          />
+        </Suspense>
+      )}
+
+      {cloudModalOpen && (
+        <Suspense fallback={null}>
+          <TilawaCloudModal
+            isOpen={cloudModalOpen}
+            surahNumber={activeSurahNumber}
+            surahName={activeSurahMeta?.name || ''}
+            surahClips={activeSurahClips}
+            allClips={store.clips}
+            dataset={dataset}
+            onClose={() => setCloudModalOpen(false)}
+            onSyncStateUpdated={(configured, syncedIds) => {
+              setCloudConfigured(configured);
+              setCloudSyncedIds(syncedIds);
+            }}
+            onShowToast={showToast}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

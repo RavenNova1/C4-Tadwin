@@ -114,17 +114,17 @@ export const TilawaTimeline: React.FC<TilawaTimelineProps> = ({
       const rect = vp.getBoundingClientRect();
       const viewW = vp.clientWidth || rect.width;
       const oldTotalW = vp.scrollWidth || viewW;
-      // Offset from RTL right edge (0 at right edge, + toward left)
-      const offsetFromRight =
+      // Offset from LTR left edge (0 at left edge, + toward right)
+      const offsetFromLeft =
         clientXAnchor !== undefined
-          ? Math.min(viewW, Math.max(0, rect.right - clientXAnchor))
+          ? Math.min(viewW, Math.max(0, clientXAnchor - rect.left))
           : viewW / 2;
 
-      // In RTL Chromium scrollLeft is <= 0 (0 at far right, negative going left)
-      const currentScrollDistFromRight = Math.max(0, Math.abs(vp.scrollLeft));
-      const contentRatioFromRight = Math.min(
+      // In LTR scrollLeft is >= 0 (0 at far left, increasing toward right)
+      const currentScrollDistFromLeft = Math.max(0, vp.scrollLeft);
+      const contentRatioFromLeft = Math.min(
         1,
-        Math.max(0, (currentScrollDistFromRight + offsetFromRight) / oldTotalW)
+        Math.max(0, (currentScrollDistFromLeft + offsetFromLeft) / oldTotalW)
       );
 
       setZoomScale(nextZoom);
@@ -133,11 +133,11 @@ export const TilawaTimeline: React.FC<TilawaTimelineProps> = ({
         const el = scrollViewportRef.current;
         if (!el) return;
         const newTotalW = el.scrollWidth || el.clientWidth * nextZoom;
-        const newDistFromRight = Math.max(
+        const newDistFromLeft = Math.max(
           0,
-          Math.min(newTotalW - el.clientWidth, contentRatioFromRight * newTotalW - offsetFromRight)
+          Math.min(newTotalW - el.clientWidth, contentRatioFromLeft * newTotalW - offsetFromLeft)
         );
-        el.scrollLeft = -newDistFromRight;
+        el.scrollLeft = newDistFromLeft;
       });
     },
     []
@@ -161,18 +161,27 @@ export const TilawaTimeline: React.FC<TilawaTimelineProps> = ({
     if (totalW <= viewW) return;
 
     const midRatio = ((active.ayahStart + active.ayahEnd) / 2 - 1) / Math.max(1, totalAyat);
-    const targetDistFromRight = midRatio * totalW - viewW / 2;
-    const clampedDist = Math.max(0, Math.min(totalW - viewW, targetDistFromRight));
-    el.scrollTo({ left: -clampedDist, behavior: 'smooth' });
+    const targetDistFromLeft = midRatio * totalW - viewW / 2;
+    const clampedDist = Math.max(0, Math.min(totalW - viewW, targetDistFromLeft));
+    el.scrollTo({ left: clampedDist, behavior: 'smooth' });
   }, [activeClipId, clips, totalAyat, zoomScale]);
 
-  const handleWheelZoom = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (e.ctrlKey || e.metaKey) {
-      e.preventDefault();
-      const delta = e.deltaY < 0 ? 0.5 : -0.5;
-      applyZoom(zoomScale + delta, e.clientX);
-    }
-  };
+  const zoomCtrlRef = useRef({ zoomScale, applyZoom });
+  zoomCtrlRef.current = { zoomScale, applyZoom };
+
+  useEffect(() => {
+    const el = scrollViewportRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        const delta = e.deltaY < 0 ? 0.5 : -0.5;
+        zoomCtrlRef.current.applyZoom(zoomCtrlRef.current.zoomScale + delta, e.clientX);
+      }
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
 
   return (
     <div
@@ -272,10 +281,10 @@ export const TilawaTimeline: React.FC<TilawaTimelineProps> = ({
           ))}
         </div>
 
-        {/* Scrollable Zoomable Viewport */}
+        {/* Scrollable Zoomable Viewport (LTR: Ayah 1 on left -> higher Ayat toward right) */}
         <div
           ref={scrollViewportRef}
-          onWheel={handleWheelZoom}
+          dir="ltr"
           onMouseDown={(e) => {
             if (zoomScale <= 1) return;
             const target = e.target as HTMLElement | null;
@@ -323,12 +332,12 @@ export const TilawaTimeline: React.FC<TilawaTimelineProps> = ({
                   <span
                     key={tickNum}
                     style={{
-                      right: `${pct}%`,
+                      left: `${pct}%`,
                       transform: isFirst
                         ? 'translateX(0%)'
                         : isLast
-                          ? 'translateX(100%)'
-                          : 'translateX(50%)',
+                          ? 'translateX(-100%)'
+                          : 'translateX(-50%)',
                     }}
                     className="absolute top-1 whitespace-nowrap px-1 pointer-events-none"
                   >
@@ -381,8 +390,8 @@ export const TilawaTimeline: React.FC<TilawaTimelineProps> = ({
                       return (
                         <div
                           key={tickNum}
-                          style={{ right: `${pct}%` }}
-                          className="pointer-events-none absolute top-0 bottom-0 w-px border-r border-dashed border-stone-300/65"
+                          style={{ left: `${pct}%` }}
+                          className="pointer-events-none absolute top-0 bottom-0 w-px border-l border-dashed border-stone-300/65"
                         />
                       );
                     })}
@@ -430,12 +439,13 @@ export const TilawaTimeline: React.FC<TilawaTimelineProps> = ({
                             onDoubleClick={() => onPlayClip(clip)}
                             title={`${clip.reciter || 'قارئ'} (${clip.ayahStart}–${clip.ayahEnd})${trimText}\nانقر للمعاينة • انقر مرتين للتشغيل • اسحب لنقل المسار`}
                             style={{
-                              right: `${startPct}%`,
+                              left: `${startPct}%`,
                               width: `${widthPct}%`,
                               minWidth: '30px',
                               top: '5px',
                               bottom: '5px',
                             }}
+                            dir="rtl"
                             className={`group absolute rounded-md border px-1.5 flex items-center justify-between gap-1 text-[11px] font-bold transition-all cursor-grab active:cursor-grabbing overflow-hidden ${
                               palette.barBg
                             } ${palette.barBorder} ${palette.barText} ${
@@ -469,7 +479,7 @@ export const TilawaTimeline: React.FC<TilawaTimelineProps> = ({
                               >
                                 {chainPos !== undefined ? toArabicIndicDigits(chainPos) : '+'}
                               </button>
-                              <span className="truncate leading-none">
+                              <span className="truncate leading-[1.55] py-0.5">
                                 {clip.ayahStart === clip.ayahEnd
                                   ? `${clip.ayahStart}`
                                   : `${clip.ayahStart}–${clip.ayahEnd}`}{' '}

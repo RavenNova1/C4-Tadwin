@@ -35,12 +35,15 @@ export { isElectron };
 export const vaultService = {
   async getStatus(): Promise<VaultStatusResponse> {
     const res = await fetch(API_ENDPOINTS.vault.status);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return (await res.json()) as VaultStatusResponse;
   },
 
   async listMasail(options?: { summary?: boolean }): Promise<Masala[]> {
     const res = await fetch(API_ENDPOINTS.vault.masail(options?.summary));
-    return (await res.json()) as Masala[];
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    return Array.isArray(data) ? (data as Masala[]) : [];
   },
 
   async getMasala(id: string): Promise<Masala> {
@@ -108,7 +111,11 @@ export const vaultService = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(folders),
     });
-    return (await res.json()) as SaveFoldersResponse;
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data) {
+      return { success: false } as unknown as SaveFoldersResponse;
+    }
+    return data as SaveFoldersResponse;
   },
 
   async getSettings(): Promise<AppSettings> {
@@ -118,6 +125,7 @@ export const vaultService = {
 
   async getSettingsWithMeta(): Promise<{ settings: AppSettings; hasPersistedSettings: boolean }> {
     const res = await fetch(API_ENDPOINTS.vault.settings, { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const hasPersistedSettings = res.headers.get('X-Settings-Persisted') === '1';
     const settings = (await res.json()) as AppSettings;
     return { settings, hasPersistedSettings };
@@ -133,7 +141,11 @@ export const vaultService = {
       body: JSON.stringify(settings),
       keepalive: options?.keepalive ?? true,
     });
-    return (await res.json()) as SaveSettingsResponse;
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data) {
+      return { success: false } as unknown as SaveSettingsResponse;
+    }
+    return data as SaveSettingsResponse;
   },
 
   flushSettingsKeepalive(settings: AppSettings): void {

@@ -29,6 +29,7 @@ import {
   collectVisibleBlocks,
   copyBlockNodeToClipboard,
   deleteBlockAtPos,
+  deleteBlockRangeAtPositions,
   duplicateBlockAtPos,
   getBlockArabicLabel,
   insertCitationInsideToggleBody,
@@ -38,9 +39,11 @@ import {
   moveBlockIntoToggleAtPos,
   moveBlockToTopLevelSlot,
   moveBlockWithinContainerAtPos,
+  resolveSelectedSiblingBlockRange,
   selectBlockAtPos,
   turnBlockIntoAtPos,
   wrapBlockInToggleAtPos,
+  wrapBlockRangeInToggleAtPositions,
 } from '../../utils/blockEditorHelpers';
 import { useEditorWorkspace, masalaQuickPeekCache } from './EditorWorkspaceContext';
 import { findCrossMasalaToggleMatches } from '../../utils/sectionTransclusionHelpers';
@@ -123,6 +126,7 @@ export const NotionBlockOverlay: React.FC<NotionBlockOverlayProps> = ({
   const { currentMasalaId, masail } = useEditorWorkspace();
   const [hovered, setHovered] = useState<HoveredBlockState | null>(null);
   const [menuOpenPos, setMenuOpenPos] = useState<number | null>(null);
+  const [multiSelectedPositions, setMultiSelectedPositions] = useState<number[]>([]);
   const [selectedBlockHighlight, setSelectedBlockHighlight] = useState<{
     pos: number;
     topPx: number;
@@ -156,11 +160,13 @@ export const NotionBlockOverlay: React.FC<NotionBlockOverlayProps> = ({
       if (target?.closest?.('[data-notion-block-gutter="true"]')) return;
       setMenuOpenPos(null);
       setSelectedBlockHighlight(null);
+      setMultiSelectedPositions([]);
     };
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setMenuOpenPos(null);
         setSelectedBlockHighlight(null);
+        setMultiSelectedPositions([]);
       }
     };
     window.addEventListener('mousedown', handleOutside);
@@ -193,6 +199,7 @@ export const NotionBlockOverlay: React.FC<NotionBlockOverlayProps> = ({
       setHovered(null);
       setMenuOpenPos(null);
       setSelectedBlockHighlight(null);
+      setMultiSelectedPositions([]);
       setDragState(null);
       dragLiveRef.current = null;
     }
@@ -514,17 +521,39 @@ export const NotionBlockOverlay: React.FC<NotionBlockOverlayProps> = ({
       } else {
         const opening = menuOpenPos !== startBlock.pos;
         if (opening) {
-          selectBlockAtPos(editor, startBlock.pos);
-          setSelectedBlockHighlight({
-            pos: startBlock.pos,
-            topPx: startBlock.topPx,
-            heightPx: startBlock.heightPx,
-            rightPx: startBlock.rightPx,
-          });
-          setMenuOpenPos(startBlock.pos);
+          const multiSel = resolveSelectedSiblingBlockRange(
+            editor.state.doc,
+            editor.state.selection,
+            startBlock.pos
+          );
+          if (multiSel && multiSel.count > 1) {
+            const metrics = measureBlockMetrics();
+            const matched = metrics.filter((m) => multiSel.blockPositions.includes(m.pos));
+            const firstM = matched[0] || startBlock;
+            const lastM = matched[matched.length - 1] || startBlock;
+            setMultiSelectedPositions(multiSel.blockPositions);
+            setSelectedBlockHighlight({
+              pos: firstM.pos,
+              topPx: firstM.topPx,
+              heightPx: Math.max(startBlock.heightPx, lastM.bottomPx - firstM.topPx),
+              rightPx: startBlock.rightPx,
+            });
+            setMenuOpenPos(startBlock.pos);
+          } else {
+            setMultiSelectedPositions([]);
+            selectBlockAtPos(editor, startBlock.pos);
+            setSelectedBlockHighlight({
+              pos: startBlock.pos,
+              topPx: startBlock.topPx,
+              heightPx: startBlock.heightPx,
+              rightPx: startBlock.rightPx,
+            });
+            setMenuOpenPos(startBlock.pos);
+          }
         } else {
           setMenuOpenPos(null);
           setSelectedBlockHighlight(null);
+          setMultiSelectedPositions([]);
         }
       }
     };
@@ -614,7 +643,10 @@ export const NotionBlockOverlay: React.FC<NotionBlockOverlayProps> = ({
           className={`absolute z-20 flex items-center gap-0.5 select-none transition-opacity duration-150 ${
             alwaysVisible ? 'opacity-80 hover:opacity-100' : 'opacity-35 hover:opacity-95'
           }`}
-          onMouseDown={(e) => e.stopPropagation()}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
         >
           <button
             type="button"
@@ -676,14 +708,20 @@ export const NotionBlockOverlay: React.FC<NotionBlockOverlayProps> = ({
             top: `${menuTopClamped}px`,
             right: `${activeBlock.rightPx + 36}px`,
           }}
-          onMouseDown={(e) => e.stopPropagation()}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
           className="absolute z-40 w-44 rounded-xl bg-[#FFFEFC]/95 backdrop-blur-md border border-stone-200/80 shadow-[0_10px_28px_rgba(28,25,23,0.10)] p-1 text-right select-none"
         >
           {/* Subtle Header + Quick Reorder Arrows */}
           <div className="flex items-center justify-between px-2 py-1 border-b border-stone-100/90 mb-0.5">
             <span className="text-[10.5px] font-semibold text-stone-400 truncate">
-              {getBlockArabicLabel(activeBlock.nodeType, activeBlock.attrs)}
+              {multiSelectedPositions.length > 1
+                ? `تحديد متعدد (${multiSelectedPositions.length} كتل)`
+                : getBlockArabicLabel(activeBlock.nodeType, activeBlock.attrs)}
             </span>
+            {multiSelectedPositions.length <= 1 && (
             <div className="flex items-center gap-0.5">
               <button
                 type="button"
@@ -720,10 +758,11 @@ export const NotionBlockOverlay: React.FC<NotionBlockOverlayProps> = ({
                 <ArrowDown size={12} />
               </button>
             </div>
+            )}
           </div>
 
           {/* Slim Action Rows */}
-          {isTextConvertibleBlock(activeBlock.nodeType) && (
+          {multiSelectedPositions.length <= 1 && isTextConvertibleBlock(activeBlock.nodeType) && (
             <div
               className="relative"
               onMouseEnter={() => setTurnMenuOpen(true)}
@@ -767,23 +806,33 @@ export const NotionBlockOverlay: React.FC<NotionBlockOverlayProps> = ({
             </div>
           )}
 
-          {activeBlock.nodeType !== 'toggle' && (
+          {(multiSelectedPositions.length > 1 || activeBlock.nodeType !== 'toggle') && (
             <button
               type="button"
               data-testid="notion-block-wrap-toggle-btn"
               onClick={() => {
-                wrapBlockInToggleAtPos(editor, activeBlock.pos);
+                if (multiSelectedPositions.length > 1) {
+                  wrapBlockRangeInToggleAtPositions(editor, multiSelectedPositions);
+                } else {
+                  wrapBlockInToggleAtPos(editor, activeBlock.pos);
+                }
                 setMenuOpenPos(null);
+                setSelectedBlockHighlight(null);
+                setMultiSelectedPositions([]);
                 setHovered(null);
               }}
               className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs font-medium text-stone-700 hover:bg-stone-100/85 transition-colors cursor-pointer"
             >
               <ChevronRight size={13} className="text-amber-600/85" />
-              <span>وضع داخل قائمة مطوية</span>
+              <span>
+                {multiSelectedPositions.length > 1
+                  ? `وضع الكل داخل مطوية (${multiSelectedPositions.length})`
+                  : 'وضع داخل قائمة مطوية'}
+              </span>
             </button>
           )}
 
-          {activeBlock.depth > 0 && (
+          {multiSelectedPositions.length <= 1 && activeBlock.depth > 0 && (
             <button
               type="button"
               data-testid="notion-block-lift-toggle-btn"
@@ -799,6 +848,8 @@ export const NotionBlockOverlay: React.FC<NotionBlockOverlayProps> = ({
             </button>
           )}
 
+          {multiSelectedPositions.length <= 1 && (
+          <>
           <button
             type="button"
             data-testid="notion-block-copy-btn"
@@ -861,19 +912,31 @@ export const NotionBlockOverlay: React.FC<NotionBlockOverlayProps> = ({
             <Copy size={13} className="text-stone-500" />
             <span>تكرار</span>
           </button>
+          </>
+          )}
 
           <button
             type="button"
             data-testid="notion-block-delete-btn"
             onClick={() => {
-              deleteBlockAtPos(editor, activeBlock.pos);
+              if (multiSelectedPositions.length > 1) {
+                deleteBlockRangeAtPositions(editor, multiSelectedPositions);
+              } else {
+                deleteBlockAtPos(editor, activeBlock.pos);
+              }
               setMenuOpenPos(null);
+              setSelectedBlockHighlight(null);
+              setMultiSelectedPositions([]);
               setHovered(null);
             }}
             className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs font-medium text-rose-600 hover:bg-rose-50/90 transition-colors cursor-pointer"
           >
             <Trash2 size={13} />
-            <span>حذف</span>
+            <span>
+              {multiSelectedPositions.length > 1
+                ? `حذف المحدد (${multiSelectedPositions.length})`
+                : 'حذف'}
+            </span>
           </button>
         </div>
       )}

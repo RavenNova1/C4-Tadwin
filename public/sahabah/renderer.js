@@ -93,8 +93,9 @@
         continue;
       }
 
-      const hasDash = line.includes('-');
-      const parts = line.split('|').map((s) => s.replace(/-/g, '').trim()).filter(Boolean);
+      const isFemale = line.endsWith('-');
+      const cleanLine = isFemale ? line.slice(0, -1).trim() : line;
+      const parts = cleanLine.split('|').map((s) => s.trim()).filter(Boolean);
       if (parts.length === 0) continue;
       
       const display = parts[0];
@@ -102,7 +103,7 @@
       if (!key || seenKeys.has(key)) continue;
       
       seenKeys.add(key);
-      members.push({ display, answers: parts.slice(), isFemale: hasDash });
+      members.push({ display, answers: parts.slice(), isFemale });
     }
     return members;
   }

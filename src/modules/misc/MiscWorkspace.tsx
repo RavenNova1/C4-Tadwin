@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarDays, FileText, PenTool, Settings, X } from 'lucide-react';
 import { hubApi } from '../../services/hubApi';
 import {
@@ -14,10 +14,18 @@ import {
   MiscSubTab,
   sanitizeMiscStore,
 } from '../../utils/miscHelpers';
-import { MiscCalendarView } from './MiscCalendarView';
-import { MiscDrawingView } from './MiscDrawingView';
-import { MiscScratchpadView } from './MiscScratchpadView';
-import { MiscSettingsView } from './MiscSettingsView';
+const MiscCalendarView = lazy(() =>
+  import('./MiscCalendarView').then((m) => ({ default: m.MiscCalendarView }))
+);
+const MiscDrawingView = lazy(() =>
+  import('./MiscDrawingView').then((m) => ({ default: m.MiscDrawingView }))
+);
+const MiscScratchpadView = lazy(() =>
+  import('./MiscScratchpadView').then((m) => ({ default: m.MiscScratchpadView }))
+);
+const MiscSettingsView = lazy(() =>
+  import('./MiscSettingsView').then((m) => ({ default: m.MiscSettingsView }))
+);
 
 const MISC_CACHE_KEY = 'aljami_misc_cache_v2';
 
@@ -39,8 +47,28 @@ export const MiscWorkspace: React.FC = () => {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const pendingSavePayloadRef = useRef<Record<string, unknown> | null>(null);
+  const userPickedSubTabRef = useRef(false);
 
-  const todayIso = useMemo(() => getTodayLocalIso(), []);
+  const selectSubTab = useCallback((next: MiscSubTab) => {
+    userPickedSubTabRef.current = true;
+    setSubTab(next);
+  }, []);
+
+  const [todayIso, setTodayIso] = useState<string>(() => getTodayLocalIso());
+  useEffect(() => {
+    const syncToday = () => {
+      const latest = getTodayLocalIso();
+      setTodayIso((prev) => (prev === latest ? prev : latest));
+    };
+    const id = window.setInterval(syncToday, 60_000);
+    window.addEventListener('focus', syncToday);
+    document.addEventListener('visibilitychange', syncToday);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('focus', syncToday);
+      document.removeEventListener('visibilitychange', syncToday);
+    };
+  }, []);
 
   const showToast = useCallback((text?: string) => {
     if (!text) return;
@@ -59,7 +87,9 @@ export const MiscWorkspace: React.FC = () => {
         if (cancelled) return;
         const clean = sanitizeMiscStore(raw);
         setStore(clean);
-        setSubTab(clean.settings.defaultSubTab);
+        if (!userPickedSubTabRef.current) {
+          setSubTab(clean.settings.defaultSubTab);
+        }
         try {
           window.localStorage.setItem(
             MISC_CACHE_KEY,
@@ -107,7 +137,7 @@ export const MiscWorkspace: React.FC = () => {
   );
 
   useEffect(() => {
-    return () => {
+    const flushPending = () => {
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
@@ -122,6 +152,13 @@ export const MiscWorkspace: React.FC = () => {
         }
         void hubApi.saveMiscData(payload as unknown as MiscStoreData).catch(() => undefined);
       }
+    };
+    window.addEventListener('pagehide', flushPending);
+    window.addEventListener('beforeunload', flushPending);
+    return () => {
+      window.removeEventListener('pagehide', flushPending);
+      window.removeEventListener('beforeunload', flushPending);
+      flushPending();
     };
   }, []);
 
@@ -216,7 +253,7 @@ export const MiscWorkspace: React.FC = () => {
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => setSubTab('calendar')}
+            onClick={() => selectSubTab('calendar')}
             className={`h-8 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 border transition cursor-pointer ${
               subTab === 'calendar'
                 ? 'bg-stone-900 text-white border-stone-900 shadow-xs'
@@ -229,7 +266,7 @@ export const MiscWorkspace: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => setSubTab('scratchpad')}
+            onClick={() => selectSubTab('scratchpad')}
             className={`h-8 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 border transition cursor-pointer ${
               subTab === 'scratchpad'
                 ? 'bg-stone-900 text-white border-stone-900 shadow-xs'
@@ -242,7 +279,7 @@ export const MiscWorkspace: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => setSubTab('drawing')}
+            onClick={() => selectSubTab('drawing')}
             className={`h-8 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 border transition cursor-pointer ${
               subTab === 'drawing'
                 ? 'bg-stone-900 text-white border-stone-900 shadow-xs'
@@ -255,7 +292,7 @@ export const MiscWorkspace: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => setSubTab('settings')}
+            onClick={() => selectSubTab('settings')}
             className={`h-8 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 border transition cursor-pointer ${
               subTab === 'settings'
                 ? 'bg-stone-900 text-white border-stone-900 shadow-xs'
@@ -288,46 +325,48 @@ export const MiscWorkspace: React.FC = () => {
 
       {/* Active Mini-App Body */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
-        {subTab === 'calendar' && (
-          <MiscCalendarView
-            events={store.events}
-            categories={store.categories}
-            settings={store.settings}
-            todayIso={todayIso}
-            onChangeEvents={handleChangeEvents}
-            onUpdateSettings={handleUpdateSettings}
-          />
-        )}
+        <Suspense fallback={null}>
+          {subTab === 'calendar' && (
+            <MiscCalendarView
+              events={store.events}
+              categories={store.categories}
+              settings={store.settings}
+              todayIso={todayIso}
+              onChangeEvents={handleChangeEvents}
+              onUpdateSettings={handleUpdateSettings}
+            />
+          )}
 
-        {subTab === 'scratchpad' && (
-          <MiscScratchpadView
-            pads={store.pads}
-            activePadId={store.activePadId}
-            settings={store.settings}
-            onChangePads={handleChangePads}
-            onSelectPad={handleSelectPad}
-          />
-        )}
+          {subTab === 'scratchpad' && (
+            <MiscScratchpadView
+              pads={store.pads}
+              activePadId={store.activePadId}
+              settings={store.settings}
+              onChangePads={handleChangePads}
+              onSelectPad={handleSelectPad}
+            />
+          )}
 
-        {subTab === 'drawing' && (
-          <MiscDrawingView
-            drawings={store.drawings}
-            activeDrawingId={store.activeDrawingId}
-            settings={store.settings}
-            onChangeDrawings={handleChangeDrawings}
-            onSelectDrawing={handleSelectDrawing}
-          />
-        )}
+          {subTab === 'drawing' && (
+            <MiscDrawingView
+              drawings={store.drawings}
+              activeDrawingId={store.activeDrawingId}
+              settings={store.settings}
+              onChangeDrawings={handleChangeDrawings}
+              onSelectDrawing={handleSelectDrawing}
+            />
+          )}
 
-        {subTab === 'settings' && (
-          <MiscSettingsView
-            store={store}
-            onUpdateSettings={handleUpdateSettings}
-            onChangeCategories={handleChangeCategories}
-            onImportStore={handleImportStore}
-            onResetSettings={handleResetSettings}
-          />
-        )}
+          {subTab === 'settings' && (
+            <MiscSettingsView
+              store={store}
+              onUpdateSettings={handleUpdateSettings}
+              onChangeCategories={handleChangeCategories}
+              onImportStore={handleImportStore}
+              onResetSettings={handleResetSettings}
+            />
+          )}
+        </Suspense>
       </div>
     </div>
   );

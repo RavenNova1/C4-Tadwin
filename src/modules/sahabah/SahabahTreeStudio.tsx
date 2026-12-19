@@ -1151,9 +1151,10 @@ export const SahabahTreeStudio: React.FC = () => {
       let added = 0;
       for (const t of parsed.trees) {
         if (!t || !t.title || !Array.isArray(t.nodes)) continue;
+        const normalizedEdges = Array.isArray(t.edges) ? t.edges : [];
         const safeTree: SahabahTree = existingIds.has(t.id)
-          ? { ...t, id: createTreeId('tree') }
-          : t;
+          ? { ...t, id: createTreeId('tree'), edges: normalizedEdges }
+          : { ...t, edges: normalizedEdges };
         merged.push(safeTree);
         added++;
       }
@@ -1469,7 +1470,7 @@ export const SahabahTreeStudio: React.FC = () => {
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <span className="text-xs font-bold leading-snug line-clamp-2">{tree.title}</span>
+                      <span className="text-xs font-bold leading-[1.65] py-0.5 line-clamp-2">{tree.title}</span>
                       {tree.stats && tree.stats.bestScore > 0 && (
                         <span
                           className={`shrink-0 px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
@@ -1565,7 +1566,7 @@ export const SahabahTreeStudio: React.FC = () => {
                 </button>
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
-                    <h2 className="text-sm sm:text-base font-bold text-[#123832] truncate">{activeTree.title}</h2>
+                    <h2 className="text-sm sm:text-base font-bold text-[#123832] truncate leading-[1.65] py-0.5">{activeTree.title}</h2>
                     <button
                       type="button"
                       onClick={openEditTreeModal}
@@ -1610,7 +1611,7 @@ export const SahabahTreeStudio: React.FC = () => {
                     )}
                   </div>
                   {activeTree.description && (
-                    <p className="text-[11px] text-[#52685f] truncate max-w-xl">
+                    <p className="text-[11px] text-[#52685f] truncate leading-[1.6] py-0.5 max-w-xl">
                       {activeTree.description}
                     </p>
                   )}
@@ -2648,17 +2649,17 @@ export const SahabahTreeStudio: React.FC = () => {
                               </div>
                             ) : (
                               <>
-                                <div className="text-[13.5px] font-extrabold text-[#123832] leading-snug line-clamp-2">
+                                <div className="text-[14px] font-bold text-[#123832] leading-[1.7] py-0.5">
                                   {node.name}
                                 </div>
-                                <div className="mt-1 flex items-center justify-center gap-1.5 min-w-0">
+                                <div className="mt-0.5 flex items-center justify-center gap-1.5 min-w-0">
                                   <span
-                                    className={`shrink-0 px-1.5 py-0.2 rounded-full text-[9.5px] font-bold ${accent.badgeBg}`}
+                                    className={`shrink-0 px-1.5 py-0.5 rounded-full text-[9.5px] font-bold leading-[1.4] ${accent.badgeBg}`}
                                   >
                                     {getRoleLabelArabic(node.role)}
                                   </span>
                                   {node.note && (
-                                    <span className="text-[10px] text-[#52685f] truncate">
+                                    <span className="text-[10.5px] text-[#52685f] truncate leading-[1.65] py-0.5">
                                       {node.note}
                                     </span>
                                   )}

@@ -284,6 +284,7 @@ const AdvancedMediaTray: React.FC<SharedMediaControlProps> = ({
   const bounds = resolveSegmentLoopBounds(loopStart, loopEnd, duration);
 
   const commitStart = (raw: string) => {
+    if (!isEditable) return;
     setStartInput(raw);
     setAbFeedback(null);
     if (!raw.trim()) {
@@ -297,6 +298,7 @@ const AdvancedMediaTray: React.FC<SharedMediaControlProps> = ({
   };
 
   const commitEnd = (raw: string) => {
+    if (!isEditable) return;
     setEndInput(raw);
     setAbFeedback(null);
     if (!raw.trim()) {
@@ -310,6 +312,7 @@ const AdvancedMediaTray: React.FC<SharedMediaControlProps> = ({
   };
 
   const setAFromCurrent = () => {
+    if (!isEditable) return;
     const el = mediaRef.current;
     const t = el ? Math.round(el.currentTime * 10) / 10 : Math.round(currentTime * 10) / 10;
     setAbFeedback(null);
@@ -318,6 +321,7 @@ const AdvancedMediaTray: React.FC<SharedMediaControlProps> = ({
   };
 
   const setBFromCurrent = () => {
+    if (!isEditable) return;
     const el = mediaRef.current;
     const t = el ? Math.round(el.currentTime * 10) / 10 : Math.round(currentTime * 10) / 10;
     setAbFeedback(null);
@@ -337,6 +341,7 @@ const AdvancedMediaTray: React.FC<SharedMediaControlProps> = ({
   };
 
   const toggleSegmentLoop = () => {
+    if (!isEditable) return;
     setAbFeedback(null);
     if (segmentLoopEnabled) {
       updateAttributes({ segmentLoopEnabled: false });
@@ -731,6 +736,7 @@ const AudioBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
   };
 
   const toggleFullLoop = () => {
+    if (!isEditable) return;
     const next = !loop;
     updateAttributes({
       loop: next,
@@ -1269,6 +1275,7 @@ const VideoBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
   };
 
   const toggleFullLoop = () => {
+    if (!isEditable) return;
     const next = !loop;
     updateAttributes({
       loop: next,

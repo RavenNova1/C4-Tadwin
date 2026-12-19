@@ -381,7 +381,7 @@ export const ChaptersRoadmap: React.FC<ChaptersRoadmapProps> = ({
 
   // Quick insertion of a Chapter / Sub-chapter
   const handleInsertChapter = (level: number, customTitle?: string) => {
-    if (!editor) return;
+    if (!editor || editor.isDestroyed || !editor.isEditable) return;
 
     let defaultTitle = customTitle?.trim();
     if (!defaultTitle) {

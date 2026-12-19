@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -38,17 +38,23 @@ export const BacklinksPanel: React.FC<BacklinksPanelProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [linkingSourceId, setLinkingSourceId] = useState<string | null>(null);
   const [recentlyLinkedId, setRecentlyLinkedId] = useState<string | null>(null);
+  const backlinksReqSeqRef = useRef(0);
 
   const loadBacklinks = useCallback(async () => {
     if (!masalaId) return;
+    const reqId = ++backlinksReqSeqRef.current;
     setIsLoading(true);
     try {
       const res = await vaultService.getBacklinks(masalaId);
-      setData(res);
+      if (reqId === backlinksReqSeqRef.current) {
+        setData(res);
+      }
     } catch {
       // Keep previous data silently
     } finally {
-      setIsLoading(false);
+      if (reqId === backlinksReqSeqRef.current) {
+        setIsLoading(false);
+      }
     }
   }, [masalaId]);
 

@@ -32,7 +32,7 @@ fn default_endpoint_for_provider(provider: &str) -> &'static str {
     match provider {
         "ollama" => "http://127.0.0.1:11434",
         "gemini" => "https://generativelanguage.googleapis.com/v1beta",
-        "openai_compatible" => "https://api.openai.com/v1",
+        "custom_openai" | "openai_compatible" => "https://api.openai.com/v1",
         _ => "http://127.0.0.1:1234/v1",
     }
 }
@@ -196,7 +196,25 @@ fn merge_ai_override(saved: &Value, overrides: Option<&Value>, header_key: Optio
         }
     }
     let cleaned = sanitize_ai_settings_json(Some(&Value::Object(map)), None);
-    cleaned.as_object().cloned().unwrap_or_default()
+    let mut out_map = cleaned.as_object().cloned().unwrap_or_default();
+    let provider_now = out_map
+        .get("provider")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let key_now = out_map
+        .get("apiKey")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if provider_now == "gemini" && key_now.is_empty() {
+        if let Ok(env_key) = std::env::var("GEMINI_API_KEY") {
+            let trimmed = env_key.trim().to_string();
+            if !trimmed.is_empty() {
+                out_map.insert("apiKey".to_string(), Value::String(trimmed));
+            }
+        }
+    }
+    out_map
 }
 
 fn str_field<'a>(map: &'a Map<String, Value>, key: &str) -> &'a str {
@@ -225,7 +243,11 @@ async fn fetch_models_from_provider(
     );
 
     let url = match provider {
-        "ollama" => format!("{}/api/tags", trim_trailing_slashes(endpoint)),
+        "ollama" => {
+            let base = trim_trailing_slashes(endpoint);
+            let root = base.strip_suffix("/v1").unwrap_or(base);
+            format!("{root}/api/tags")
+        }
         "gemini" => {
             if api_key.trim().is_empty() {
                 return Err("مفتاح Google Gemini API مطلوب لجلب النماذج.".to_string());
@@ -589,18 +611,50 @@ fn partial_tag_suffix_len(s: &str, tag: &str) -> usize {
     0
 }
 
+fn extract_gemini_text_from_value(json_val: &Value) -> String {
+    let mut out = String::new();
+    if let Some(parts) = json_val
+        .get("candidates")
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("content"))
+        .and_then(|c| c.get("parts"))
+        .and_then(|p| p.as_array())
+    {
+        for p in parts {
+            if let Some(t) = p.get("text").and_then(|v| v.as_str()) {
+                out.push_str(t);
+            }
+        }
+    }
+    out
+}
+
 fn extract_sse_deltas(provider: &str, json_val: &Value) -> (Option<String>, Option<String>) {
     if provider == "gemini" {
-        let text = json_val
+        let mut thinking_buf = String::new();
+        let mut content_buf = String::new();
+        if let Some(parts) = json_val
             .get("candidates")
             .and_then(|c| c.get(0))
             .and_then(|c| c.get("content"))
             .and_then(|c| c.get("parts"))
-            .and_then(|p| p.get(0))
-            .and_then(|p| p.get("text"))
-            .and_then(|t| t.as_str())
-            .map(|s| s.to_string());
-        return (None, text);
+            .and_then(|p| p.as_array())
+        {
+            for p in parts {
+                let Some(txt) = p.get("text").and_then(|t| t.as_str()) else {
+                    continue;
+                };
+                if p.get("thought").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    thinking_buf.push_str(txt);
+                } else {
+                    content_buf.push_str(txt);
+                }
+            }
+        }
+        return (
+            if thinking_buf.is_empty() { None } else { Some(thinking_buf) },
+            if content_buf.is_empty() { None } else { Some(content_buf) },
+        );
     }
 
     let delta = json_val
@@ -736,7 +790,9 @@ async fn ai_chat_stream(
             )
         } else {
             let url = if provider == "ollama" {
-                format!("{}/v1/chat/completions", trim_trailing_slashes(&endpoint))
+                let base = trim_trailing_slashes(&endpoint);
+                let root = base.strip_suffix("/v1").unwrap_or(base);
+                format!("{root}/v1/chat/completions")
             } else {
                 build_openai_chat_url(&endpoint)
             };
@@ -747,7 +803,7 @@ async fn ai_chat_stream(
                 "max_tokens": max_tokens,
                 "stream": true
             });
-            if fast_mode {
+            if fast_mode && (provider == "lmstudio" || provider == "ollama") {
                 payload["reasoning_effort"] = json!("none");
                 payload["chat_template_kwargs"] = json!({ "enable_thinking": false });
             }
@@ -919,8 +975,12 @@ async fn ai_chat(
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
     let saved = load_saved_ai_settings(&state);
-    let header_key = headers.get("x-aljami-ai-key").and_then(|v| v.to_str().ok());
-    let cfg = merge_ai_override(&saved, body.get("settings"), header_key);
+    let header_key = headers
+        .get("x-ai-api-key")
+        .or_else(|| headers.get("x-aljami-ai-key"))
+        .and_then(|v| v.to_str().ok());
+    let override_val = body.get("aiConfig").or_else(|| body.get("settings"));
+    let cfg = merge_ai_override(&saved, override_val, header_key);
     let provider = str_field(&cfg, "provider");
     let api_key = str_field(&cfg, "apiKey");
     let mut model = body
@@ -970,16 +1030,41 @@ async fn ai_chat(
         Duration::from_secs(300),
     );
 
-    let url = build_openai_chat_url(&endpoint);
-    let req_body = json!({
-        "model": model,
-        "messages": build_openai_messages(&messages, system_prompt),
-        "temperature": temperature,
-        "max_tokens": max_tokens,
-        "stream": false
-    });
+    let (url, req_body) = if provider == "gemini" {
+        let base = trim_trailing_slashes(&endpoint);
+        let gemini_url = format!(
+            "{base}/models/{}:generateContent?key={}",
+            url::form_urlencoded::byte_serialize(model.trim().as_bytes()).collect::<String>(),
+            url::form_urlencoded::byte_serialize(api_key.trim().as_bytes()).collect::<String>()
+        );
+        (gemini_url, build_gemini_body(&messages, system_prompt, temperature, max_tokens))
+    } else if provider == "ollama" {
+        let base = trim_trailing_slashes(&endpoint);
+        let root = base.strip_suffix("/v1").unwrap_or(base);
+        (
+            format!("{root}/v1/chat/completions"),
+            json!({
+                "model": model,
+                "messages": build_openai_messages(&messages, system_prompt),
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+                "stream": false
+            }),
+        )
+    } else {
+        (
+            build_openai_chat_url(&endpoint),
+            json!({
+                "model": model,
+                "messages": build_openai_messages(&messages, system_prompt),
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+                "stream": false
+            }),
+        )
+    };
     let mut req = client.post(&url).timeout(Duration::from_secs(300)).json(&req_body);
-    if !api_key.trim().is_empty() {
+    if provider != "gemini" && !api_key.trim().is_empty() {
         req = req.bearer_auth(api_key);
     }
 
@@ -993,14 +1078,17 @@ async fn ai_chat(
                     "error": classify_error_arabic(&format!("HTTP {status}"), provider)
                 })));
             }
-            let content = val
-                .get("choices")
-                .and_then(|c| c.get(0))
-                .and_then(|c| c.get("message"))
-                .and_then(|m| m.get("content"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
+            let content = if provider == "gemini" {
+                extract_gemini_text_from_value(&val)
+            } else {
+                val.get("choices")
+                    .and_then(|c| c.get(0))
+                    .and_then(|c| c.get("message"))
+                    .and_then(|m| m.get("content"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string()
+            };
             Ok(Json(json!({ "ok": true, "content": content, "model": model })))
         }
         Err(e) => Ok(Json(json!({
@@ -1016,7 +1104,14 @@ async fn shamela_search(
 ) -> ApiResult<Json<Value>> {
     let saved = load_saved_ai_settings(&state);
     let cfg = merge_ai_override(&saved, body.get("settings"), None);
-    let shamela_url = str_field(&cfg, "shamelaMcpUrl");
+    let shamela_url = {
+        let ep = str_field(&cfg, "shamelaMcpEndpoint");
+        if !ep.is_empty() {
+            ep
+        } else {
+            str_field(&cfg, "shamelaMcpUrl")
+        }
+    };
     let query = body.get("query").and_then(|v| v.as_str()).unwrap_or("").trim();
 
     if shamela_url.is_empty() || query.is_empty() {
@@ -1100,12 +1195,17 @@ mod tests {
 
         let gemini = json!({
             "candidates": [{
-                "content": { "parts": [{ "text": "جواب جيميني" }] }
+                "content": {
+                    "parts": [
+                        { "text": "فكرة داخلية", "thought": true },
+                        { "text": "جواب جيميني" }
+                    ]
+                }
             }]
         });
         assert_eq!(
             extract_sse_deltas("gemini", &gemini),
-            (None, Some("جواب جيميني".to_string()))
+            (Some("فكرة داخلية".to_string()), Some("جواب جيميني".to_string()))
         );
     }
 }

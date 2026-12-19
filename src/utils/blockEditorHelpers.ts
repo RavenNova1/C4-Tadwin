@@ -486,6 +486,115 @@ export function wrapBlockInToggleAtPos(
   return true;
 }
 
+export interface SelectedSiblingBlockRange {
+  blockPositions: number[];
+  firstPos: number;
+  lastPos: number;
+  count: number;
+  hasToggle: boolean;
+}
+
+/**
+ * Resolves contiguous sibling blocks overlapped by the user's current non-empty selection
+ * when `anchorBlockPos` falls within the selection range. Returns `null` for single-block selections.
+ */
+export function resolveSelectedSiblingBlockRange(
+  doc: PmNode,
+  selection: { from: number; to: number; empty?: boolean } | null | undefined,
+  anchorBlockPos: number
+): SelectedSiblingBlockRange | null {
+  if (!selection || selection.empty || selection.to <= selection.from) return null;
+  const anchorCtx = resolveBlockContext(doc, anchorBlockPos);
+  if (!anchorCtx) return null;
+
+  const { from, to } = selection;
+  const overlapped = anchorCtx.ranges.filter((r) => {
+    if (!(to > r.pos && from < r.end)) return false;
+    // Exclude trailing textblock if selection ends right at offset 0 of that block (0 chars highlighted)
+    if (r.node.isTextblock && r.node.content.size > 0 && to === r.pos + 1 && from < r.pos) {
+      return false;
+    }
+    // Exclude leading textblock if selection starts right after its last character (0 chars highlighted)
+    if (r.node.isTextblock && r.node.content.size > 0 && from === r.end - 1 && to > r.end) {
+      return false;
+    }
+    return true;
+  });
+
+  if (overlapped.length <= 1) return null;
+  const includesAnchor = overlapped.some((r) => r.pos === anchorCtx.target.pos);
+  if (!includesAnchor) return null;
+
+  const firstIdx = overlapped[0].index;
+  const lastIdx = overlapped[overlapped.length - 1].index;
+  const contiguous = anchorCtx.ranges.slice(firstIdx, lastIdx + 1);
+  if (contiguous.length <= 1) return null;
+
+  return {
+    blockPositions: contiguous.map((r) => r.pos),
+    firstPos: contiguous[0].pos,
+    lastPos: contiguous[contiguous.length - 1].pos,
+    count: contiguous.length,
+    hasToggle: contiguous.some((r) => r.node.type.name === 'toggle'),
+  };
+}
+
+/**
+ * Wraps a contiguous list of sibling blocks (selected together) into a single new open `toggle`.
+ */
+export function wrapBlockRangeInToggleAtPositions(
+  editor: Editor | null,
+  blockPositions: number[],
+  title: string = ''
+): boolean {
+  if (!editor || editor.isDestroyed) return false;
+  const uniqueSorted = Array.from(new Set(blockPositions)).sort((a, b) => a - b);
+  if (uniqueSorted.length === 0) return false;
+  if (uniqueSorted.length === 1) {
+    return wrapBlockInToggleAtPos(editor, uniqueSorted[0], title);
+  }
+
+  const { state, view } = editor;
+  const { schema } = state;
+  const firstCtx = resolveBlockContext(state.doc, uniqueSorted[0]);
+  const lastCtx = resolveBlockContext(state.doc, uniqueSorted[uniqueSorted.length - 1]);
+  if (!firstCtx || !lastCtx) return false;
+  if (
+    firstCtx.contentStart !== lastCtx.contentStart ||
+    firstCtx.siblingIndex > lastCtx.siblingIndex
+  ) {
+    return false;
+  }
+
+  const toggleType = schema.nodes.toggle;
+  const titleType = schema.nodes.toggleTitle;
+  const bodyType = schema.nodes.toggleBody;
+  if (!toggleType || !titleType || !bodyType) return false;
+
+  const selectedRanges = firstCtx.ranges.slice(firstCtx.siblingIndex, lastCtx.siblingIndex + 1);
+  if (selectedRanges.length === 0) return false;
+
+  const clonedChildren = selectedRanges.map((r) => schema.nodeFromJSON(r.node.toJSON()));
+  const trimmedTitle = title.trim();
+  const titleNode = trimmedTitle
+    ? titleType.create(null, schema.text(trimmedTitle))
+    : titleType.create();
+  const bodyNode = bodyType.create(null, clonedChildren);
+  const toggleNode = toggleType.create({ open: true, title: trimmedTitle }, [titleNode, bodyNode]);
+
+  const tr = state.tr.replaceWith(firstCtx.target.pos, lastCtx.target.end, toggleNode);
+  try {
+    tr.setSelection(
+      TextSelection.create(tr.doc, Math.min(firstCtx.target.pos + 2, tr.doc.content.size))
+    );
+  } catch {
+    // fallback
+  }
+  view.dispatch(tr.scrollIntoView());
+  editor.commands.focus();
+  return true;
+}
+
 export function wrapTopLevelBlockInToggle(
   editor: Editor | null,
   blockIndex: number,
@@ -534,6 +643,43 @@ export function deleteBlockAtPos(editor: Editor | null, blockPos: number): boole
     tr.replaceWith(ctx.target.pos, ctx.target.end, emptyPara);
   } else {
     tr.delete(ctx.target.pos, ctx.target.end);
+  }
+  view.dispatch(tr);
+  editor.commands.focus();
+  return true;
+}
+
+export function deleteBlockRangeAtPositions(
+  editor: Editor | null,
+  blockPositions: number[]
+): boolean {
+  if (!editor || editor.isDestroyed) return false;
+  const uniqueSorted = Array.from(new Set(blockPositions)).sort((a, b) => a - b);
+  if (uniqueSorted.length === 0) return false;
+  if (uniqueSorted.length === 1) {
+    return deleteBlockAtPos(editor, uniqueSorted[0]);
+  }
+
+  const { state, view } = editor;
+  const firstCtx = resolveBlockContext(state.doc, uniqueSorted[0]);
+  const lastCtx = resolveBlockContext(state.doc, uniqueSorted[uniqueSorted.length - 1]);
+  if (!firstCtx || !lastCtx) return false;
+  if (
+    firstCtx.contentStart !== lastCtx.contentStart ||
+    firstCtx.siblingIndex > lastCtx.siblingIndex
+  ) {
+    return false;
+  }
+
+  const removesEntireContainer =
+    firstCtx.siblingIndex === 0 && lastCtx.siblingIndex === firstCtx.ranges.length - 1;
+  const tr = state.tr;
+  if (removesEntireContainer) {
+    const emptyPara = state.schema.nodes.paragraph?.createAndFill();
+    if (!emptyPara) return false;
+    tr.replaceWith(firstCtx.target.pos, lastCtx.target.end, emptyPara);
+  } else {
+    tr.delete(firstCtx.target.pos, lastCtx.target.end);
   }
   view.dispatch(tr);
   editor.commands.focus();

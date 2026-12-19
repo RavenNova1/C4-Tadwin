@@ -77,14 +77,16 @@ export const FootnotesPanel: React.FC<FootnotesPanelProps> = ({
     scanFootnotes();
     if (!editor) return;
 
-    // Listen for editor document updates only while panel is visible
-    const handleUpdate = () => {
-      scanFootnotes();
+    // Refresh when doc mutates (including programmatic setContent({ emitUpdate: false }) on Masala switch)
+    const handleTransaction = ({ transaction }: { transaction: { docChanged?: boolean } }) => {
+      if (transaction.docChanged) {
+        scanFootnotes();
+      }
     };
 
-    editor.on('update', handleUpdate);
+    editor.on('transaction', handleTransaction);
     return () => {
-      editor.off('update', handleUpdate);
+      editor.off('transaction', handleTransaction);
     };
   }, [editor, isOpen]);
 
@@ -137,7 +139,7 @@ export const FootnotesPanel: React.FC<FootnotesPanelProps> = ({
 
   // Update footnote text in TipTap document
   const handleUpdateNoteText = (fnId: string, text: string) => {
-    if (!editor) return;
+    if (!editor || editor.isDestroyed || !editor.isEditable) return;
 
     let found = false;
     editor.state.doc.descendants((node, pos) => {
@@ -192,7 +194,7 @@ export const FootnotesPanel: React.FC<FootnotesPanelProps> = ({
 
   // Delete footnote
   const handleDeleteFootnote = (fn: FootnoteItem) => {
-    if (!editor) return;
+    if (!editor || editor.isDestroyed || !editor.isEditable) return;
 
     let targetPos = -1;
     let nodeSize = 1;
@@ -211,7 +213,7 @@ export const FootnotesPanel: React.FC<FootnotesPanelProps> = ({
 
   // Add new footnote at current cursor
   const handleAddNewFootnoteAtCursor = () => {
-    if (!editor) return;
+    if (!editor || editor.isDestroyed || !editor.isEditable) return;
 
     const newId = `fn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     editor

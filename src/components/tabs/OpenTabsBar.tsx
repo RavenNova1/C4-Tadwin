@@ -284,10 +284,10 @@ export const OpenTabsBar: React.FC<OpenTabsBarProps> = ({
                 className={`group max-w-[185px] min-w-[84px] px-2.5 flex items-center gap-1.5 cursor-pointer transition-colors text-[11.5px] shrink-0 relative ${
                   embedded
                     ? isActive
-                      ? 'h-[30px] rounded-t-lg bg-white text-stone-950 font-bold border-x border-t-2 border-x-stone-300/90 border-t-amber-600 shadow-[0_-1px_4px_rgba(28,25,23,0.08)] z-10'
+                      ? 'h-[30px] rounded-t-lg bg-[#F5EFE4] text-stone-950 font-bold border-x border-t-2 border-x-stone-300/90 border-t-amber-600 shadow-[0_-1px_4px_rgba(28,25,23,0.08)] z-10'
                       : 'h-[25px] mb-[3px] rounded-md bg-[#DDD6C6]/85 text-stone-700 font-medium border border-stone-400/35 hover:bg-[#F7F4EC] hover:text-stone-950 hover:border-stone-300'
                     : isActive
-                      ? 'h-[27px] -mb-px rounded-t-[8px] bg-[#FAF9F6] text-stone-950 font-bold border-x border-t-2 border-x-stone-300/75 border-t-amber-500 shadow-[0_-2px_6px_rgba(0,0,0,0.20)] z-10'
+                      ? 'h-[27px] -mb-px rounded-t-[8px] bg-[#EFE8DA] text-stone-950 font-bold border-x border-t-2 border-x-stone-300/75 border-t-amber-500 shadow-[0_-2px_6px_rgba(0,0,0,0.20)] z-10'
                       : 'h-[24px] mb-[3px] rounded-md bg-transparent text-stone-400 font-medium border border-transparent hover:bg-white/[0.08] hover:text-stone-100'
                 } ${draggedTabId === tab.masalaId ? 'opacity-45' : ''} ${
                   isDropBefore
@@ -304,7 +304,7 @@ export const OpenTabsBar: React.FC<OpenTabsBarProps> = ({
                     }`}
                   />
                 )}
-                <span dir="rtl" className="truncate flex-1 leading-none text-right">
+                <span dir="rtl" className="truncate flex-1 leading-[1.6] py-0.5 text-right">
                   {title}
                 </span>
                 <button

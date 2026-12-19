@@ -156,6 +156,25 @@ export const hubApi = {
     const data = await res.json();
     return data.item as QuranTadabburRecord;
   },
+  async getQuranTadabburPages(surahNumber: number): Promise<{
+    available: boolean;
+    surahNumber: number;
+    pageStart: number | null;
+    pageEnd: number | null;
+    pages: number[];
+  }> {
+    const res = await fetch(API_ENDPOINTS.quran.tadabburPagesBySurah(surahNumber));
+    if (!res.ok) {
+      return { available: false, surahNumber, pageStart: null, pageEnd: null, pages: [] };
+    }
+    return (await res.json()) as {
+      available: boolean;
+      surahNumber: number;
+      pageStart: number | null;
+      pageEnd: number | null;
+      pages: number[];
+    };
+  },
 
   // 3b. Tilawa — Custom Quran Recitation Timeline & Stitch Store (`aljami.db` kv_store + external Opus audio)
   async getTilawaData(): Promise<Record<string, unknown>> {
@@ -174,19 +193,100 @@ export const hubApi = {
   async getTilawaFfmpegStatus(): Promise<{
     available: boolean;
     path: string | null;
+    ytDlpAvailable?: boolean;
+    ytDlpPath?: string | null;
     audioDir: string;
     defaultBitrateKbps: number;
   }> {
     const res = await fetch(API_ENDPOINTS.tilawa.ffmpegStatus);
     if (!res.ok) {
-      return { available: false, path: null, audioDir: '', defaultBitrateKbps: 16 };
+      return {
+        available: false,
+        path: null,
+        ytDlpAvailable: false,
+        ytDlpPath: null,
+        audioDir: '',
+        defaultBitrateKbps: 24,
+      };
     }
     return (await res.json()) as {
       available: boolean;
       path: string | null;
+      ytDlpAvailable?: boolean;
+      ytDlpPath?: string | null;
       audioDir: string;
       defaultBitrateKbps: number;
     };
+  },
+  async getTilawaReciters(): Promise<{
+    reciters: Array<{
+      id: string;
+      reciterName: string;
+      label: string;
+      styleBadge: string;
+      supportsExactAyat: boolean;
+    }>;
+  }> {
+    const res = await fetch(API_ENDPOINTS.tilawa.reciters);
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !Array.isArray(data?.reciters)) {
+      throw new Error('تعذر تحميل قائمة القراء المتاحة');
+    }
+    return data;
+  },
+  async downloadTilawaAyahRange(payload: {
+    reciterId: string;
+    surahNumber: number;
+    ayahStart: number;
+    ayahEnd: number;
+    bitrateKbps?: number;
+    trimStartSec?: number | null;
+    trimEndSec?: number | null;
+  }): Promise<{
+    file: { path: string; name: string; extension: string; size: number };
+    reciter: string;
+    supportsExactAyat: boolean;
+    bitrateKbps: number;
+    compressedSize: number;
+    durationSec?: number | null;
+  }> {
+    const res = await fetch(API_ENDPOINTS.tilawa.downloadAyahRange, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.file) {
+      throw new Error(data?.error || 'تعذر تنزيل تلاوة الآيات المحددة');
+    }
+    return data;
+  },
+  async downloadTilawaYoutube(payload: {
+    url: string;
+    surahNumber: number;
+    ayahStart: number;
+    ayahEnd: number;
+    bitrateKbps?: number;
+    trimStartSec?: number | null;
+    trimEndSec?: number | null;
+  }): Promise<{
+    file: { path: string; name: string; extension: string; size: number };
+    videoTitle?: string;
+    bitrateKbps: number;
+    compressedSize: number;
+    durationSec?: number | null;
+    appliedTrim?: boolean;
+  }> {
+    const res = await fetch(API_ENDPOINTS.tilawa.downloadYoutube, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.file) {
+      throw new Error(data?.error || 'تعذر تنزيل صوت الفيديو من يوتيوب');
+    }
+    return data;
   },
   async compressTilawaClip(payload: {
     sourcePath: string;
@@ -231,6 +331,195 @@ export const hubApi = {
       throw new Error(data?.error || 'تعذر دمج المقاطع في ملف Opus');
     }
     return data;
+  },
+  async getTilawaCloudConfig(): Promise<{
+    serverUrl: string;
+    apiToken: string;
+    configured: boolean;
+    ledger?: Record<
+      string,
+      {
+        serverSha256: string;
+        filePath: string;
+        fileSize: number;
+        trimStartSec?: number | null;
+        trimEndSec?: number | null;
+        uploadedAt?: string;
+      }
+    >;
+  }> {
+    const res = await fetch(API_ENDPOINTS.tilawa.cloudConfig);
+    if (!res.ok) throw new Error('تعذر قراءة إعدادات المزامنة');
+    return (await res.json()) as {
+      serverUrl: string;
+      apiToken: string;
+      configured: boolean;
+      ledger?: Record<
+        string,
+        {
+          serverSha256: string;
+          filePath: string;
+          fileSize: number;
+          trimStartSec?: number | null;
+          trimEndSec?: number | null;
+          uploadedAt?: string;
+        }
+      >;
+    };
+  },
+  async saveTilawaCloudConfig(payload: { serverUrl: string; apiToken: string }): Promise<{
+    ok: boolean;
+    serverUrl: string;
+    configured: boolean;
+  }> {
+    const res = await fetch(API_ENDPOINTS.tilawa.cloudConfig, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) {
+      throw new Error(data?.error || 'تعذر حفظ إعدادات المزامنة');
+    }
+    return data;
+  },
+  async testTilawaCloudConnection(override?: { serverUrl?: string; apiToken?: string }): Promise<{
+    ok: boolean;
+    count: number;
+    updatedAt?: string;
+  }> {
+    const res = await fetch(API_ENDPOINTS.tilawa.cloudTest, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(override || {}),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) {
+      throw new Error(data?.error || 'تعذر الاتصال بالسيرفر');
+    }
+    return data;
+  },
+  async listTilawaCloudItems(override?: { serverUrl?: string; apiToken?: string }): Promise<{
+    ok: boolean;
+    count: number;
+    updatedAt?: string;
+    items: Array<{
+      id: string;
+      kind: 'clip' | 'merged_chain';
+      surahNumber: number;
+      surahName: string;
+      ayahStart: number;
+      ayahEnd: number;
+      isFullSurah?: boolean;
+      reciter: string;
+      title?: string;
+      note?: string;
+      trackIndex?: number;
+      hifzStatus?: string;
+      recitationStyle?: string;
+      color?: string;
+      durationSec?: number | null;
+      sizeBytes: number;
+      bitrateKbps?: number;
+      extension: string;
+      fileName: string;
+      sha256: string;
+      uploadedAt: string;
+    }>;
+  }> {
+    const res = await fetch(API_ENDPOINTS.tilawa.cloudList, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(override || {}),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !Array.isArray(data?.items)) {
+      throw new Error(data?.error || 'تعذر جلب التلاوات من السيرفر');
+    }
+    return data;
+  },
+  async uploadTilawaClipToCloud(payload: {
+    id: string;
+    surahNumber: number;
+    surahName: string;
+    ayahStart: number;
+    ayahEnd: number;
+    reciter: string;
+    title?: string;
+    note?: string;
+    trackIndex?: number;
+    hifzStatus?: string;
+    recitationStyle?: string;
+    color?: string;
+    filePath: string;
+    trimStartSec?: number | null;
+    trimEndSec?: number | null;
+    bitrateKbps?: number;
+  }): Promise<{ ok: boolean; item: any }> {
+    const res = await fetch(API_ENDPOINTS.tilawa.cloudUploadClip, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) {
+      throw new Error(data?.error || 'تعذر رفع المقطع للسيرفر');
+    }
+    return data;
+  },
+  async uploadTilawaChainToCloud(payload: {
+    chainId?: string;
+    name: string;
+    surahNumber: number;
+    surahName: string;
+    ayahStart: number;
+    ayahEnd: number;
+    reciter: string;
+    recitationStyle?: string;
+    bitrateKbps?: number;
+    segments: Array<{ filePath: string; trimStartSec?: number | null; trimEndSec?: number | null }>;
+    segmentsSummary?: Array<{
+      reciter: string;
+      ayahStart: number;
+      ayahEnd: number;
+      surahName: string;
+      repeat: number;
+    }>;
+  }): Promise<{ ok: boolean; item: any }> {
+    const res = await fetch(API_ENDPOINTS.tilawa.cloudUploadChain, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) {
+      throw new Error(data?.error || 'تعذر دمج ورفع السلسلة للسيرفر');
+    }
+    return data;
+  },
+  async deleteTilawaCloudItem(id: string): Promise<{ ok: boolean; deleted: boolean }> {
+    const res = await fetch(API_ENDPOINTS.tilawa.cloudDelete, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) {
+      throw new Error(data?.error || 'تعذر حذف المقطع من السيرفر');
+    }
+    return data;
+  },
+  async setTilawaPlayerState(payload: {
+    hasClip: boolean;
+    isPlaying: boolean;
+    hasNext: boolean;
+    title: string;
+  }): Promise<void> {
+    await fetch(API_ENDPOINTS.tilawa.playerState, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).catch(() => {});
   },
 
   // 3c. Misc Hub (Calendar + Countdowns + Quick Scratchpad stored compressed in `aljami.db` kv_store)

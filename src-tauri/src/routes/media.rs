@@ -20,7 +20,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 pub fn router() -> Router<AppState> {
@@ -190,16 +190,9 @@ async fn upload_media_chunk(
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     let target_dir = target.join("Attachments");
     fs::create_dir_all(&target_dir)?;
-    let part_path = target_dir.join(format!(".upload_{upload_id}.part"));
 
-    let mut file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(chunk_idx == 0)
-        .append(chunk_idx > 0)
-        .open(&part_path)?;
-    file.write_all(&bytes)?;
-    drop(file);
+    let chunk_part_path = target_dir.join(format!(".upload_{upload_id}_{chunk_idx}.part"));
+    fs::write(&chunk_part_path, &bytes)?;
 
     if chunk_idx < total_chunks - 1 {
         return Ok(Json(json!({
@@ -210,15 +203,40 @@ async fn upload_media_chunk(
         })));
     }
 
-    let meta = fs::metadata(&part_path)?;
+    let assembled_path = target_dir.join(format!(".upload_{upload_id}.part"));
+    {
+        let mut out_file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&assembled_path)?;
+        for idx in 0..total_chunks {
+            let p = target_dir.join(format!(".upload_{upload_id}_{idx}.part"));
+            if !p.is_file() {
+                drop(out_file);
+                let _ = fs::remove_file(&assembled_path);
+                return Err(AppError::bad_request(format!(
+                    "الجزء رقم {} من الملف مفقود.",
+                    idx + 1
+                )));
+            }
+            let mut src = fs::File::open(&p)?;
+            std::io::copy(&mut src, &mut out_file)?;
+        }
+    }
+    for idx in 0..total_chunks {
+        let _ = fs::remove_file(target_dir.join(format!(".upload_{upload_id}_{idx}.part")));
+    }
+
+    let meta = fs::metadata(&assembled_path)?;
     if meta.len() == 0 {
-        let _ = fs::remove_file(&part_path);
+        let _ = fs::remove_file(&assembled_path);
         return Err(AppError::bad_request("الملف المحدد فارغ."));
     }
 
     let safe_filename = build_safe_media_filename(kind, raw_filename, now_millis(), &rand_hex8());
     let final_path = target_dir.join(&safe_filename);
-    fs::rename(&part_path, &final_path)?;
+    fs::rename(&assembled_path, &final_path)?;
 
     // Prune stale abandoned `.upload_*.part` temp files older than 6 hours
     if let Ok(rd) = fs::read_dir(&target_dir) {
@@ -867,17 +885,22 @@ async fn serve_attachment(
             if method == Method::HEAD {
                 return Ok((StatusCode::PARTIAL_CONTENT, resp_headers, Body::empty()).into_response());
             }
-            let buf = tokio::task::spawn_blocking(move || -> ApiResult<Vec<u8>> {
-                let mut f = fs::File::open(&canonical_file)?;
-                f.seek(SeekFrom::Start(start))?;
-                let limited = f.take(chunk_size);
-                let mut out = Vec::with_capacity(chunk_size.min(8 * 1024 * 1024) as usize);
-                std::io::copy(&mut std::io::BufReader::new(limited), &mut out)?;
-                Ok(out)
-            })
-            .await
-            .map_err(|e| AppError::internal(format!("Media read failed: {e}")))??;
-            Ok((StatusCode::PARTIAL_CONTENT, resp_headers, Body::from(buf)).into_response())
+            if chunk_size <= 256 * 1024 {
+                let buf = tokio::task::spawn_blocking(move || -> ApiResult<Vec<u8>> {
+                    let mut f = fs::File::open(&canonical_file)?;
+                    f.seek(SeekFrom::Start(start))?;
+                    let limited = f.take(chunk_size);
+                    let mut out = Vec::with_capacity(chunk_size as usize);
+                    std::io::copy(&mut std::io::BufReader::new(limited), &mut out)?;
+                    Ok(out)
+                })
+                .await
+                .map_err(|e| AppError::internal(format!("Media read failed: {e}")))??;
+                Ok((StatusCode::PARTIAL_CONTENT, resp_headers, Body::from(buf)).into_response())
+            } else {
+                let body = stream_file_range_body(canonical_file, start, chunk_size);
+                Ok((StatusCode::PARTIAL_CONTENT, resp_headers, body).into_response())
+            }
         }
         ByteRangeResult::Full => {
             resp_headers.insert(

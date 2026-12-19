@@ -32,6 +32,7 @@ import {
   shouldShowSelectionBubble,
   BubbleMenuPosition,
 } from '../../utils/bubbleMenuHelpers';
+import { buildLinkMentionAttrs } from '../../utils/embedHelpers';
 import {
   SCHOLARLY_HIGHLIGHT_COLORS,
   SCHOLARLY_BUBBLE_INK_COLORS,
@@ -47,6 +48,15 @@ interface SelectionBubbleMenuProps {
 }
 
 type SubTray = 'none' | 'color' | 'highlight' | 'link';
+
+function getSafeEditorDom(editor: Editor | null): HTMLElement | null {
+  if (!editor || editor.isDestroyed) return null;
+  try {
+    return (editor.view?.dom as HTMLElement | null) || null;
+  } catch {
+    return null;
+  }
+}
 
 export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
   editor,
@@ -106,6 +116,8 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
   const menuRef = useRef<HTMLDivElement>(null);
   const linkInputRef = useRef<HTMLInputElement>(null);
   const isDraggingRef = useRef(false);
+  const visibleRef = useRef(false);
+  visibleRef.current = visible;
   const activeTrayRef = useRef<SubTray>('none');
   activeTrayRef.current = activeTray;
 
@@ -200,8 +212,13 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
     }
 
     // Hide if selection scrolled completely outside the visible editor pane
-    const editorDomRect = editor.view.dom.getBoundingClientRect();
-    const scrollParent = editor.view.dom.closest('.overflow-y-auto') as HTMLElement | null;
+    const editorDom = getSafeEditorDom(editor);
+    if (!editorDom) {
+      hideMenu();
+      return;
+    }
+    const editorDomRect = editorDom.getBoundingClientRect();
+    const scrollParent = editorDom.closest('.overflow-y-auto') as HTMLElement | null;
     const clipRect = scrollParent ? scrollParent.getBoundingClientRect() : editorDomRect;
     if (rect.bottom < clipRect.top + 8 || rect.top > clipRect.bottom - 8) {
       hideMenu();
@@ -238,7 +255,7 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
 
   // Subscribe to TipTap selection/transaction events + smooth drag suppression
   useEffect(() => {
-    if (!editor) return;
+    if (!editor || editor.isDestroyed) return;
 
     const handleSelectionUpdate = () => {
       if (isDraggingRef.current) return;
@@ -246,7 +263,7 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
     };
 
     const handleTransaction = () => {
-      if (isDraggingRef.current) return;
+      if (isDraggingRef.current || editor.isDestroyed) return;
       if (editor.state.selection.empty && activeTrayRef.current !== 'link') {
         hideMenu();
       } else {
@@ -270,7 +287,8 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
       if (target && menuRef.current?.contains(target)) {
         return;
       }
-      if (target && editor.view.dom.contains(target)) {
+      const editorDom = getSafeEditorDom(editor);
+      if (target && editorDom && editorDom.contains(target)) {
         isDraggingRef.current = true;
         setActiveTray('none');
         setVisible(false);
@@ -288,9 +306,11 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (activeTrayRef.current !== 'none') {
+          e.preventDefault();
           setActiveTray('none');
-          editor.commands.focus();
-        } else {
+          if (!editor.isDestroyed) editor.commands.focus();
+        } else if (visibleRef.current) {
+          e.preventDefault();
           hideMenu();
         }
       }
@@ -302,7 +322,7 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
       }
     };
 
-    const scrollParent = editor.view.dom.closest('.overflow-y-auto');
+    const scrollParent = getSafeEditorDom(editor)?.closest('.overflow-y-auto') || null;
 
     editor.on('selectionUpdate', handleSelectionUpdate);
     editor.on('transaction', handleTransaction);
@@ -369,6 +389,26 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
     setActiveTray('none');
   };
 
+  const handleApplyLinkAsButton = () => {
+    const cleaned = sanitizeLinkUrl(linkUrl);
+    if (!cleaned) return;
+    const { from, to } = editor.state.selection;
+    const selectedText = editor.state.doc.textBetween(from, to, ' ').trim();
+    const mentionAttrs = buildLinkMentionAttrs(cleaned, selectedText);
+    if (!mentionAttrs) return;
+    editor
+      .chain()
+      .focus()
+      .deleteRange({ from, to })
+      .insertContent([
+        { type: 'linkMention', attrs: mentionAttrs },
+        { type: 'text', text: ' ' },
+      ])
+      .run();
+    setActiveTray('none');
+    hideMenu();
+  };
+
   const handleInsertFootnote = () => {
     const id = `fn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const { to } = editor.state.selection;
@@ -431,11 +471,20 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
             />
             <button
               type="submit"
-              title="حفظ الرابط"
+              title="حفظ كرابط نصي"
               className="h-7 px-2 rounded-md bg-stone-900 hover:bg-stone-800 text-white font-semibold text-[11px] flex items-center gap-1 transition-colors cursor-pointer"
             >
               <Check size={13} />
               <span>حفظ</span>
+            </button>
+            <button
+              type="button"
+              data-testid="bubble-link-chip-btn"
+              onClick={handleApplyLinkAsButton}
+              title="تحويل المحدد إلى زر رابط صغير مدمج"
+              className="h-7 px-2 rounded-md bg-amber-700 hover:bg-amber-800 text-white font-semibold text-[11px] flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+            >
+              <span>زر صغير</span>
             </button>
             {isLinkActive && (
               <button
