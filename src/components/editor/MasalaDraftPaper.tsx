@@ -61,6 +61,7 @@ import {
   ScholarlyQuote,
   SuperBold,
   TextAlignDir,
+  EdgeBookmarkAttr,
   ToggleBlock,
   ToggleBody,
   ToggleTitle,
@@ -73,8 +74,10 @@ import { ExternalFileBlock } from './FilePointerNode';
 import { BookmarkBlock, EmbedBlock, LinkMention } from './EmbedNodes';
 import { MasalaLink, MediaTimestamp } from './CrossLinkAndTimestampNodes';
 import { SectionTransclusion } from './SectionTransclusionNode';
+import { SubPaperDeck } from './SubPaperDeckNode';
 import { SelectionBubbleMenu } from './SelectionBubbleMenu';
 import { SlashCommandMenu } from './SlashCommandMenu';
+import { tryExpandDotToggleShortcut, useSimpleWikiLinkMenu } from './useSimpleWikiLinkMenu';
 import { NotionBlockOverlay } from './NotionBlockOverlay';
 import {
   EditorLinkOverlays,
@@ -88,6 +91,7 @@ import {
 } from './EditorToolbar';
 import { getTodayIsoDate } from '../../utils/dateChipHelpers';
 import { summarizeToggleOpenStates } from '../../utils/toggleHelpers';
+import { resolveMasailCanvasColor } from '../../utils/settingsHelpers';
 import {
   DEFAULT_QUICK_INK_COLOR,
   DEFAULT_QUICK_INK_SHORTCUT,
@@ -198,6 +202,21 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
   const [confirmClear, setConfirmClear] = useState(false);
   const [copiedPaper, setCopiedPaper] = useState(false);
   const [, setFormatTick] = useState(0);
+  const formatTickRafRef = useRef<number | null>(null);
+  const scheduleFormatTick = useCallback(() => {
+    if (formatTickRafRef.current !== null) return;
+    formatTickRafRef.current = window.requestAnimationFrame(() => {
+      formatTickRafRef.current = null;
+      setFormatTick((t) => (t + 1) % 100000);
+    });
+  }, []);
+  useEffect(() => {
+    return () => {
+      if (formatTickRafRef.current !== null) {
+        window.cancelAnimationFrame(formatTickRafRef.current);
+      }
+    };
+  }, []);
 
   // Dropdown menus inside draft toolbar
   const [showStyleMenu, setShowStyleMenu] = useState(false);
@@ -223,8 +242,8 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
   const slashMenuOpenRef = useRef(false);
   slashMenuOpenRef.current = slashMenuState.isOpen;
   const slashKeyHandlerRef = useRef<((key: string) => boolean) | null>(null);
-  const wikiMenuOpenRef = useRef(false);
-  const wikiKeyHandlerRef = useRef<((key: string) => boolean) | null>(null);
+  const wikiMenuOpenRefProxy = useRef(false);
+  const wikiKeyHandlerRefProxy = useRef<((key: string) => boolean) | null>(null);
 
   const [globalDraftDoc, setGlobalDraftDoc] = useState<any>(() => {
     try {
@@ -247,6 +266,10 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
   const draftEditorRef = useRef<Editor | null>(null);
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
+
+  const wikiMenu = useSimpleWikiLinkMenu(draftEditorRef, { enabled: !readOnly });
+  wikiMenuOpenRefProxy.current = wikiMenu.wikiMenuOpenRef.current;
+  wikiKeyHandlerRefProxy.current = wikiMenu.wikiKeyHandlerRef.current;
 
   const linkTools = useEditorLinkTools({
     editorRef: draftEditorRef,
@@ -316,6 +339,7 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
       Color,
       Highlight.configure({ multicolor: true }),
       TextAlignDir,
+      EdgeBookmarkAttr,
       Table.extend({
         addNodeView() {
           return ({ node, view, getPos, HTMLAttributes }) => {
@@ -389,6 +413,7 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
       LinkMention,
       MasalaLink,
       SectionTransclusion,
+      SubPaperDeck,
       MediaTimestamp,
       DateChip,
       QuranVerse,
@@ -406,8 +431,8 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
       WordLikeKeymap.configure({
         getSlashMenuOpen: () => slashMenuOpenRef.current,
         getSlashKeyHandler: () => slashKeyHandlerRef.current,
-        getWikiMenuOpen: () => wikiMenuOpenRef.current,
-        getWikiKeyHandler: () => wikiKeyHandlerRef.current,
+        getWikiMenuOpen: () => wikiMenuOpenRefProxy.current,
+        getWikiKeyHandler: () => wikiKeyHandlerRefProxy.current,
         onInsertTimestamp: () => false,
       }),
     ],
@@ -546,12 +571,25 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
         linkTools.handleClickOnLink(view, pos, event),
     },
     onSelectionUpdate: ({ editor: ed }) => {
-      setFormatTick((t) => (t + 1) % 100000);
-      syncDraftSlashMenu(ed);
+      wikiMenu.syncWikiMenu(ed);
+      if (wikiMenu.wikiMenuOpenRef.current) {
+        if (slashMenuOpenRef.current) setSlashMenuState((s) => ({ ...s, isOpen: false }));
+      } else {
+        syncDraftSlashMenu(ed);
+      }
+      scheduleFormatTick();
     },
     onUpdate: ({ editor: ed, transaction }) => {
-      setFormatTick((t) => (t + 1) % 100000);
-      syncDraftSlashMenu(ed);
+      scheduleFormatTick();
+      if (!isHydratingRef.current) {
+        tryExpandDotToggleShortcut(ed);
+      }
+      wikiMenu.syncWikiMenu(ed);
+      if (wikiMenu.wikiMenuOpenRef.current) {
+        if (slashMenuOpenRef.current) setSlashMenuState((s) => ({ ...s, isOpen: false }));
+      } else {
+        syncDraftSlashMenu(ed);
+      }
       linkTools.syncPastePopoverOnUpdate(ed, transaction);
 
       if (isHydratingRef.current) return;
@@ -619,9 +657,10 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
       if (dirtyRef.current || hydratedSignatureRef.current === nextSignature) return;
       // Never wipe/teleport an actively focused draft editor on an echo prop update
       if (draftEditor.isFocused) {
+        const liveDoc = sanitizeTipTapContent(draftEditor.getJSON());
         const liveSanitized = JSON.stringify([
-          incomingNonEmpty ? sanitizeTipTapContent(draftEditor.getJSON()) : null,
-          extractPlainTextFromDraftDoc(sanitizeTipTapContent(draftEditor.getJSON())),
+          incomingNonEmpty ? liveDoc : null,
+          extractPlainTextFromDraftDoc(liveDoc),
         ]);
         if (liveSanitized === nextSignature) {
           hydratedSignatureRef.current = nextSignature;
@@ -728,6 +767,9 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
 
   const editorContextValue: EditorContextSettings = useMemo(
     () => ({
+      fontFamily: settings?.fontFamily,
+      fontSize: settings?.fontSize,
+      lineHeight: settings?.lineHeight,
       defaultMediaSpeed: settings?.defaultMediaSpeed ?? 1,
       mediaSkipSeconds: settings?.mediaSkipSeconds ?? 5,
       mediaDefaultLoop: settings?.mediaDefaultLoop ?? false,
@@ -905,6 +947,7 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
 
   const activePaperBg =
     DRAFT_PAPER_THEMES.find((t) => t.id === paperTheme)?.bg || '#FFFDF8';
+  const deskCanvasColor = resolveMasailCanvasColor(settings?.readingCanvasWarmth);
   const effectiveDraftFontSize = Math.max(14, Math.min(28, (settings?.fontSize || 19) + fontDelta));
 
   const paperFontStyle: React.CSSProperties = {
@@ -913,7 +956,7 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
     lineHeight: settings?.lineHeight || 1.85,
     backgroundColor: activePaperBg,
     ['--paper-pad-x' as any]: '44px',
-    ['--paper-pad-y' as any]: '26px',
+    ['--paper-pad-y' as any]: '28px',
     ['--editor-p-spacing' as any]: `${settings?.paragraphSpacing ?? 10}px`,
   };
 
@@ -930,14 +973,14 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
         : 'w-[92vw] md:w-[600px]';
 
   const containerClass = isPinned
-    ? `relative top-0 bottom-auto h-full border-r border-stone-200/90 bg-[#F4F0E7] shadow-none flex flex-col transition-[width] duration-150 z-10 panel-enter shrink-0 ${widthClass}`
-    : `absolute top-3 bottom-3 left-3 z-40 bg-[#F4F0E7] border border-stone-200/90 rounded-2xl overflow-hidden shadow-2xl shadow-stone-900/15 flex flex-col transition-[width] duration-150 modal-enter ${widthClass}`;
+    ? `relative top-0 bottom-auto h-full border-r border-[#DFD2BC] shadow-none flex flex-col transition-[width] duration-150 z-10 panel-enter shrink-0 ${widthClass}`
+    : `absolute top-3 bottom-3 left-3 z-40 border border-[#DFD2BC] rounded-2xl overflow-hidden shadow-2xl shadow-stone-900/15 flex flex-col transition-[width] duration-150 modal-enter ${widthClass}`;
 
   const fmtBtn = (active: boolean) =>
     `h-7 min-w-7 px-1 inline-flex items-center justify-center rounded-md transition-colors cursor-pointer ${
       active
-        ? 'bg-stone-900 text-white shadow-2xs'
-        : 'text-stone-600 hover:text-stone-900 hover:bg-stone-200/70'
+        ? 'bg-[#8A4A1F] text-[#FFFBF4] shadow-2xs'
+        : 'text-[#524234] hover:text-[#2E241B] hover:bg-[#EAE0CE]'
     }`;
 
   const handleChangePaperTheme = (id: DraftPaperTheme) => {
@@ -967,10 +1010,10 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
       data-testid="masala-draft-paper"
       data-editor-pane-id="draft-paper"
       className={containerClass}
-      style={{ direction: 'rtl' }}
+      style={{ direction: 'rtl', backgroundColor: deskCanvasColor }}
     >
-      {/* Top Paper Desk Header */}
-      <div className="px-3 py-2 border-b border-stone-200/80 bg-[#FAF9F6] flex items-center justify-between gap-2 shrink-0 flex-wrap">
+      {/* Top Paper Desk Header (warm parchment matching the main editor) */}
+      <div className="px-3 py-2 border-b border-[#DFD2BC] bg-[#F7F1E5]/95 flex items-center justify-between gap-2 shrink-0 flex-wrap">
         <div className="flex items-center gap-2 min-w-0">
           <div className="inline-flex items-center p-0.5 rounded-lg bg-stone-200/60 border border-stone-200/80">
             <button
@@ -1114,7 +1157,7 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
 
       {/* Full Scholarly Draft Toolbar (Toggles, Scholarly Ink Colors, Highlights, Callouts, Align, Bridge) */}
       {!readOnly && draftEditor && (
-        <div className="px-3 py-1.5 border-b border-stone-200/75 bg-white/95 space-y-1.5 shrink-0">
+        <div className="px-3 py-1.5 border-b border-[#DFD2BC] bg-[#FAF4E8]/95 space-y-1.5 shrink-0">
           {/* Row 1: Core Formatting, Toggles, Ink Colors, Highlights, Lists & Blocks */}
           <div className="flex items-center gap-0.5 flex-wrap">
             <button
@@ -1854,6 +1897,7 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
             keyHandlerRef={slashKeyHandlerRef}
             paneId="draft-paper"
           />
+          {wikiMenu.popoverElement}
           <EditorLinkOverlays
             editor={draftEditor}
             readOnly={readOnly}
@@ -1884,18 +1928,8 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
               }
             }}
             style={paperFontStyle}
-            className="document-surface notion-blocks-enabled overflow-visible relative min-h-[560px] rounded-xl border border-stone-200/85 shadow-[0_1px_4px_rgba(28,25,23,0.04)] cursor-text select-text"
+            className="document-surface notion-blocks-enabled overflow-visible relative min-h-[560px] rounded-2xl border border-[#DFD2BC]/90 shadow-[0_1px_3px_rgba(28,25,23,0.04)] cursor-text select-text"
           >
-            {/* Subtle watermark header inside the draft page */}
-            <div className="px-11 pt-4 pb-1.5 flex items-center justify-between text-[11px] text-stone-400 select-none border-b border-stone-200/50 mx-4">
-              <span className="font-serif font-medium text-stone-500 truncate">
-                {scope === 'local'
-                  ? `ورقة مسودة: ${masalaTitle || 'المسألة الحالية'}`
-                  : 'ورقة مسودة عامة (مشتركة عبر المسائل)'}
-              </span>
-              <span className="text-[10px] text-stone-400 shrink-0">مسودة حرة</span>
-            </div>
-
             {scope === 'local' && isMasalaSummary && (
               <div className="p-10 space-y-3 select-none">
                 <div className="h-3.5 w-2/3 bg-stone-200/50 rounded" />

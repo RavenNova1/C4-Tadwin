@@ -17,13 +17,13 @@ use std::fs;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use url::Url;
 
-const ARCHIVE_PATH_ENCODE_SET: &AsciiSet = &CONTROLS
+pub(super) const ARCHIVE_PATH_ENCODE_SET: &AsciiSet = &CONTROLS
     .add(b' ')
     .add(b'"')
     .add(b'#')
@@ -36,7 +36,9 @@ const ARCHIVE_PATH_ENCODE_SET: &AsciiSet = &CONTROLS
     .add(b'%');
 
 
-fn find_yt_dlp_executable() -> Option<PathBuf> {
+static YT_DLP_BIN_CACHE: OnceLock<Mutex<Option<Option<PathBuf>>>> = OnceLock::new();
+
+fn probe_yt_dlp_executable() -> Option<PathBuf> {
     if let Ok(status) = {
         let mut cmd = Command::new("yt-dlp");
         cmd.arg("--version");
@@ -80,6 +82,24 @@ fn find_yt_dlp_executable() -> Option<PathBuf> {
     None
 }
 
+fn find_yt_dlp_executable() -> Option<PathBuf> {
+    let cache = YT_DLP_BIN_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some(Some(ref cached)) = *guard {
+            if cached.as_os_str() == "yt-dlp" || cached.is_file() {
+                return Some(cached.clone());
+            }
+        }
+    }
+    let found = probe_yt_dlp_executable();
+    if found.is_some() {
+        if let Ok(mut guard) = cache.lock() {
+            *guard = Some(found.clone());
+        }
+    }
+    found
+}
+
 
 #[derive(Clone, Copy)]
 pub(super) enum ReciterSource {
@@ -90,12 +110,12 @@ pub(super) enum ReciterSource {
 
 #[derive(Clone, Copy)]
 pub(super) struct ReciterPreset {
-    id: &'static str,
-    reciter_name: &'static str,
-    label: &'static str,
-    style_badge: &'static str,
-    supports_exact_ayat: bool,
-    source: ReciterSource,
+    pub(super) id: &'static str,
+    pub(super) reciter_name: &'static str,
+    pub(super) label: &'static str,
+    pub(super) style_badge: &'static str,
+    pub(super) supports_exact_ayat: bool,
+    pub(super) source: ReciterSource,
 }
 
 const RECITER_PRESETS: &[ReciterPreset] = &[

@@ -25,6 +25,7 @@ import {
 import {
   VIBEVAULT_LANGUAGES,
   buildUnifiedPatch,
+  computeDiffStatsOnly,
   computeSplitAndUnifiedDiff,
   getFileExtBadge,
   inferLanguageFromFilename,
@@ -336,8 +337,7 @@ export const VibeVaultFilesView: React.FC<VibeVaultFilesViewProps> = ({
         const cacheKey = `${prev.id}:${cur.id}:${prev.content.length}:${cur.content.length}`;
         let cached = cache.get(cacheKey);
         if (!cached) {
-          const d = computeSplitAndUnifiedDiff(prev.content, cur.content);
-          cached = { additions: d.stats.additions, deletions: d.stats.deletions };
+          cached = computeDiffStatsOnly(prev.content, cur.content);
           if (cache.size > 300) cache.clear();
           cache.set(cacheKey, cached);
         }

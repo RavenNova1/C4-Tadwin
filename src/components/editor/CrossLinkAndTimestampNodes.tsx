@@ -20,7 +20,12 @@ import {
 import { extractBlockContextPreview } from '../../utils/sectionTransclusionHelpers';
 import { vaultService } from '../../services/vaultService';
 import { Masala } from '../../types';
-import { formatMediaTimestamp, mediaPlayerRegistry } from '../../utils/timestampHelpers';
+import {
+  buildYouTubeUrlWithTimestamp,
+  formatMediaTimestamp,
+  mediaPlayerRegistry,
+} from '../../utils/timestampHelpers';
+import { fileApi } from '../../services/fileApi';
 
 function extractWordsExcerpt(text: string, maxWords = 150): string {
   const clean = (text || '').replace(/\s+/g, ' ').trim();
@@ -53,8 +58,10 @@ const MasalaLinkView: React.FC<any> = ({ node }) => {
     typeof node.attrs?.targetBlockIndex === 'number' ? node.attrs.targetBlockIndex : null;
   const targetBlockText: string = node.attrs?.targetBlockText || '';
   const targetToggleId: string = node.attrs?.targetToggleId || '';
+  const targetCommentId: string = node.attrs?.targetCommentId || '';
   const hasLineTarget = Boolean(
-    targetToggleId ||
+    targetCommentId ||
+      targetToggleId ||
       targetLabel ||
       targetBlockText ||
       (typeof targetBlockIndex === 'number' && targetBlockIndex >= 0)
@@ -66,6 +73,7 @@ const MasalaLinkView: React.FC<any> = ({ node }) => {
         targetBlockIndex,
         targetBlockText,
         targetToggleId,
+        targetCommentId,
       }
     : null;
 
@@ -133,6 +141,7 @@ const MasalaLinkView: React.FC<any> = ({ node }) => {
     clearTimers();
     closeTimerRef.current = window.setTimeout(() => {
       setHoverOpen(false);
+      setPreviewMasala(null);
     }, 220);
   };
 
@@ -159,6 +168,7 @@ const MasalaLinkView: React.FC<any> = ({ node }) => {
           targetBlockIndex: targetBlockIndex ?? undefined,
           targetBlockText,
           targetToggleId,
+          targetCommentId,
         })
       : null;
   const excerpt = extractWordsExcerpt(detail?.plainText || detail?.snippet || '', 150);
@@ -409,6 +419,12 @@ export const MasalaLink = Node.create({
         renderHTML: (attrs) =>
           attrs.targetToggleId ? { 'data-target-toggle-id': attrs.targetToggleId } : {},
       },
+      targetCommentId: {
+        default: '',
+        parseHTML: (el) => el.getAttribute('data-target-comment-id') || '',
+        renderHTML: (attrs) =>
+          attrs.targetCommentId ? { 'data-target-comment-id': attrs.targetCommentId } : {},
+      },
     };
   },
 
@@ -443,13 +459,21 @@ const MediaTimestampView: React.FC<any> = ({ node }) => {
   const seconds = typeof node.attrs?.seconds === 'number' ? node.attrs.seconds : 0;
   const label = node.attrs?.label || formatMediaTimestamp(seconds);
   const mediaSrc: string = node.attrs?.mediaSrc || '';
+  const mediaTitle: string = node.attrs?.mediaTitle || '';
 
   const handleClick = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
     const found = mediaPlayerRegistry.seekAndPlay(paneId, seconds, mediaSrc || undefined, chipRef.current);
+    // If no embedded player matched and this chip links to YouTube, open straight in Chrome at &t=XXXXs!
+    if (!found && mediaSrc) {
+      const ytUrl = buildYouTubeUrlWithTimestamp(mediaSrc, seconds);
+      if (ytUrl) {
+        void fileApi.openExternalUrl(ytUrl);
+      }
+    }
     setPulsing(true);
-    window.setTimeout(() => setPulsing(false), found ? 700 : 350);
+    window.setTimeout(() => setPulsing(false), found || mediaSrc ? 700 : 350);
   };
 
   return (
@@ -460,15 +484,31 @@ const MediaTimestampView: React.FC<any> = ({ node }) => {
         dir="ltr"
         data-testid={`media-timestamp-chip-${label}`}
         onClick={handleClick}
-        title={`الانتقال والتشغيل عند ${label}`}
+        title={
+          mediaTitle
+            ? `الانتقال إلى ${label} في «${mediaTitle}»`
+            : `الانتقال والتشغيل عند ${label}`
+        }
         className={`inline-flex items-center gap-1 px-1.5 py-[1px] mx-[2px] rounded-md font-mono text-[0.84em] font-bold cursor-pointer select-none transition-all border align-baseline leading-snug ${
           pulsing
-            ? 'bg-amber-500 text-white border-amber-600 scale-105'
-            : 'bg-amber-50/95 text-amber-800 border-amber-300/85 hover:bg-amber-100 hover:border-amber-400'
+            ? 'bg-[#8A4A1F] text-[#FFFBF4] border-[#703B17] scale-105'
+            : 'bg-[#F5EBD6]/90 text-[#7A4416] border-[#D4B98A]/85 hover:bg-[#ECE0C4] hover:border-[#BE995E]'
         }`}
       >
-        <Timer className="w-3 h-3 shrink-0" />
+        <Timer className="w-3 h-3 shrink-0 opacity-85" />
         <span>{label}</span>
+        {mediaTitle && (
+          <span
+            dir="rtl"
+            className={`font-sans text-[0.88em] font-semibold max-w-[96px] truncate border-r pr-1 mr-0.5 ${
+              pulsing
+                ? 'text-[#FCEFD9] border-[#B88052]/60'
+                : 'text-[#6A4A2E]/85 border-[#D4B98A]/75'
+            }`}
+          >
+            {mediaTitle}
+          </span>
+        )}
       </button>
     </NodeViewWrapper>
   );
@@ -497,6 +537,11 @@ export const MediaTimestamp = Node.create({
         default: '',
         parseHTML: (el) => el.getAttribute('data-media-src') || '',
         renderHTML: (attrs) => (attrs.mediaSrc ? { 'data-media-src': attrs.mediaSrc } : {}),
+      },
+      mediaTitle: {
+        default: '',
+        parseHTML: (el) => el.getAttribute('data-media-title') || '',
+        renderHTML: (attrs) => (attrs.mediaTitle ? { 'data-media-title': attrs.mediaTitle } : {}),
       },
     };
   },

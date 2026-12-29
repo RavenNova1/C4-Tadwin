@@ -4,6 +4,7 @@ pub mod fonts;
 pub mod hadith;
 pub mod hub;
 pub mod media;
+pub mod media_studio;
 pub mod quran;
 pub mod tilawa;
 pub mod vault;

@@ -10,6 +10,7 @@ import {
 } from '@tiptap/react';
 import { useEditorSettings } from './EditorSettingsContext';
 import { useEditorWorkspace, masalaQuickPeekCache } from './EditorWorkspaceContext';
+import { normalizeEdgeBookmark } from '../../utils/edgeBookmarkHelpers';
 import {
   Quote,
   BookOpen,
@@ -1749,6 +1750,70 @@ export const TextAlignDir = Extension.create({
       'Mod-Shift-r': () => this.editor.commands.setTextAlign('right'),
       'Mod-Shift-j': () => this.editor.commands.setTextAlign('justify'),
     };
+  },
+});
+
+// ==========================================
+// 6b. EdgeBookmarkAttr (علامة ورقية لاصقة بارزة على حافة الصفحة لأي سطر أو كتلة)
+// ==========================================
+export const EdgeBookmarkAttr = Extension.create({
+  name: 'edgeBookmarkAttr',
+
+  addOptions() {
+    return {
+      types: [
+        'paragraph',
+        'heading',
+        'toggle',
+        'scholarlyQuote',
+        'callout',
+        'bulletList',
+        'orderedList',
+        'taskList',
+        'embedBlock',
+        'bookmarkBlock',
+        'videoBlock',
+        'audioBlock',
+        'image',
+        'externalFile',
+        'quranVerse',
+        'sectionTransclusion',
+        'subPaperDeck',
+        'table',
+      ],
+    };
+  },
+
+  addGlobalAttributes() {
+    return [
+      {
+        types: this.options.types,
+        attributes: {
+          edgeBookmark: {
+            default: null,
+            parseHTML: (element) => {
+              const color = element.getAttribute('data-edge-bookmark-color');
+              if (!color) return null;
+              return normalizeEdgeBookmark({
+                color,
+                label: element.getAttribute('data-edge-bookmark-label') || undefined,
+                side: element.getAttribute('data-edge-bookmark-side') || 'left',
+              });
+            },
+            renderHTML: (attributes) => {
+              const bm = normalizeEdgeBookmark(attributes.edgeBookmark);
+              if (!bm) return {};
+              const out: Record<string, string> = {
+                'data-edge-bookmark-color': bm.color,
+                'data-edge-bookmark-side': bm.side || 'left',
+              };
+              if (bm.label) out['data-edge-bookmark-label'] = bm.label;
+              return out;
+            },
+          },
+        },
+      },
+    ];
   },
 });
 

@@ -884,7 +884,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
   return (
     <div
       id="editor-sticky-toolbar"
-      className="sticky top-0 z-30 w-full bg-[#F5EFE4]/95 backdrop-blur-md border-b border-[#DDD3C3] select-none"
+      className="sticky top-0 z-30 w-full bg-[#F5EFE4] border-b border-[#DDD3C3] select-none"
     >
       {/* ─── ROW 1: Document Context, Panels, Reading View & Status ─── */}
       <div

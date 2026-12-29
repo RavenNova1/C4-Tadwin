@@ -336,6 +336,7 @@ export function hasMeaningfulToggleBody(content: any[] | null | undefined): bool
       node.type === 'videoBlock' ||
       node.type === 'embedBlock' ||
       node.type === 'bookmarkBlock' ||
+      node.type === 'subPaperDeck' ||
       node.type === 'linkMention' ||
       node.type === 'divider' ||
       node.type === 'horizontalRule' ||

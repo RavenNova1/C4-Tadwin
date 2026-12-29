@@ -1,5 +1,6 @@
 mod audio;
 mod cloud;
+mod editor;
 
 use crate::db::connection::{ensure_vault_subdirs, get_kv_in_db, set_kv_in_db};
 use crate::error::{ApiResult, AppError};
@@ -13,8 +14,9 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 
-pub(super) struct TempDirGuard(pub(super) PathBuf);
+pub(crate) struct TempDirGuard(pub(crate) PathBuf);
 
 impl Drop for TempDirGuard {
     fn drop(&mut self) {
@@ -26,7 +28,7 @@ impl Drop for TempDirGuard {
 use std::os::windows::process::CommandExt;
 
 #[cfg(target_os = "windows")]
-pub(super) const CREATE_NO_WINDOW_TILAWA: u32 = 0x0800_0000;
+pub(crate) const CREATE_NO_WINDOW_TILAWA: u32 = 0x0800_0000;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -46,6 +48,11 @@ pub fn router() -> Router<AppState> {
         .route("/api/tilawa/cloud-delete", post(cloud::cloud_delete_item))
         .route("/api/tilawa/compress", post(audio::compress_clip_to_opus))
         .route("/api/tilawa/stitch-opus", post(audio::stitch_clips_to_opus))
+        .route("/api/tilawa/preview-ayah-range", get(editor::preview_ayah_range))
+        .route("/api/tilawa/waveform-peaks", post(editor::extract_waveform_peaks))
+        .route("/api/tilawa/detect-silence", post(editor::detect_silence))
+        .route("/api/tilawa/preview-processed-audio", post(editor::preview_processed_audio))
+        .route("/api/tilawa/process-audio", post(editor::process_audio_edits))
         .route("/api/tilawa/player-state", post(set_tilawa_player_state))
 }
 
@@ -56,7 +63,9 @@ pub(super) fn ensure_tilawa_audio_dir(vault_path: &Path) -> ApiResult<PathBuf> {
     Ok(dir)
 }
 
-pub(super) fn find_ffmpeg_executable() -> Option<PathBuf> {
+static FFMPEG_BIN_CACHE: OnceLock<Mutex<Option<Option<PathBuf>>>> = OnceLock::new();
+
+fn probe_ffmpeg_executable() -> Option<PathBuf> {
     // Prefer standard PATH resolution first
     if let Ok(status) = {
         let mut cmd = Command::new("ffmpeg");
@@ -87,8 +96,26 @@ pub(super) fn find_ffmpeg_executable() -> Option<PathBuf> {
     None
 }
 
+pub(crate) fn find_ffmpeg_executable() -> Option<PathBuf> {
+    let cache = FFMPEG_BIN_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some(Some(ref cached)) = *guard {
+            if cached.as_os_str() == "ffmpeg" || cached.is_file() {
+                return Some(cached.clone());
+            }
+        }
+    }
+    let found = probe_ffmpeg_executable();
+    if found.is_some() {
+        if let Ok(mut guard) = cache.lock() {
+            *guard = Some(found.clone());
+        }
+    }
+    found
+}
 
-pub(super) fn probe_audio_duration_sec(ffmpeg_bin: &Path, audio_path: &Path) -> Option<f64> {
+
+pub(crate) fn probe_audio_duration_sec(ffmpeg_bin: &Path, audio_path: &Path) -> Option<f64> {
     let ffprobe_bin = if ffmpeg_bin.parent().is_some_and(|p| !p.as_os_str().is_empty()) {
         ffmpeg_bin.with_file_name(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" })
     } else {
@@ -183,7 +210,7 @@ pub(super) fn encode_opus_from_input(
     Ok(())
 }
 
-pub(super) fn sanitize_clip_slug(raw: &str) -> String {
+pub(crate) fn sanitize_clip_slug(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
         .map(|c| {
@@ -357,5 +384,46 @@ mod tests {
             match_archive_surah_mp3(&files, 4),
             Some("004.النساء.mp3".to_string())
         );
+    }
+
+    #[test]
+    fn silence_detect_and_gentle_cut_helpers_preserve_breathing_room() {
+        let stderr = "\
+[silencedetect @ 0x01] silence_start: 0.0\n\
+[silencedetect @ 0x01] silence_end: 2.1 | silence_duration: 2.1\n\
+[silencedetect @ 0x01] silence_start: 10.0\n\
+[silencedetect @ 0x01] silence_end: 14.0 | silence_duration: 4.0\n\
+[silencedetect @ 0x01] silence_start: 28.0\n";
+
+        let raw = super::editor::parse_ffmpeg_silencedetect(stderr, 30.0);
+        assert_eq!(raw.len(), 3);
+        assert_eq!(raw[0], (0.0, 2.1));
+        assert_eq!(raw[1], (10.0, 14.0));
+        assert_eq!(raw[2], (28.0, 30.0));
+
+        // Keep 0.8s natural breathing gap inside the 4.0s pause (0.4s after word + 0.4s before next)
+        let gentle = super::editor::compute_gentle_silence_cuts(&raw, 30.0, 0.8);
+        assert_eq!(gentle.len(), 3);
+        assert_eq!(gentle[0].kind, "leading");
+        assert!(gentle[0].cut_end_sec < 2.1); // Keeps subtle lead-in
+        assert_eq!(gentle[1].kind, "middle");
+        assert!((gentle[1].cut_start_sec - 10.4).abs() < 0.01);
+        assert!((gentle[1].cut_end_sec - 13.6).abs() < 0.01);
+        assert!((gentle[1].saved_sec - 3.2).abs() < 0.01);
+        assert_eq!(gentle[2].kind, "trailing");
+        assert!(gentle[2].cut_start_sec > 28.0); // Keeps natural tail
+
+        // Inverting overlapping cut ranges yields clean keep segments
+        let cuts = vec![
+            super::editor::TimeRange { start_sec: 10.4, end_sec: 13.6 },
+            super::editor::TimeRange { start_sec: 13.0, end_sec: 14.2 },
+            super::editor::TimeRange { start_sec: 27.0, end_sec: 30.0 },
+        ];
+        let keep = super::editor::invert_cut_ranges_to_keep_ranges(30.0, &cuts);
+        assert_eq!(keep.len(), 2);
+        assert!((keep[0].0 - 0.0).abs() < 0.01);
+        assert!((keep[0].1 - 10.4).abs() < 0.01);
+        assert!((keep[1].0 - 14.2).abs() < 0.01);
+        assert!((keep[1].1 - 27.0).abs() < 0.01);
     }
 }

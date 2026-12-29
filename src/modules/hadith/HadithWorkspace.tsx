@@ -689,6 +689,26 @@ export const HadithWorkspace: React.FC<HadithWorkspaceProps> = ({
                 </button>
               </span>
             )}
+
+            {(selectedBookIds.length > 0 ||
+              gradeFilter !== 'all' ||
+              searchScope === 'matn' ||
+              filterRawi !== null) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedBookIds([]);
+                  setGradeFilter('all');
+                  setSearchScope('all');
+                  setFilterRawi(null);
+                  setOffset(0);
+                }}
+                className="px-2 py-1 rounded-lg bg-slate-800/70 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-300 hover:text-white whitespace-nowrap cursor-pointer flex items-center gap-1"
+              >
+                <X className="w-3 h-3" />
+                <span>إعادة ضبط التصفية</span>
+              </button>
+            )}
           </div>
         )}
       </header>
@@ -750,7 +770,7 @@ export const HadithWorkspace: React.FC<HadithWorkspaceProps> = ({
                       onClick={() => setSelectedHadithId(item.id)}
                       className={`w-full text-right p-3 rounded-xl border transition cursor-pointer block space-y-1.5 ${
                         active
-                          ? 'bg-amber-500/12 border-amber-500/50 shadow-sm'
+                          ? 'bg-amber-500/12 border-amber-500/50 border-r-4 border-r-amber-400 shadow-sm'
                           : 'bg-[#151a23] border-slate-800/80 hover:border-slate-700'
                       }`}
                     >
@@ -841,7 +861,7 @@ export const HadithWorkspace: React.FC<HadithWorkspaceProps> = ({
                       onClick={() => void openNarratorCard(nr.id)}
                       className={`w-full text-right p-3 rounded-xl border transition cursor-pointer space-y-1.5 ${
                         narratorDetail?.id === nr.id
-                          ? 'bg-emerald-500/12 border-emerald-500/50'
+                          ? 'bg-emerald-500/12 border-emerald-500/50 border-r-4 border-r-emerald-400'
                           : 'bg-[#151a23] border-slate-800/80 hover:border-slate-700'
                       }`}
                     >
@@ -880,6 +900,14 @@ export const HadithWorkspace: React.FC<HadithWorkspaceProps> = ({
               maxHadiths={treeMaxHadiths}
               onMaxHadithsChange={setTreeMaxHadiths}
               hasActiveHadith={selectedHadithId !== null}
+              activeNarratorId={inspectorTab === 'narrator' ? (narratorDetail?.id ?? null) : null}
+              activeContextLabel={
+                treeScopeMode === 'takhreej' && detail
+                  ? `${detail.bookShortName} #${detail.id}`
+                  : searchText.trim()
+                    ? `بحث: «${searchText.trim()}»`
+                    : 'نتائج التصفية الحالية'
+              }
               onSelectNarrator={(rawiId) => void openNarratorCard(rawiId)}
               onOpenHadith={(hid) => {
                 setSelectedHadithId(hid);
@@ -1160,9 +1188,10 @@ export const HadithWorkspace: React.FC<HadithWorkspaceProps> = ({
                                     <button
                                       type="button"
                                       onClick={() => void openNarratorCard(node.id)}
-                                      className={`w-full text-right p-2.5 rounded-xl border transition cursor-pointer flex items-start justify-between gap-2 ${
+                                      title="اضغط لعرض ترجمة الراوي وأقوال الأئمة"
+                                      className={`group w-full text-right p-2.5 rounded-xl border transition cursor-pointer flex items-start justify-between gap-2 ${
                                         isFocusedNarrator
-                                          ? 'bg-emerald-500/12 border-emerald-500/60'
+                                          ? 'bg-emerald-500/12 border-emerald-500/60 border-r-4 border-r-emerald-400'
                                           : `bg-[#0e1218] ${tierMeta.borderClass} hover:bg-[#171d27]`
                                       }`}
                                     >
@@ -1203,6 +1232,15 @@ export const HadithWorkspace: React.FC<HadithWorkspaceProps> = ({
                                         {node.tabaqah && (
                                           <span className="text-[10px] text-slate-500">
                                             {node.tabaqah}
+                                          </span>
+                                        )}
+                                        {isFocusedNarrator ? (
+                                          <span className="text-[9px] font-bold text-emerald-300">
+                                            معروض يساراً
+                                          </span>
+                                        ) : (
+                                          <span className="text-[9px] text-slate-500 opacity-0 group-hover:opacity-100 transition">
+                                            عرض الترجمة ←
                                           </span>
                                         )}
                                       </div>
@@ -1290,8 +1328,12 @@ export const HadithWorkspace: React.FC<HadithWorkspaceProps> = ({
                   : 'text-slate-400 hover:text-slate-200 border-b-2 border-transparent'
               }`}
             >
-              <UserCheck className="w-3.5 h-3.5" />
-              <span>بطاقة الراوي</span>
+              <UserCheck className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate max-w-[145px]">
+                {narratorDetail
+                  ? `بطاقة: ${narratorDetail.shuhrah || narratorDetail.name}`
+                  : 'بطاقة الراوي'}
+              </span>
             </button>
           </div>
 
@@ -1345,7 +1387,9 @@ export const HadithWorkspace: React.FC<HadithWorkspaceProps> = ({
                             </span>
                             <span className="text-[11px] text-slate-500 font-mono">#{sib.id}</span>
                             {sib.isCurrent && (
-                              <span className="text-[10px] font-bold text-emerald-300">(الحالي)</span>
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-[10px] font-bold text-emerald-300">
+                                المفتوح الآن
+                              </span>
                             )}
                           </div>
                           <div className="flex items-center gap-1.5">

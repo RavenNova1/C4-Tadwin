@@ -81,6 +81,7 @@ export const API_ENDPOINTS = {
       `/api/vault/upload-media-chunk?uploadId=${encodeURIComponent(params.uploadId)}&chunkIndex=${params.chunkIndex}&totalChunks=${params.totalChunks}&filename=${encodeURIComponent(params.filename)}`,
     mediaFiles: '/api/vault/media-files',
     attachmentsAudit: '/api/vault/attachments/audit',
+    deleteAuditItem: '/api/vault/attachments/delete-item',
     attachmentsImages: '/api/vault/attachments/images',
     replaceOptimizedAttachment: '/api/vault/attachments/replace-optimized',
     deleteAttachment: (filename: string) =>
@@ -129,6 +130,11 @@ export const API_ENDPOINTS = {
     cloudDelete: '/api/tilawa/cloud-delete',
     compress: '/api/tilawa/compress',
     stitchOpus: '/api/tilawa/stitch-opus',
+    previewAyahRange: '/api/tilawa/preview-ayah-range',
+    waveformPeaks: '/api/tilawa/waveform-peaks',
+    detectSilence: '/api/tilawa/detect-silence',
+    previewProcessedAudio: '/api/tilawa/preview-processed-audio',
+    processAudio: '/api/tilawa/process-audio',
     playerState: '/api/tilawa/player-state',
   },
   misc: {
@@ -299,6 +305,8 @@ export interface VaultMediaFileItem {
 
 export interface UnusedAttachmentItem {
   filename: string;
+  relativePath?: string;
+  source?: 'attachments' | 'tilawa';
   kind: 'image' | 'audio' | 'video' | 'other';
   mimeType: string;
   size: number;
@@ -315,6 +323,8 @@ export interface AttachmentsAuditResponse {
   usedCount: number;
   unusedCount: number;
   unusedSize: number;
+  attachmentsUnusedCount?: number;
+  tilawaUnusedCount?: number;
   unusedFiles: UnusedAttachmentItem[];
   error?: string;
 }
@@ -587,10 +597,40 @@ export interface FinishedBookItem {
   finishedAt?: string;
 }
 
+export type ReadingShelfUrgency = 'now' | 'week' | 'month' | 'soon';
+export type ReadingShelfSpineColor =
+  | 'crimson'
+  | 'walnut'
+  | 'indigo'
+  | 'emerald'
+  | 'saffron'
+  | 'plum'
+  | 'slate'
+  | 'terracotta';
+
+export interface ReadingShelfItem {
+  id: string;
+  title: string;
+  author?: string;
+  category: string;
+  spineColor: ReadingShelfSpineColor;
+  urgency: ReadingShelfUrgency;
+  pinned?: boolean;
+  order: number;
+  localPdfPath?: string;
+  pdfPageCount?: number;
+  totalPages?: string;
+  link?: string;
+  note?: string;
+  addedAt: string;
+  updatedAt: string;
+}
+
 export interface BookmarkData {
   bookmarks: Record<string, BookmarkItem>;
   logs: ReadingLog[];
   readingQueue?: ReadingQueueItem[];
+  readingShelf?: ReadingShelfItem[];
   finishedBooks?: FinishedBookItem[];
   manualOrder?: Record<string, string[]>;
 }

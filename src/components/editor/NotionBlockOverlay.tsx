@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  Bookmark,
   BookOpen,
   CheckSquare,
   ChevronLeft,
@@ -58,6 +59,7 @@ interface NotionBlockOverlayProps {
   suppressed?: boolean;
   paperPadX: number;
   alwaysVisible?: boolean;
+  onToggleEdgeBookmark?: (pos: number) => void;
 }
 
 interface BlockMetricItem {
@@ -122,6 +124,7 @@ export const NotionBlockOverlay: React.FC<NotionBlockOverlayProps> = ({
   suppressed = false,
   paperPadX,
   alwaysVisible = false,
+  onToggleEdgeBookmark,
 }) => {
   const { currentMasalaId, masail } = useEditorWorkspace();
   const [hovered, setHovered] = useState<HoveredBlockState | null>(null);
@@ -289,6 +292,11 @@ export const NotionBlockOverlay: React.FC<NotionBlockOverlayProps> = ({
 
     const onMouseMove = (ev: MouseEvent) => {
       if (dragLiveRef.current || menuOpenPos !== null) return;
+      // Never pop up margin handles while the user is actively dragging a text selection!
+      if (ev.buttons !== 0) {
+        if (hoveredRef.current) setHovered(null);
+        return;
+      }
       typingSuppressedRef.current = false;
       const clientY = ev.clientY;
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
@@ -896,6 +904,42 @@ export const NotionBlockOverlay: React.FC<NotionBlockOverlayProps> = ({
             >
               <Link2 size={13} className="text-teal-700 shrink-0" />
               <span className="truncate">إحالة للنظير ({menuToggleMatches[0].masalaTitle})</span>
+            </button>
+          )}
+
+          {onToggleEdgeBookmark && (
+            <button
+              type="button"
+              data-testid="notion-block-edge-bookmark-btn"
+              onClick={() => {
+                onToggleEdgeBookmark(activeBlock.pos);
+                setMenuOpenPos(null);
+                setSelectedBlockHighlight(null);
+              }}
+              className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-xs font-medium text-stone-700 hover:bg-amber-50/80 transition-colors cursor-pointer"
+            >
+              <span className="flex items-center gap-2">
+                <Bookmark
+                  size={13}
+                  style={
+                    activeBlock.attrs?.edgeBookmark?.color
+                      ? { color: activeBlock.attrs.edgeBookmark.color, fill: activeBlock.attrs.edgeBookmark.color }
+                      : undefined
+                  }
+                  className={activeBlock.attrs?.edgeBookmark?.color ? '' : 'text-[#C94A4A]'}
+                />
+                <span>
+                  {activeBlock.attrs?.edgeBookmark
+                    ? 'تعديل العلامة الورقية'
+                    : 'علامة ورقية جانبية'}
+                </span>
+              </span>
+              {activeBlock.attrs?.edgeBookmark?.color && (
+                <span
+                  className="w-2.5 h-2.5 rounded-sm border border-black/15 shrink-0"
+                  style={{ backgroundColor: activeBlock.attrs.edgeBookmark.color }}
+                />
+              )}
             </button>
           )}
 

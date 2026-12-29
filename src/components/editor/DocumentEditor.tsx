@@ -18,6 +18,7 @@ import {
   DividerBlock,
   FontSize,
   TextAlignDir,
+  EdgeBookmarkAttr,
   ScholarlyLink,
   SuperBold,
   ScholarlyFootnote,
@@ -40,6 +41,7 @@ import {
 import { EmbedBlock, BookmarkBlock, LinkMention } from './EmbedNodes';
 import { MasalaLink, MediaTimestamp } from './CrossLinkAndTimestampNodes';
 import { SectionTransclusion } from './SectionTransclusionNode';
+import { SubPaperDeck } from './SubPaperDeckNode';
 import { DateChip, SallallahuAutoExpand } from './DateChipNode';
 const DatePickerPopover = lazy(() =>
   import('./DatePickerPopover').then((m) => ({ default: m.DatePickerPopover }))
@@ -95,10 +97,18 @@ import {
   mediaPlayerRegistry,
   parseMediaTimestamp,
 } from '../../utils/timestampHelpers';
+import {
+  buildTipTapNodesFromMediaComment,
+  MediaCommentColorKey,
+  normalizeMediaTimestampNotes,
+} from '../../utils/mediaCommentHelpers';
+import { extractCommentDocPlainText, stripRichCommentMarkup } from '../../utils/exportMediaHelpers';
+import { normalizeMediaMarkers } from '../../utils/mediaHelpers';
 import { EditorToolbar } from './EditorToolbar';
 import { SelectionBubbleMenu } from './SelectionBubbleMenu';
 import { SlashCommandMenu } from './SlashCommandMenu';
 import { NotionBlockOverlay } from './NotionBlockOverlay';
+import { EdgeBookmarkLayer } from './EdgeBookmarkLayer';
 import { ChaptersRoadmap } from './ChaptersRoadmap';
 import { FootnotesPanel } from './FootnotesPanel';
 const MasalaDraftPaper = lazy(() =>
@@ -352,6 +362,8 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
   // Manual Media Timestamp Prompt Modal (when Ctrl+M or /timestamp is used without a mounted player)
   const [timestampPromptOpen, setTimestampPromptOpen] = useState(false);
   const [timestampPromptValue, setTimestampPromptValue] = useState('00:00');
+  const [timestampPromptComment, setTimestampPromptComment] = useState('');
+  const [timestampPromptMediaSrc, setTimestampPromptMediaSrc] = useState('');
   const [timestampPromptError, setTimestampPromptError] = useState<string | null>(null);
   const triggerSmartTimestampInsertRef = useRef<() => boolean>(() => false);
   const readOnlyRef = useRef(readOnly);
@@ -407,6 +419,10 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
   const [isFootnotesPinned, setIsFootnotesPinned] = useState(false);
   const [footnoteCount, setFootnoteCount] = useState(0);
   const [isDraftOpen, setIsDraftOpen] = useState(false);
+  const [edgeBookmarkRequest, setEdgeBookmarkRequest] = useState<{
+    pos: number;
+    nonce: number;
+  } | null>(null);
   const [isDraftPinned, setIsDraftPinned] = useState(true);
   const [snapshotCount, setSnapshotCount] = useState(0);
   const guardBaselineLenRef = useRef<number>(0);
@@ -983,6 +999,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
       Color,
       Highlight.configure({ multicolor: true }),
       TextAlignDir,
+      EdgeBookmarkAttr,
       Table.extend({
         addNodeView() {
           return ({ node, view, getPos, HTMLAttributes }) => {
@@ -1080,6 +1097,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
       LinkMention,
       MasalaLink,
       SectionTransclusion,
+      SubPaperDeck,
       MediaTimestamp,
       DateChip,
       QuranVerse,
@@ -1612,14 +1630,24 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
     return wikiBlocks.filter(
       (b) =>
         normalizeArabicForLink(b.text).includes(normQ) ||
-        (b.sectionContext && normalizeArabicForLink(b.sectionContext).includes(normQ))
+        (b.sectionContext && normalizeArabicForLink(b.sectionContext).includes(normQ)) ||
+        (b.mediaTitle && normalizeArabicForLink(b.mediaTitle).includes(normQ)) ||
+        (b.bodyPreview && normalizeArabicForLink(b.bodyPreview).includes(normQ)) ||
+        (b.timeLabel && b.timeLabel.includes(wikiSectionQuery.trim())) ||
+        (b.tags && b.tags.some((t) => normalizeArabicForLink(t).includes(normQ)))
     );
   }, [wikiActiveSectionMasala, wikiBlocks, wikiSectionQuery]);
 
   const shownPickerSections =
-    !wikiIsEmbed && wikiTargetTab === 'blocks' ? [] : filteredWikiSections;
+    !wikiIsEmbed && (wikiTargetTab === 'blocks' || wikiTargetTab === 'media')
+      ? []
+      : filteredWikiSections;
   const shownPickerBlocks =
-    wikiIsEmbed || wikiTargetTab === 'sections' ? [] : filteredWikiBlocks;
+    wikiIsEmbed || wikiTargetTab === 'sections'
+      ? []
+      : wikiTargetTab === 'media'
+        ? filteredWikiBlocks.filter((b) => b.kind === 'mediaCard' || b.kind === 'mediaComment')
+        : filteredWikiBlocks;
 
   useEffect(() => {
     setWikiSelectedIndex(0);
@@ -1704,6 +1732,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
         targetBlockIndex?: number | null;
         targetBlockText?: string;
         targetToggleId?: string;
+        targetCommentId?: string;
       }
     ) => {
       const ed = editorRef.current;
@@ -1721,6 +1750,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
       }
       if (anchor?.targetBlockText) attrs.targetBlockText = anchor.targetBlockText;
       if (anchor?.targetToggleId) attrs.targetToggleId = anchor.targetToggleId;
+      if (anchor?.targetCommentId) attrs.targetCommentId = anchor.targetCommentId;
 
       ed.chain()
         .focus()
@@ -1830,6 +1860,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
         targetBlockIndex: blk.blockIndex,
         targetBlockText: blk.text,
         ...(blk.toggleId ? { targetToggleId: blk.toggleId } : {}),
+        ...(blk.commentId ? { targetCommentId: blk.commentId } : {}),
       });
     },
     [insertWikiMasalaLinkNode]
@@ -1930,36 +1961,218 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
     handleSelectBlockLink,
   ]);
 
-  // Insert clickable mediaTimestamp node into TipTap
-  const insertMediaTimestampNode = useCallback((seconds: number, mediaSrc?: string) => {
-    const ed = editorRef.current;
-    if (!ed || ed.isDestroyed || readOnlyRef.current) return false;
-    const safeSeconds = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
-    const label = formatMediaTimestamp(safeSeconds);
-    ed.chain()
-      .focus()
-      .insertContent([
-        {
-          type: 'mediaTimestamp',
-          attrs: {
-            seconds: safeSeconds,
-            label,
+  // Insert clickable mediaTimestamp node (with optional rich formatting, colors, multi-line body & native TipTap toggle!)
+  // NEVER overwrites a video/audio/embed/bookmark/block card, NEVER inserts before it, and NEVER nests toggles inside each other!
+  const insertMediaTimestampNode = useCallback(
+    (
+      seconds: number,
+      mediaSrc?: string,
+      mediaTitle?: string,
+      comment?: string,
+      extra?: {
+        endTime?: number;
+        commentTitle?: string;
+        commentDoc?: any;
+        colorKey?: MediaCommentColorKey;
+        asToggle?: boolean;
+        sourceNodePos?: number;
+        batch?: Array<{
+          seconds: number;
+          endTime?: number;
+          comment?: string;
+          commentTitle?: string;
+          commentDoc?: any;
+          colorKey?: string;
+          asToggle?: boolean;
+        }>;
+      }
+    ) => {
+      const ed = editorRef.current;
+      if (!ed || ed.isDestroyed || readOnlyRef.current) return false;
+      const safeSeconds = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
+      const label = formatMediaTimestamp(safeSeconds);
+      const players = mediaPlayerRegistry.listPlayers(paneId);
+      const resolvedTitle =
+        mediaTitle ||
+        (mediaSrc ? players.find((p) => p.src === mediaSrc)?.title : '') ||
+        '';
+      const displayTitle = players.length > 1 || Boolean(resolvedTitle) ? resolvedTitle : '';
+
+      const MEDIA_CARD_TYPES = new Set([
+        'embedBlock',
+        'bookmarkBlock',
+        'videoBlock',
+        'audioBlock',
+      ]);
+      const BLOCK_ATOM_TYPES = new Set([
+        ...MEDIA_CARD_TYPES,
+        'image',
+        'externalFile',
+        'quranVerse',
+        'sectionTransclusion',
+      ]);
+
+      // Helper: find the exact end position directly AFTER the originating media card (top-level safe!)
+      const findMediaCardEndPos = (): number | null => {
+        const doc = ed.state.doc;
+        if (typeof extra?.sourceNodePos === 'number' && extra.sourceNodePos >= 0) {
+          const candidate = doc.nodeAt(extra.sourceNodePos);
+          if (candidate && MEDIA_CARD_TYPES.has(candidate.type.name)) {
+            return extra.sourceNodePos + candidate.nodeSize;
+          }
+        }
+        if (mediaSrc) {
+          let foundEnd: number | null = null;
+          doc.descendants((n, pos) => {
+            if (
+              foundEnd === null &&
+              MEDIA_CARD_TYPES.has(n.type.name) &&
+              (n.attrs?.url === mediaSrc || n.attrs?.src === mediaSrc)
+            ) {
+              foundEnd = pos + n.nodeSize;
+              return false;
+            }
+          });
+          return foundEnd;
+        }
+        return null;
+      };
+
+      const toFlatNodes = (val: any): any[] => (Array.isArray(val) ? val : [val]);
+
+      // Atomic batch insert (e.g. "إدراج الكل كطيات") — guaranteed flat sibling blocks right AFTER the video card!
+      if (Array.isArray(extra?.batch) && extra.batch.length > 0) {
+        const flatNodes: any[] = [];
+        for (const item of extra.batch) {
+          const itemSec = Math.max(0, Math.floor(Number.isFinite(item.seconds) ? item.seconds : 0));
+          const built = buildTipTapNodesFromMediaComment({
+            seconds: itemSec,
+            endTime: item.endTime,
+            label: formatMediaTimestamp(itemSec),
             mediaSrc: mediaSrc || '',
-          },
-        },
-        { type: 'text', text: ' ' },
-      ])
-      .run();
-    return true;
-  }, []);
+            mediaTitle: displayTitle,
+            commentTitle: item.commentTitle,
+            commentBody: item.comment,
+            commentDoc: item.commentDoc,
+            colorKey: item.colorKey as MediaCommentColorKey | undefined,
+            asToggle: Boolean(item.asToggle),
+          });
+          flatNodes.push(...toFlatNodes(built));
+        }
+        const cardEnd = findMediaCardEndPos();
+        const safePos =
+          cardEnd !== null
+            ? Math.min(Math.max(0, cardEnd), ed.state.doc.content.size)
+            : ed.state.doc.content.size;
+        ed.chain().insertContentAt(safePos, flatNodes).run();
+        return true;
+      }
+
+      const builtContent = buildTipTapNodesFromMediaComment({
+        seconds: safeSeconds,
+        endTime: extra?.endTime,
+        label,
+        mediaSrc: mediaSrc || '',
+        mediaTitle: displayTitle,
+        commentTitle: extra?.commentTitle,
+        commentBody: comment,
+        commentDoc: extra?.commentDoc,
+        colorKey: extra?.colorKey,
+        asToggle: Boolean(extra?.asToggle),
+      });
+
+      const isRichCommentOrToggle = Boolean(
+        comment?.trim() || extra?.commentTitle?.trim() || extra?.commentDoc || extra?.asToggle
+      );
+
+      // When triggered from a video/audio card's comments tray, ALWAYS insert directly AFTER that card
+      // (never before the video where the caret happened to sit, and never nested inside another toggle!)
+      if (isRichCommentOrToggle && (typeof extra?.sourceNodePos === 'number' || mediaSrc)) {
+        const cardEnd = findMediaCardEndPos();
+        if (cardEnd !== null) {
+          const safePos = Math.min(Math.max(0, cardEnd), ed.state.doc.content.size);
+          ed.chain().insertContentAt(safePos, toFlatNodes(builtContent)).run();
+          return true;
+        }
+      }
+
+      const sel = ed.state.selection as any;
+      const selectedNodeType: string | undefined = sel?.node?.type?.name;
+      const isBlockAtomSelected = Boolean(selectedNodeType && BLOCK_ATOM_TYPES.has(selectedNodeType));
+
+      let insertAfterPos: number | null = null;
+      if (isBlockAtomSelected) {
+        insertAfterPos = sel.to;
+      } else if (sel && sel.from !== sel.to) {
+        let containsMediaBlock = false;
+        ed.state.doc.nodesBetween(sel.from, sel.to, (n) => {
+          if (BLOCK_ATOM_TYPES.has(n.type.name)) {
+            containsMediaBlock = true;
+            return false;
+          }
+        });
+        if (containsMediaBlock) {
+          insertAfterPos = sel.to;
+        }
+      }
+
+      if (insertAfterPos !== null) {
+        const safePos = Math.min(Math.max(0, insertAfterPos), ed.state.doc.content.size);
+        ed.chain().insertContentAt(safePos, toFlatNodes(builtContent)).run();
+        return true;
+      }
+
+      // Normal text cursor: if it's a single plain chip (no comment/title/toggle), insert inline cleanly
+      if (!isRichCommentOrToggle) {
+        ed.chain()
+          .focus()
+          .insertContent([
+            {
+              type: 'mediaTimestamp',
+              attrs: {
+                seconds: safeSeconds,
+                label,
+                mediaSrc: mediaSrc || '',
+                mediaTitle: displayTitle,
+              },
+            },
+            { type: 'text', text: ' ' },
+          ])
+          .run();
+        return true;
+      }
+
+      ed.chain().focus().insertContent(builtContent).run();
+      return true;
+    },
+    [paneId]
+  );
 
   const triggerSmartTimestampInsert = useCallback(() => {
     if (readOnlyRef.current) return false;
     const activePlayer = mediaPlayerRegistry.getActiveOrNearest(paneId);
+    const players = mediaPlayerRegistry.listPlayers(paneId);
+    // When multiple videos exist in the same Masala, open the picker so user chooses which video!
+    if (players.length > 1) {
+      setTimestampPromptValue(
+        activePlayer ? formatMediaTimestamp(activePlayer.seconds) : '00:00'
+      );
+      setTimestampPromptMediaSrc(activePlayer?.mediaSrc || players[0]?.src || '');
+      setTimestampPromptComment('');
+      setTimestampPromptError(null);
+      setTimestampPromptOpen(true);
+      return true;
+    }
     if (activePlayer) {
-      return insertMediaTimestampNode(activePlayer.seconds, activePlayer.mediaSrc);
+      return insertMediaTimestampNode(
+        activePlayer.seconds,
+        activePlayer.mediaSrc,
+        activePlayer.mediaTitle
+      );
     }
     setTimestampPromptValue('00:00');
+    setTimestampPromptMediaSrc('');
+    setTimestampPromptComment('');
     setTimestampPromptError(null);
     setTimestampPromptOpen(true);
     return true;
@@ -1970,10 +2183,46 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
   // Listen for "إدراج طابع زمني" clicks from MP3 / MP4 / YouTube player blocks in this pane
   useEffect(() => {
     const onInsertTs = (evt: Event) => {
-      const detail = (evt as CustomEvent<{ paneId?: string; seconds?: number; mediaSrc?: string }>)
-        .detail;
+      const detail = (
+        evt as CustomEvent<{
+          paneId?: string;
+          seconds?: number;
+          endTime?: number;
+          mediaSrc?: string;
+          mediaTitle?: string;
+          sourceNodePos?: number;
+          comment?: string;
+          commentTitle?: string;
+          commentDoc?: any;
+          colorKey?: MediaCommentColorKey;
+          asToggle?: boolean;
+          batch?: Array<{
+            seconds: number;
+            endTime?: number;
+            comment?: string;
+            commentTitle?: string;
+            commentDoc?: any;
+            colorKey?: string;
+            asToggle?: boolean;
+          }>;
+        }>
+      ).detail;
       if (!detail || detail.paneId !== paneId || readOnlyRef.current) return;
-      insertMediaTimestampNode(detail.seconds || 0, detail.mediaSrc);
+      insertMediaTimestampNode(
+        detail.seconds || 0,
+        detail.mediaSrc,
+        detail.mediaTitle,
+        detail.comment,
+        {
+          endTime: detail.endTime,
+          commentTitle: detail.commentTitle,
+          commentDoc: detail.commentDoc,
+          colorKey: detail.colorKey,
+          asToggle: detail.asToggle,
+          sourceNodePos: detail.sourceNodePos,
+          batch: detail.batch,
+        }
+      );
     };
     window.addEventListener(INSERT_MEDIA_TIMESTAMP_EVENT, onInsertTs);
     return () => window.removeEventListener(INSERT_MEDIA_TIMESTAMP_EVENT, onInsertTs);
@@ -3196,9 +3445,11 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
       targetBlockIndex?: number;
       targetBlockText?: string;
       targetToggleId?: string;
+      targetCommentId?: string;
     }) => {
       const liveEd = editorRef.current || editor;
       if (!liveEd || liveEd.isDestroyed || masala.isSummary) return false;
+      const cleanCommentId = (anchor.targetCommentId || '').trim();
       const cleanToggleId = (anchor.targetToggleId || '').trim();
       const targetNorm = normalizeArabicForLink(anchor.targetBlockText || anchor.targetLabel || '');
       const labelNorm = normalizeArabicForLink(anchor.targetLabel || '');
@@ -3212,8 +3463,54 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
         normText: string;
         isHeadingOrToggle: boolean;
         toggleId?: string;
+        commentId?: string;
+        mediaUrl?: string;
       }> = [];
       liveEd.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'bookmarkBlock' || node.type.name === 'embedBlock') {
+          const mediaUrl = String(node.attrs?.url || '').trim();
+          const cardText = normalizeArabicForLink(
+            `${node.attrs?.title || ''} ${node.attrs?.description || ''} ${node.attrs?.caption || ''}`
+          );
+          if (cardText) {
+            candidates.push({ pos, normText: cardText, isHeadingOrToggle: false, mediaUrl });
+          }
+          const notes = normalizeMediaTimestampNotes(node.attrs?.bookmarks);
+          for (const n of notes) {
+            const bodyPlain = n.doc
+              ? extractCommentDocPlainText(n.doc)
+              : stripRichCommentMarkup(n.label);
+            const fullNorm = normalizeArabicForLink(`${n.title || ''} ${bodyPlain}`);
+            candidates.push({
+              pos,
+              normText: fullNorm,
+              isHeadingOrToggle: false,
+              commentId: n.id,
+              mediaUrl,
+            });
+          }
+          return false;
+        }
+        if (node.type.name === 'videoBlock' || node.type.name === 'audioBlock') {
+          const mediaUrl = String(node.attrs?.src || '').trim();
+          const cardText = normalizeArabicForLink(
+            `${node.attrs?.title || ''} ${node.attrs?.filename || ''} ${node.attrs?.source || ''}`
+          );
+          if (cardText) {
+            candidates.push({ pos, normText: cardText, isHeadingOrToggle: false, mediaUrl });
+          }
+          const markers = normalizeMediaMarkers(node.attrs?.markers);
+          for (const mk of markers) {
+            candidates.push({
+              pos,
+              normText: normalizeArabicForLink(mk.label || ''),
+              isHeadingOrToggle: false,
+              commentId: mk.id,
+              mediaUrl,
+            });
+          }
+          return false;
+        }
         if (node.type.name === 'toggle' || node.type.name === 'toggleBlock') {
           const firstChild = node.firstChild;
           const titleTxt =
@@ -3254,38 +3551,53 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
       });
 
       if (candidates.length === 0) return false;
-      let chosenPos: number | null = null;
+      let chosen: (typeof candidates)[number] | null = null;
 
-      if (cleanToggleId) {
-        const idHit = candidates.find((c) => c.toggleId === cleanToggleId);
-        if (idHit) chosenPos = idHit.pos;
+      if (cleanCommentId) {
+        chosen = candidates.find((c) => c.commentId === cleanCommentId) || null;
       }
-      if (chosenPos === null && idxHint >= 0 && idxHint < candidates.length && targetNorm) {
+      if (!chosen && cleanToggleId) {
+        chosen = candidates.find((c) => c.toggleId === cleanToggleId) || null;
+      }
+      if (!chosen && idxHint >= 0 && idxHint < candidates.length && targetNorm) {
         const atIdx = candidates[idxHint];
         if (atIdx.normText === targetNorm || atIdx.normText.includes(targetNorm)) {
-          chosenPos = atIdx.pos;
+          chosen = atIdx;
         }
       }
-      if (chosenPos === null && anchor.targetKind === 'section' && labelNorm) {
-        const secHit = candidates.find((c) => c.isHeadingOrToggle && c.normText === labelNorm);
-        if (secHit) chosenPos = secHit.pos;
+      if (!chosen && anchor.targetKind === 'section' && labelNorm) {
+        chosen = candidates.find((c) => c.isHeadingOrToggle && c.normText === labelNorm) || null;
       }
-      if (chosenPos === null && targetNorm) {
-        const exactHit = candidates.find((c) => c.normText === targetNorm);
-        if (exactHit) chosenPos = exactHit.pos;
+      if (!chosen && targetNorm) {
+        chosen = candidates.find((c) => c.normText === targetNorm) || null;
       }
-      if (chosenPos === null && targetNorm) {
-        const subHit = candidates.find(
-          (c) => c.normText.includes(targetNorm) || (c.normText.length >= 8 && targetNorm.includes(c.normText))
-        );
-        if (subHit) chosenPos = subHit.pos;
+      if (!chosen && targetNorm) {
+        chosen =
+          candidates.find(
+            (c) =>
+              c.normText.includes(targetNorm) ||
+              (c.normText.length >= 8 && targetNorm.includes(c.normText))
+          ) || null;
       }
-      if (chosenPos === null && idxHint >= 0 && idxHint < candidates.length) {
-        chosenPos = candidates[idxHint].pos;
+      if (!chosen && idxHint >= 0 && idxHint < candidates.length) {
+        chosen = candidates[idxHint];
       }
 
-      if (chosenPos === null) return false;
-      return flashMatchedPos(liveEd, chosenPos);
+      if (!chosen) return false;
+      if (chosen.commentId) {
+        const cid = chosen.commentId;
+        const mUrl = chosen.mediaUrl || '';
+        const ok = flashMatchedPos(liveEd, chosen.pos);
+        window.setTimeout(() => {
+          window.dispatchEvent(
+            new CustomEvent('aljami:reveal-media-comment', {
+              detail: { commentId: cid, mediaUrl: mUrl, nonce: Date.now() },
+            })
+          );
+        }, 60);
+        return ok;
+      }
+      return flashMatchedPos(liveEd, chosen.pos);
     },
     [editor, masala.isSummary, flashMatchedPos]
   );
@@ -3308,6 +3620,8 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
           targetLabel?: string;
           targetBlockIndex?: number;
           targetBlockText?: string;
+          targetToggleId?: string;
+          targetCommentId?: string;
         }>
       ).detail;
       if (!detail || detail.masalaId !== masala.id) return;
@@ -3590,8 +3904,19 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
     [editor]
   );
 
+  const rtlDragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    return () => {
+      rtlDragCleanupRef.current?.();
+      rtlDragCleanupRef.current = null;
+    };
+  }, []);
+
   const handleSurfaceMouseDown = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
+      rtlDragCleanupRef.current?.();
+      rtlDragCleanupRef.current = null;
+
       if (e.button !== 0) {
         mouseDownCoordsRef.current = null;
         return;
@@ -3615,6 +3940,85 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
             activeEl.tagName === 'SELECT')
         ) {
           activeEl.blur();
+        }
+
+        // Guard RTL drag selection against Chromium/WebView2 jumping downward when dragging
+        // slightly past the right edge of the text column into the right padding gutter.
+        const proseEl = (e.currentTarget.querySelector('.ProseMirror') as HTMLElement | null) ?? null;
+        if (proseEl && (proseEl.contains(targetEl) || e.currentTarget.contains(targetEl))) {
+          const startX = e.clientX;
+          const startY = e.clientY;
+          const cleanup = () => {
+            window.removeEventListener('mousemove', onDragMove, true);
+            window.removeEventListener('mouseup', cleanup, true);
+            window.removeEventListener('blur', cleanup);
+            if (rtlDragCleanupRef.current === cleanup) {
+              rtlDragCleanupRef.current = null;
+            }
+          };
+
+          const onDragMove = (ev: MouseEvent) => {
+            if (ev.buttons !== 1) {
+              cleanup();
+              return;
+            }
+            if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return;
+            const rect = proseEl.getBoundingClientRect();
+            const cs = window.getComputedStyle(proseEl);
+            const padRight = parseFloat(cs.paddingRight) || 0;
+            const textRight = rect.right - Math.max(0, padRight);
+            if (
+              ev.clientX <= textRight + 1 ||
+              ev.clientX > rect.right + 120 ||
+              ev.clientY < rect.top - 8 ||
+              ev.clientY > rect.bottom + 8
+            ) {
+              return;
+            }
+            const sel = window.getSelection();
+            if (!sel || sel.rangeCount === 0 || !sel.anchorNode || !proseEl.contains(sel.anchorNode)) {
+              return;
+            }
+            const clampedX = Math.max(rect.left + 4, textRight - 3);
+            const clampedY = Math.min(rect.bottom - 4, Math.max(rect.top + 4, ev.clientY));
+            const docAny = document as any;
+            let focusNode: Node | null = null;
+            let focusOffset = 0;
+            if (typeof docAny.caretPositionFromPoint === 'function') {
+              const pos = docAny.caretPositionFromPoint(clampedX, clampedY);
+              if (pos?.offsetNode) {
+                focusNode = pos.offsetNode;
+                focusOffset = pos.offset;
+              }
+            } else if (typeof docAny.caretRangeFromPoint === 'function') {
+              const range = docAny.caretRangeFromPoint(clampedX, clampedY);
+              if (range?.startContainer) {
+                focusNode = range.startContainer;
+                focusOffset = range.startOffset;
+              }
+            }
+            if (!focusNode || !proseEl.contains(focusNode)) return;
+            const focusEl =
+              focusNode.nodeType === 1 ? (focusNode as HTMLElement) : focusNode.parentElement;
+            if (
+              focusEl?.closest?.(
+                'input, textarea, select, [data-embed-interactive="true"], .scholarly-media-block'
+              )
+            ) {
+              return;
+            }
+            ev.preventDefault();
+            try {
+              sel.extend(focusNode, focusOffset);
+            } catch {
+              // ignore unsupported cross-boundary extend
+            }
+          };
+
+          window.addEventListener('mousemove', onDragMove, true);
+          window.addEventListener('mouseup', cleanup, true);
+          window.addEventListener('blur', cleanup);
+          rtlDragCleanupRef.current = cleanup;
         }
       }
     },
@@ -4068,22 +4472,47 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
               </button>
             </div>
             <p className="text-[11.5px] text-stone-500 leading-relaxed">
-              أدخل التوقيت بصيغة <span dir="ltr" className="font-mono font-bold">MM:SS</span> أو{' '}
-              <span dir="ltr" className="font-mono font-bold">HH:MM:SS</span> (مثال: 04:15).
+              أدخل التوقيت بصيغة <span dir="ltr" className="font-mono font-bold">1:33:4</span> أو{' '}
+              <span dir="ltr" className="font-mono font-bold">04:15</span> واختر المقطع المرتبط به.
             </p>
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 const parsed = parseMediaTimestamp(timestampPromptValue);
                 if (parsed === null) {
-                  setTimestampPromptError('صيغة الوقت غير صحيحة، استخدم مثال 04:15 أو 01:12:30');
+                  setTimestampPromptError('صيغة الوقت غير صحيحة، استخدم مثال 04:15 أو 1:33:4');
                   return;
                 }
+                const players = mediaPlayerRegistry.listPlayers(paneId);
+                const chosen = players.find((p) => p.src === timestampPromptMediaSrc);
                 setTimestampPromptOpen(false);
-                insertMediaTimestampNode(parsed);
+                insertMediaTimestampNode(
+                  parsed,
+                  chosen?.src || timestampPromptMediaSrc || undefined,
+                  chosen?.title,
+                  timestampPromptComment
+                );
               }}
               className="space-y-2.5"
             >
+              {(() => {
+                const players = mediaPlayerRegistry.listPlayers(paneId);
+                if (players.length === 0) return null;
+                return (
+                  <select
+                    value={timestampPromptMediaSrc || players[0].src}
+                    onChange={(e) => setTimestampPromptMediaSrc(e.target.value)}
+                    aria-label="اختيار الفيديو أو التسجيل"
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 bg-stone-50 text-xs font-bold text-stone-800 focus:outline-none focus:border-amber-500"
+                  >
+                    {players.map((p, idx) => (
+                      <option key={p.id} value={p.src}>
+                        {p.title || `مقطع ${idx + 1}`} ({p.kind === 'youtube' ? 'يوتيوب' : p.kind === 'video' ? 'فيديو' : 'صوت'})
+                      </option>
+                    ))}
+                  </select>
+                );
+              })()}
               <input
                 type="text"
                 dir="ltr"
@@ -4094,8 +4523,15 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
                   setTimestampPromptValue(e.target.value);
                   setTimestampPromptError(null);
                 }}
-                placeholder="04:15"
+                placeholder="1:33:04"
                 className="w-full px-3 py-2 rounded-lg border border-stone-300 bg-stone-50 text-center font-mono text-sm font-bold text-stone-900 focus:outline-none focus:ring-2 focus:ring-amber-500/40 focus:border-amber-500"
+              />
+              <input
+                type="text"
+                value={timestampPromptComment}
+                onChange={(e) => setTimestampPromptComment(e.target.value)}
+                placeholder="تعليق اختياري (مثلاً: نقل عن ابن تيمية)..."
+                className="w-full px-3 py-1.5 rounded-lg border border-stone-300 bg-stone-50 text-xs text-stone-800 placeholder:text-stone-400 focus:outline-none focus:border-amber-500"
               />
               {timestampPromptError && (
                 <p className="text-[11px] text-rose-600 font-medium">{timestampPromptError}</p>
@@ -4246,7 +4682,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
           initialScrollTop={initialScrollTop}
           onScrollPositionChange={onScrollPositionChange}
         >
-          <div ref={paperTransitionRef} className="will-change-transform">
+          <div ref={paperTransitionRef}>
           {/* Document Header & Metadata Ribbon (streamlined without borders/action chrome in Focus Mode) */}
           <div className="document-meta-header mb-2.5 pb-1.5 border-b border-stone-200/65 space-y-1">
             {/* Special Draft Folder Auto-Paste & Quick Tools Ribbon */}
@@ -4852,7 +5288,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
                   ref={documentSurfaceRef}
                   data-notion-blocks-active={enableNotionBlocks && !effectiveFocusMode ? 'true' : 'false'}
                   data-toggle-indent={settings.toggleIndentDensity === 'compact' ? 'compact' : undefined}
-                  className={`document-surface relative ${enableNotionBlocks && !effectiveFocusMode ? 'overflow-visible notion-blocks-enabled' : 'overflow-hidden'} min-h-[720px] rounded-2xl ${
+                  className={`document-surface relative overflow-visible ${enableNotionBlocks && !effectiveFocusMode ? 'notion-blocks-enabled' : ''} min-h-[720px] rounded-2xl ${
                     readOnly || effectiveFocusMode ? 'cursor-default' : 'cursor-text'
                   } select-text transition-opacity duration-150 ${
                     showPaperBorder ? 'border border-stone-200/85' : 'border-0'
@@ -4957,7 +5393,19 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
                       Boolean(embedDialogMode)
                     }
                     paperPadX={paperPadX}
+                    onToggleEdgeBookmark={(pos) =>
+                      setEdgeBookmarkRequest({ pos, nonce: Date.now() })
+                    }
                   />
+                  {!masala.isSummary && (
+                    <EdgeBookmarkLayer
+                      editor={editor}
+                      surfaceRef={documentSurfaceRef}
+                      readOnly={readOnly || effectiveFocusMode}
+                      activeEditRequest={edgeBookmarkRequest}
+                      onClearEditRequest={() => setEdgeBookmarkRequest(null)}
+                    />
+                  )}
                 </div>
               </EditorWorkspaceContext.Provider>
             </EditorSettingsContext.Provider>
@@ -5008,24 +5456,26 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
         {!effectiveFocusMode && !readOnly && isDraftPinned && isDraftOpen && (
           <DraftPaperErrorBoundary onClose={() => setIsDraftOpen(false)}>
             <Suspense fallback={null}>
-              <MasalaDraftPaper
-                mainEditor={editor}
-                masalaId={masala.id}
-                masalaTitle={masala.title}
-                isMasalaSummary={Boolean(masala.isSummary)}
-                draftContent={masala.draftContent}
-                draftPlainText={masala.draftPlainText}
-                legacyDraftNotes={masala.draftNotes}
-                onSaveMasalaDraft={(targetId, payload) =>
-                  void onUpdateMasala(payload, targetId, { preserveUpdatedAt: true })
-                }
-                settings={settings}
-                readOnly={readOnly}
-                isOpen={isDraftOpen}
-                onClose={() => setIsDraftOpen(false)}
-                isPinned={true}
-                onTogglePinned={() => setIsDraftPinned(false)}
-              />
+              <EditorWorkspaceContext.Provider value={workspaceContextValue}>
+                <MasalaDraftPaper
+                  mainEditor={editor}
+                  masalaId={masala.id}
+                  masalaTitle={masala.title}
+                  isMasalaSummary={Boolean(masala.isSummary)}
+                  draftContent={masala.draftContent}
+                  draftPlainText={masala.draftPlainText}
+                  legacyDraftNotes={masala.draftNotes}
+                  onSaveMasalaDraft={(targetId, payload) =>
+                    void onUpdateMasala(payload, targetId, { preserveUpdatedAt: true })
+                  }
+                  settings={settings}
+                  readOnly={readOnly}
+                  isOpen={isDraftOpen}
+                  onClose={() => setIsDraftOpen(false)}
+                  isPinned={true}
+                  onTogglePinned={() => setIsDraftPinned(false)}
+                />
+              </EditorWorkspaceContext.Provider>
             </Suspense>
           </DraftPaperErrorBoundary>
         )}
@@ -5097,24 +5547,26 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
         {!effectiveFocusMode && !readOnly && !isDraftPinned && isDraftOpen && (
           <DraftPaperErrorBoundary onClose={() => setIsDraftOpen(false)}>
             <Suspense fallback={null}>
-              <MasalaDraftPaper
-                mainEditor={editor}
-                masalaId={masala.id}
-                masalaTitle={masala.title}
-                isMasalaSummary={Boolean(masala.isSummary)}
-                draftContent={masala.draftContent}
-                draftPlainText={masala.draftPlainText}
-                legacyDraftNotes={masala.draftNotes}
-                onSaveMasalaDraft={(targetId, payload) =>
-                  void onUpdateMasala(payload, targetId, { preserveUpdatedAt: true })
-                }
-                settings={settings}
-                readOnly={readOnly}
-                isOpen={isDraftOpen}
-                onClose={() => setIsDraftOpen(false)}
-                isPinned={false}
-                onTogglePinned={() => setIsDraftPinned(true)}
-              />
+              <EditorWorkspaceContext.Provider value={workspaceContextValue}>
+                <MasalaDraftPaper
+                  mainEditor={editor}
+                  masalaId={masala.id}
+                  masalaTitle={masala.title}
+                  isMasalaSummary={Boolean(masala.isSummary)}
+                  draftContent={masala.draftContent}
+                  draftPlainText={masala.draftPlainText}
+                  legacyDraftNotes={masala.draftNotes}
+                  onSaveMasalaDraft={(targetId, payload) =>
+                    void onUpdateMasala(payload, targetId, { preserveUpdatedAt: true })
+                  }
+                  settings={settings}
+                  readOnly={readOnly}
+                  isOpen={isDraftOpen}
+                  onClose={() => setIsDraftOpen(false)}
+                  isPinned={false}
+                  onTogglePinned={() => setIsDraftPinned(true)}
+                />
+              </EditorWorkspaceContext.Provider>
             </Suspense>
           </DraftPaperErrorBoundary>
         )}

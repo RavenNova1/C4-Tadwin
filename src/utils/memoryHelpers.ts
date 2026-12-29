@@ -247,6 +247,7 @@ export function toMasalaSummary(masala: Masala): Masala {
       : {}),
     isFavorite: Boolean(masala.isFavorite),
     isArchived: Boolean(masala.isArchived),
+    ...(masala.isFinished ? { isFinished: true } : {}),
     isDeleted: Boolean(masala.isDeleted),
     deletedAt: masala.deletedAt ?? null,
     createdAt: masala.createdAt,

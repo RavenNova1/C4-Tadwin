@@ -837,6 +837,9 @@ async fn list_workbench_file_library(State(state): State<AppState>) -> ApiResult
                     let Some(raw) = maybe_json else {
                         continue;
                     };
+                    if !raw.contains("externalFile") {
+                        continue;
+                    }
                     let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
                         continue;
                     };

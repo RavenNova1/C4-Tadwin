@@ -582,19 +582,90 @@ export function buildInteractiveHtmlDocument(params: InteractiveHtmlShellParams)
     .block-copy-btn:focus-visible { opacity: 1; }
     .block-copy-btn:hover { border-color: var(--accent-gold); color: var(--accent); }
 
+    /* Sleek Notion-style minimal toggles matching the Masala editor */
+    details.scholarly-toggle-export {
+      margin: 0.32em 0 !important;
+      background: transparent !important;
+      border: 0 !important;
+      border-radius: 0 !important;
+      overflow: visible !important;
+      scroll-margin-top: 76px;
+    }
+    details.scholarly-toggle-export > summary.scholarly-toggle-summary {
+      list-style: none !important;
+      display: flex !important;
+      align-items: baseline !important;
+      gap: 7px !important;
+      padding: 3px 6px !important;
+      border-radius: 6px !important;
+      background: transparent !important;
+      color: var(--text-main) !important;
+      font-weight: 700 !important;
+      cursor: pointer;
+      transition: background-color 120ms ease;
+    }
+    details.scholarly-toggle-export > summary.scholarly-toggle-summary::-webkit-details-marker {
+      display: none !important;
+    }
+    details.scholarly-toggle-export > summary.scholarly-toggle-summary:hover {
+      background: var(--bg-muted) !important;
+    }
+    details.scholarly-toggle-export:not([open]) > summary > .toggle-arrow {
+      transform: rotate(90deg);
+    }
+    details.scholarly-toggle-export > .scholarly-toggle-body {
+      margin: 2px 10px 6px 0 !important;
+      padding: 2px 14px 2px 0 !important;
+      border-right: 1.5px solid var(--border-soft) !important;
+      border-top: 0 !important;
+      background: transparent !important;
+    }
+    details.scholarly-toggle-export > .scholarly-toggle-body > p {
+      margin-top: 0.25em;
+      margin-bottom: 0.5em;
+    }
+    @keyframes aljami-jump-flash {
+      0% { background-color: var(--accent-bg); }
+      100% { background-color: transparent; }
+    }
+    .jump-flash {
+      animation: aljami-jump-flash 1200ms ease-out;
+      border-radius: 6px;
+    }
+    @keyframes aljami-fn-origin-pulse {
+      0% {
+        background-color: #f59e0b !important;
+        color: #1c1917 !important;
+        box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.72);
+        transform: scale(1.18);
+      }
+      45% {
+        background-color: #fbbf24 !important;
+        color: #1c1917 !important;
+        box-shadow: 0 0 0 10px rgba(245, 158, 11, 0);
+        transform: scale(1.12);
+      }
+      100% {
+        transform: scale(1);
+      }
+    }
+    .fn-origin-flash {
+      animation: aljami-fn-origin-pulse 1800ms ease-out 2 !important;
+      position: relative;
+      z-index: 5;
+      outline: 2px solid #d97706 !important;
+      outline-offset: 2px !important;
+    }
+    a.footnote-ref {
+      scroll-margin-top: 120px !important;
+      transition: transform 140ms ease, background-color 180ms ease;
+    }
+
     :root[data-reader-theme="dark"] .quran-verse-export {
       background: var(--verse-bg) !important;
       border-color: var(--accent-border) !important;
     }
     :root[data-reader-theme="dark"] .quran-verse-export p { color: #faf5eb !important; }
-    :root[data-reader-theme="dark"] details {
-      background: var(--bg-card) !important;
-      border-color: var(--accent-border) !important;
-    }
-    :root[data-reader-theme="dark"] details > summary {
-      background: var(--accent-bg) !important;
-      color: #fde68a !important;
-    }
     :root[data-reader-theme="dark"] .callout-export {
       background: var(--bg-card) !important;
     }
@@ -1059,7 +1130,49 @@ export function buildInteractiveHtmlDocument(params: InteractiveHtmlShellParams)
         });
       }
 
-      // 8. Interactive Footnote Popover Preview
+      // 8. Safe In-Document Anchor Navigation (prevents sandboxed srcDoc iframe errors on TOC/fsool clicks!)
+      document.addEventListener('click', function(ev){
+        var anchor = ev.target && ev.target.closest ? ev.target.closest('a[href^="#"]') : null;
+        if (!anchor || anchor.classList.contains('footnote-ref')) return;
+        var href = anchor.getAttribute('href') || '';
+        if (href.length < 2) return;
+        var rawId = href.slice(1);
+        var id = rawId;
+        try { id = decodeURIComponent(rawId); } catch (e) {}
+        var target = document.getElementById(id) || document.getElementById(rawId);
+        ev.preventDefault();
+        if (!target) return;
+        var cur = target;
+        while (cur) {
+          if (cur.tagName === 'DETAILS') cur.setAttribute('open', 'true');
+          cur = cur.parentElement;
+        }
+        var isFootnoteReturn = id.indexOf('fnref-') !== -1;
+        try {
+          target.scrollIntoView({ behavior: 'smooth', block: isFootnoteReturn ? 'center' : 'start' });
+        } catch (e) {
+          target.scrollIntoView();
+        }
+        if (isFootnoteReturn) {
+          target.classList.remove('fn-origin-flash');
+          void target.offsetWidth;
+          target.classList.add('fn-origin-flash');
+          var hostLine = target.closest('p, li, h1, h2, h3, h4, blockquote');
+          if (hostLine) {
+            hostLine.classList.remove('jump-flash');
+            void hostLine.offsetWidth;
+            hostLine.classList.add('jump-flash');
+          }
+          setTimeout(function(){ target.classList.remove('fn-origin-flash'); }, 3800);
+        } else {
+          target.classList.remove('jump-flash');
+          void target.offsetWidth;
+          target.classList.add('jump-flash');
+        }
+        document.body.classList.remove('toc-mobile-open');
+      });
+
+      // 8b. Interactive Footnote Popover Preview
       var fnPop = document.getElementById('reader-fn-popover');
       var fnTitle = document.getElementById('fn-popover-title');
       var fnBody = document.getElementById('fn-popover-body');

@@ -36,6 +36,8 @@ interface IsnadTreeCanvasProps {
   maxHadiths: number;
   onMaxHadithsChange: (max: number) => void;
   hasActiveHadith: boolean;
+  activeNarratorId?: number | null;
+  activeContextLabel?: string;
   onSelectNarrator: (rawiId: number) => void;
   onOpenHadith: (hadithId: number) => void;
 }
@@ -91,6 +93,8 @@ export const IsnadTreeCanvas: React.FC<IsnadTreeCanvasProps> = ({
   maxHadiths,
   onMaxHadithsChange,
   hasActiveHadith,
+  activeNarratorId = null,
+  activeContextLabel,
   onSelectNarrator,
   onOpenHadith,
 }) => {
@@ -103,8 +107,10 @@ export const IsnadTreeCanvas: React.FC<IsnadTreeCanvasProps> = ({
   const [pan, setPan] = useState({ x: 24, y: 24 });
   const [isPanning, setIsPanning] = useState(false);
   const panOriginRef = useRef({ clientX: 0, clientY: 0, panX: 0, panY: 0 });
+  const didDragRef = useRef(false);
 
   const [hoveredNodeId, setHoveredNodeId] = useState<number | null>(null);
+  const [hoveredEdgeKey, setHoveredEdgeKey] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<number | null>(null);
   const [selectedEdge, setSelectedEdge] = useState<PositionedTreeEdge | null>(null);
 
@@ -125,7 +131,9 @@ export const IsnadTreeCanvas: React.FC<IsnadTreeCanvasProps> = ({
     return map;
   }, [treeData]);
 
-  const focusNodeId = hoveredNodeId ?? selectedNodeId;
+  const effectiveSelectedNodeId =
+    selectedNodeId ?? (activeNarratorId !== null && nodeById.has(activeNarratorId) ? activeNarratorId : null);
+  const focusNodeId = hoveredNodeId ?? effectiveSelectedNodeId;
   const lineage = useMemo(() => {
     if (focusNodeId === null || !treeData) return null;
     return collectLineageReach(focusNodeId, treeData.edges);
@@ -170,10 +178,24 @@ export const IsnadTreeCanvas: React.FC<IsnadTreeCanvasProps> = ({
     return () => el.removeEventListener('wheel', onWheel);
   }, []);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (selectedEdge) {
+        setSelectedEdge(null);
+      } else if (selectedNodeId !== null) {
+        setSelectedNodeId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedEdge, selectedNodeId]);
+
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest('[data-tree-interactive="true"]')) return;
     setIsPanning(true);
+    didDragRef.current = false;
     panOriginRef.current = {
       clientX: e.clientX,
       clientY: e.clientY,
@@ -184,10 +206,22 @@ export const IsnadTreeCanvas: React.FC<IsnadTreeCanvasProps> = ({
 
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!isPanning) return;
+    const dx = e.clientX - panOriginRef.current.clientX;
+    const dy = e.clientY - panOriginRef.current.clientY;
+    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+      didDragRef.current = true;
+    }
     setPan({
-      x: panOriginRef.current.panX + (e.clientX - panOriginRef.current.clientX),
-      y: panOriginRef.current.panY + (e.clientY - panOriginRef.current.clientY),
+      x: panOriginRef.current.panX + dx,
+      y: panOriginRef.current.panY + dy,
     });
+  };
+
+  const handleMouseUpStage = () => {
+    if (isPanning && !didDragRef.current && selectedEdge) {
+      setSelectedEdge(null);
+    }
+    setIsPanning(false);
   };
 
   const handleExportSvg = () => {
@@ -289,6 +323,16 @@ export const IsnadTreeCanvas: React.FC<IsnadTreeCanvasProps> = ({
               </>
             )}
           </button>
+
+          {activeContextLabel && (
+            <span
+              title={`العرض الحالي: ${activeContextLabel}`}
+              className="hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800/70 border border-slate-700/80 text-[11px] text-slate-200 max-w-[220px] truncate"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
+              <span className="truncate">{activeContextLabel}</span>
+            </span>
+          )}
         </div>
 
         {/* Right Controls: Stats + Zoom + Export */}
@@ -362,7 +406,7 @@ export const IsnadTreeCanvas: React.FC<IsnadTreeCanvasProps> = ({
         ref={viewportRef}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
-        onMouseUp={() => setIsPanning(false)}
+        onMouseUp={handleMouseUpStage}
         onMouseLeave={() => setIsPanning(false)}
         className={`relative flex-1 min-h-0 overflow-hidden ${
           isPanning ? 'cursor-grabbing' : 'cursor-grab'
@@ -405,6 +449,7 @@ export const IsnadTreeCanvas: React.FC<IsnadTreeCanvasProps> = ({
                   const colorHex = getEdgeColorHex(edge, colorMode, nodeTierById);
                   const isEdgeSelected =
                     selectedEdge?.source === edge.source && selectedEdge?.target === edge.target;
+                  const isEdgeHovered = hoveredEdgeKey === key;
                   const dimmed = Boolean(lineage && !lineage.edgeKeys.has(key));
                   const dashed = colorMode === 'connection' && edge.connection.status === 'gap_time';
 
@@ -413,29 +458,52 @@ export const IsnadTreeCanvas: React.FC<IsnadTreeCanvasProps> = ({
                       key={key}
                       data-tree-interactive="true"
                       className="cursor-pointer"
+                      onMouseEnter={() => setHoveredEdgeKey(key)}
+                      onMouseLeave={() => setHoveredEdgeKey((cur) => (cur === key ? null : cur))}
                       onClick={(ev) => {
                         ev.stopPropagation();
                         setSelectedEdge(edge);
                       }}
                     >
                       {/* Wide invisible hit target for easy edge clicking */}
-                      <path d={edge.pathD} fill="none" stroke="transparent" strokeWidth={14} />
+                      <path d={edge.pathD} fill="none" stroke="transparent" strokeWidth={18} />
+                      {(isEdgeSelected || isEdgeHovered) && (
+                        <path
+                          d={edge.pathD}
+                          fill="none"
+                          stroke={isEdgeSelected ? '#fbbf24' : '#ffffff'}
+                          strokeWidth={edge.strokeWidth + 6}
+                          strokeLinecap="round"
+                          opacity={isEdgeSelected ? 0.35 : 0.16}
+                        />
+                      )}
                       <path
                         d={edge.pathD}
                         fill="none"
                         stroke={isEdgeSelected ? '#ffffff' : colorHex}
-                        strokeWidth={isEdgeSelected ? edge.strokeWidth + 2 : edge.strokeWidth}
+                        strokeWidth={
+                          isEdgeSelected
+                            ? edge.strokeWidth + 2
+                            : isEdgeHovered
+                              ? edge.strokeWidth + 1.4
+                              : edge.strokeWidth
+                        }
                         strokeDasharray={dashed ? '6 4' : undefined}
                         strokeLinecap="round"
-                        opacity={dimmed ? 0.12 : isEdgeSelected ? 1 : 0.72}
+                        opacity={dimmed && !isEdgeHovered ? 0.12 : isEdgeSelected || isEdgeHovered ? 1 : 0.74}
                       />
-                      {edge.weight >= 2 && !dimmed && (
+                      {(edge.weight >= 2 || isEdgeHovered || isEdgeSelected) && !dimmed && (
                         <g transform={`translate(${edge.midX}, ${edge.midY})`}>
-                          <circle r={9} fill="#0e1116" stroke={colorHex} strokeWidth={1.3} />
+                          <circle
+                            r={isEdgeHovered || isEdgeSelected ? 11 : 9.5}
+                            fill="#0e1116"
+                            stroke={isEdgeSelected ? '#fbbf24' : colorHex}
+                            strokeWidth={isEdgeHovered || isEdgeSelected ? 2 : 1.4}
+                          />
                           <text
                             textAnchor="middle"
                             dominantBaseline="central"
-                            fill="#e2e8f0"
+                            fill="#f8fafc"
                             fontSize="10"
                             fontWeight="700"
                           >
@@ -452,21 +520,25 @@ export const IsnadTreeCanvas: React.FC<IsnadTreeCanvasProps> = ({
               <g>
                 {layout.nodes.map((node) => {
                   const accent = getTierStrokeHex(node.tier);
-                  const isSelected = selectedNodeId === node.id;
+                  const isPinned = selectedNodeId === node.id;
+                  const isSelected = isPinned || effectiveSelectedNodeId === node.id;
+                  const isHovered = hoveredNodeId === node.id;
                   const dimmed = Boolean(lineage && !lineage.nodeIds.has(node.id));
-                  const fill = isSelected ? '#1c2432' : '#141923';
+                  const fill = isSelected ? '#1c2432' : isHovered ? '#18202c' : '#141923';
                   const stroke = isSelected
                     ? '#fbbf24'
-                    : node.isCommonLink
-                      ? '#f59e0b'
-                      : accent;
+                    : isHovered
+                      ? '#e2e8f0'
+                      : node.isCommonLink
+                        ? '#f59e0b'
+                        : accent;
 
                   return (
                     <g
                       key={node.id}
                       data-tree-interactive="true"
                       transform={`translate(${node.x}, ${node.y})`}
-                      opacity={dimmed ? 0.2 : 1}
+                      opacity={dimmed ? 0.18 : 1}
                       className="cursor-pointer"
                       onMouseEnter={() => setHoveredNodeId(node.id)}
                       onMouseLeave={() => setHoveredNodeId((cur) => (cur === node.id ? null : cur))}
@@ -476,60 +548,113 @@ export const IsnadTreeCanvas: React.FC<IsnadTreeCanvasProps> = ({
                         onSelectNarrator(node.id);
                       }}
                     >
-                      {node.isCommonLink && (
+                      {(node.isCommonLink || isSelected) && (
                         <rect
-                          x={-3}
-                          y={-3}
-                          width={node.width + 6}
-                          height={node.height + 6}
-                          rx={13}
+                          x={-3.5}
+                          y={-3.5}
+                          width={node.width + 7}
+                          height={node.height + 7}
+                          rx={13.5}
                           fill="none"
-                          stroke="#f59e0b"
-                          strokeOpacity={0.35}
-                          strokeWidth={2}
+                          stroke={isSelected ? '#fbbf24' : '#f59e0b'}
+                          strokeOpacity={isSelected ? 0.55 : 0.32}
+                          strokeWidth={isSelected ? 2.5 : 2}
                         />
                       )}
                       <rect
                         width={node.width}
                         height={node.height}
-                        rx={10}
+                        rx={11}
                         fill={fill}
                         stroke={stroke}
-                        strokeWidth={isSelected || node.isCommonLink ? 2 : 1.25}
+                        strokeWidth={isSelected || node.isCommonLink || isHovered ? 2 : 1.3}
                       />
                       {/* Colored Tier Accent Strip on right edge */}
                       <rect
-                        x={node.width - 5}
-                        y={6}
+                        x={node.width - 5.5}
+                        y={7}
                         width={3.5}
-                        height={node.height - 12}
+                        height={node.height - 14}
                         rx={2}
                         fill={accent}
                       />
-                      <text
-                        x={node.width - 13}
-                        y={21}
-                        textAnchor="start"
-                        direction="rtl"
-                        fill="#f8fafc"
-                        fontSize="12"
-                        fontWeight="700"
+                      {/* Real HTML RTL text layout inside foreignObject: zero premature ellipsis, crisp Arabic shaping */}
+                      <foreignObject
+                        x={8}
+                        y={4}
+                        width={node.width - 21}
+                        height={node.height - 8}
+                        style={{ overflow: 'visible', pointerEvents: 'none' }}
                       >
-                        {node.shortName.length > 20
-                          ? `${node.shortName.slice(0, 19)}…`
-                          : node.shortName}
-                      </text>
-                      <text
-                        x={node.width - 13}
-                        y={42}
-                        textAnchor="start"
-                        direction="rtl"
-                        fill={accent}
-                        fontSize="10"
-                        fontWeight="600"
-                      >
-                        {`${node.tierLabel} • ${node.hadithCount} حديث${node.isCommonLink ? ' ★ مدار' : ''}`}
-                      </text>
+                        <div
+                          {...({ xmlns: 'http://www.w3.org/1999/xhtml' } as React.HTMLAttributes<HTMLDivElement>)}
+                          dir="rtl"
+                          style={{
+                            width: '100%',
+                            height: '100%',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            justifyContent: 'center',
+                            gap: '2px',
+                            textAlign: 'right',
+                            fontFamily: '"Segoe UI", Tahoma, sans-serif',
+                          }}
+                        >
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: '6px',
+                            }}
+                          >
+                            <span
+                              style={{
+                                color: '#f8fafc',
+                                fontSize: '12.5px',
+                                fontWeight: 700,
+                                lineHeight: 1.35,
+                                overflow: 'hidden',
+                                display: '-webkit-box',
+                                WebkitLineClamp: 2,
+                                WebkitBoxOrient: 'vertical',
+                              }}
+                            >
+                              {node.shortName}
+                            </span>
+                            {isPinned && (
+                              <span
+                                style={{
+                                  flexShrink: 0,
+                                  fontSize: '9px',
+                                  fontWeight: 800,
+                                  color: '#fde68a',
+                                  background: 'rgba(245, 158, 11, 0.2)',
+                                  border: '1px solid rgba(251, 191, 36, 0.45)',
+                                  borderRadius: '5px',
+                                  padding: '1px 5px',
+                                  lineHeight: 1.2,
+                                }}
+                              >
+                                محدد
+                              </span>
+                            )}
+                          </div>
+                          <div
+                            style={{
+                              color: accent,
+                              fontSize: '10px',
+                              fontWeight: 600,
+                              lineHeight: 1.25,
+                              whiteSpace: 'nowrap',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                            }}
+                          >
+                            {`${node.tierLabel} • ${node.hadithCount} حديث${node.isCommonLink ? ' ★ مدار' : ''}`}
+                          </div>
+                        </div>
+                      </foreignObject>
                     </g>
                   );
                 })}
@@ -560,13 +685,33 @@ export const IsnadTreeCanvas: React.FC<IsnadTreeCanvasProps> = ({
           </span>
         </div>
 
+        {/* Subtle Bottom-Right Interaction Hint (hidden when edge drawer is open) */}
+        {!selectedEdge && treeData && treeData.nodes.length > 0 && (
+          <div
+            dir="rtl"
+            className="pointer-events-none absolute bottom-3 right-3 rounded-lg bg-[#131720]/80 border border-slate-800/80 px-2.5 py-1 text-[10px] text-slate-400 backdrop-blur-sm"
+          >
+            اضغط راوياً لفتح ترجمته وتثبيت مساره • اضغط أي خط لعرض الأحاديث المشتركة • اسحب للتحريك
+          </div>
+        )}
+
         {/* Hovered Narrator Quick HUD */}
         {hoveredNode && (
           <div
             dir="rtl"
             className="pointer-events-none absolute top-3 left-3 max-w-xs rounded-xl bg-[#141923]/95 border border-amber-500/40 p-3 text-xs shadow-xl space-y-1"
           >
-            <div className="font-extrabold text-white">{hoveredNode.fullName}</div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-extrabold text-white">{hoveredNode.shortName}</span>
+              {selectedNodeId === hoveredNode.id && (
+                <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[9px] font-bold shrink-0">
+                  محدد
+                </span>
+              )}
+            </div>
+            {hoveredNode.fullName !== hoveredNode.shortName && (
+              <div className="text-[11px] text-slate-300 leading-relaxed">{hoveredNode.fullName}</div>
+            )}
             <div className="text-[11px] text-amber-300">
               {hoveredNode.tierLabel}
               {hoveredNode.gradeText ? ` — ${hoveredNode.gradeText}` : ''}
@@ -590,11 +735,19 @@ export const IsnadTreeCanvas: React.FC<IsnadTreeCanvasProps> = ({
                   {nodeById.get(selectedEdge.source)?.shortName} ←{' '}
                   {nodeById.get(selectedEdge.target)?.shortName}
                 </div>
-                <div className="text-[10px] text-slate-400 mt-0.5 flex flex-wrap gap-2">
+                <div className="text-[10px] text-slate-400 mt-0.5 flex flex-wrap items-center gap-1.5">
                   <span>{selectedEdge.hadithIds.length} حديث على هذه الوصلة</span>
-                  {selectedEdge.connection.timeOverlap && (
-                    <span className="text-emerald-300">
-                      تلاقي: {selectedEdge.connection.timeOverlap}
+                  {selectedEdge.connection.status === 'connected' ? (
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-bold">
+                      تلاقي زمني{selectedEdge.connection.timeOverlap ? `: ${selectedEdge.connection.timeOverlap}` : ''}
+                    </span>
+                  ) : selectedEdge.connection.status === 'gap_time' ? (
+                    <span className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-rose-300 font-bold">
+                      تنبيه عدم تلاقي
+                    </span>
+                  ) : (
+                    <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">
+                      التلاقي غير متحقق
                     </span>
                   )}
                   {selectedEdge.connection.commonPlaces.length > 0 && (

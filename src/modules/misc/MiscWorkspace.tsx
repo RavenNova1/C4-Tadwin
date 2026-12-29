@@ -5,6 +5,8 @@ import {
   compactMiscStoreForStorage,
   DEFAULT_MISC_SETTINGS,
   getTodayLocalIso,
+  MISC_CACHE_KEY,
+  MISC_STORE_UPDATED_EVENT,
   MiscCalendarEvent,
   MiscCategoryDef,
   MiscDrawingBoard,
@@ -26,8 +28,6 @@ const MiscScratchpadView = lazy(() =>
 const MiscSettingsView = lazy(() =>
   import('./MiscSettingsView').then((m) => ({ default: m.MiscSettingsView }))
 );
-
-const MISC_CACHE_KEY = 'aljami_misc_cache_v2';
 
 function loadCachedMisc(): MiscStoreData {
   try {
@@ -56,17 +56,34 @@ export const MiscWorkspace: React.FC = () => {
 
   const [todayIso, setTodayIso] = useState<string>(() => getTodayLocalIso());
   useEffect(() => {
+    let midnightTimer: number | null = null;
+    const scheduleNextMidnight = () => {
+      if (midnightTimer !== null) window.clearTimeout(midnightTimer);
+      const now = new Date();
+      const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 2);
+      const delay = Math.max(10_000, nextMidnight.getTime() - now.getTime());
+      midnightTimer = window.setTimeout(() => {
+        syncToday();
+        scheduleNextMidnight();
+      }, delay);
+    };
     const syncToday = () => {
       const latest = getTodayLocalIso();
       setTodayIso((prev) => (prev === latest ? prev : latest));
     };
-    const id = window.setInterval(syncToday, 60_000);
+    const onVisibility = () => {
+      if (!document.hidden) {
+        syncToday();
+        scheduleNextMidnight();
+      }
+    };
+    scheduleNextMidnight();
     window.addEventListener('focus', syncToday);
-    document.addEventListener('visibilitychange', syncToday);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
-      window.clearInterval(id);
+      if (midnightTimer !== null) window.clearTimeout(midnightTimer);
       window.removeEventListener('focus', syncToday);
-      document.removeEventListener('visibilitychange', syncToday);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, []);
 
@@ -108,12 +125,28 @@ export const MiscWorkspace: React.FC = () => {
     };
   }, []);
 
+  // Stay synced if CalendarReminderHost seeds trial events or acknowledges reminders
+  useEffect(() => {
+    const onExternalUpdate = (e: Event) => {
+      const detail = (e as CustomEvent<{ source?: string; store?: MiscStoreData }>)?.detail;
+      if (!detail || detail.source === 'workspace' || !detail.store) return;
+      setStore(sanitizeMiscStore(detail.store));
+    };
+    window.addEventListener(MISC_STORE_UPDATED_EVENT, onExternalUpdate);
+    return () => window.removeEventListener(MISC_STORE_UPDATED_EVENT, onExternalUpdate);
+  }, []);
+
   const updateStore = useCallback(
     (updater: (prev: MiscStoreData) => MiscStoreData, toast?: string) => {
       setStore((prev) => {
         const next = updater(prev);
         const compact = compactMiscStoreForStorage(next);
         pendingSavePayloadRef.current = compact;
+        window.dispatchEvent(
+          new CustomEvent(MISC_STORE_UPDATED_EVENT, {
+            detail: { source: 'workspace', store: next },
+          })
+        );
         if (saveTimerRef.current !== null) {
           window.clearTimeout(saveTimerRef.current);
         }

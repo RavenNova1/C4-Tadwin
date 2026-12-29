@@ -232,10 +232,46 @@ export const BackupHistoryModal: React.FC<BackupHistoryModalProps> = ({
         ? extractSnapshotParagraphs({
             content: selectedDetail.content,
             plainText: selectedDetail.plainText,
+            draftContent: selectedDetail.draftContent,
+            draftPlainText: selectedDetail.draftPlainText,
           })
         : [],
     [selectedDetail]
   );
+
+  const previewStats = useMemo(() => {
+    let mediaCount = 0;
+    let commentsCount = 0;
+    let hasDraft = false;
+    for (const b of previewBlocks) {
+      if (b.kind === 'media') {
+        mediaCount++;
+        commentsCount += b.meta?.comments?.length || 0;
+      } else if (b.kind === 'draft') {
+        hasDraft = true;
+      }
+    }
+    return { mediaCount, commentsCount, hasDraft };
+  }, [previewBlocks]);
+
+  const fullReadablePreviewText = useMemo(() => {
+    if (previewBlocks.length === 0) return selectedDetail?.plainText || '';
+    return previewBlocks
+      .map((b) => {
+        const parts: string[] = [];
+        if (b.meta?.badge) parts.push(`[${b.meta.badge}]`);
+        if (b.text) parts.push(b.text);
+        if (b.meta?.url) parts.push(b.meta.url);
+        if (b.meta?.comments?.length) {
+          for (const c of b.meta.comments) {
+            const head = [`[${c.timeLabel}]`, c.pinned ? '📌' : '', c.title || ''].filter(Boolean).join(' ');
+            parts.push(`  • ${head}${c.body ? `\n    ${c.body}` : ''}`);
+          }
+        }
+        return parts.join('\n');
+      })
+      .join('\n\n');
+  }, [previewBlocks, selectedDetail]);
 
   const lineDiff = useMemo(() => {
     if (!selectedDetail) return null;
@@ -832,7 +868,7 @@ export const BackupHistoryModal: React.FC<BackupHistoryModalProps> = ({
                       type="button"
                       onClick={() =>
                         void handleCopyText(
-                          selectedDetail.plainText || '',
+                          fullReadablePreviewText,
                           `all_${selectedSummary.backupFilename}`
                         )
                       }
@@ -871,32 +907,99 @@ export const BackupHistoryModal: React.FC<BackupHistoryModalProps> = ({
                         <h3 className="text-lg font-bold font-serif text-stone-900">
                           {selectedDetail.title || 'بدون عنوان'}
                         </h3>
-                        {selectedSummary.label && (
-                          <div className="mt-1 text-xs font-medium text-amber-800">
-                            وصف اللقطة: {selectedSummary.label}
-                          </div>
-                        )}
+                        <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] font-medium text-stone-500">
+                          {previewStats.mediaCount > 0 && (
+                            <span className="px-2 py-0.5 rounded-full bg-[#F5EBD6] border border-[#D4B98A] text-[#7A4416] font-bold">
+                              {previewStats.mediaCount} وسائط / فيديو
+                            </span>
+                          )}
+                          {previewStats.commentsCount > 0 && (
+                            <span className="px-2 py-0.5 rounded-full bg-[#E5EFE7] border border-[#AFC8B6] text-[#27513B] font-bold">
+                              {previewStats.commentsCount} تعليق زمني
+                            </span>
+                          )}
+                          {previewStats.hasDraft && (
+                            <span className="px-2 py-0.5 rounded-full bg-[#EFE7D8] border border-[#D6CABA] text-[#574534] font-bold">
+                              تحتوي على مسودة
+                            </span>
+                          )}
+                          {selectedSummary.label && (
+                            <span className="text-amber-800">
+                              وصف اللقطة: {selectedSummary.label}
+                            </span>
+                          )}
+                        </div>
                       </div>
 
                       {previewBlocks.length === 0 ? (
                         <div className="text-xs text-stone-400 py-8 text-center">
-                          هذه اللقطة فارغة من النصوص.
+                          هذه اللقطة فارغة تماماً (لا نصوص ولا وسائط ولا مسودة).
                         </div>
                       ) : (
                         previewBlocks.map((block, i) => (
                           <div
                             key={i}
-                            className={`group relative rounded-xl px-3.5 py-2 transition-colors border ${
+                            className={`group relative rounded-xl px-3.5 py-2.5 transition-colors border ${
                               block.kind === 'heading'
                                 ? 'bg-amber-50/35 border-amber-200/60 font-serif font-bold text-stone-900 text-[15.5px]'
                                 : block.kind === 'quote'
                                   ? 'bg-stone-50 border-stone-200/80 border-r-4 border-r-amber-600/60 text-stone-800 text-[14px]'
                                   : block.kind === 'callout'
                                     ? 'bg-emerald-50/35 border-emerald-200/70 text-stone-800 text-[14px]'
-                                    : 'bg-white border-stone-200/60 hover:border-stone-300 text-stone-800 text-[14.5px] leading-loose'
+                                    : block.kind === 'media'
+                                      ? 'bg-[#FBF6EC] border-[#DFD2BC] border-r-[3px] border-r-[#8A4A1F] text-[#2E241B] text-[13.5px]'
+                                      : block.kind === 'draft'
+                                        ? 'bg-[#F7F1E5]/80 border-[#D9CCB5] border-dashed text-[#4A3929] text-[13.5px] leading-relaxed'
+                                        : 'bg-white border-stone-200/60 hover:border-stone-300 text-stone-800 text-[14.5px] leading-loose'
                             }`}
                           >
+                            {block.meta?.badge && (
+                              <div className="mb-1 flex items-center gap-2 flex-wrap">
+                                <span className="text-[10.5px] font-bold px-2 py-0.5 rounded-full bg-[#EFE4D1] border border-[#D4B98A]/80 text-[#6B3A14]">
+                                  {block.meta.badge}
+                                </span>
+                                {block.meta.url && (
+                                  <span dir="ltr" className="text-[10px] font-mono text-[#8E7B64] truncate max-w-[320px]">
+                                    {block.meta.url}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+
                             <div className="whitespace-pre-wrap break-words pl-24">{block.text}</div>
+
+                            {block.meta?.comments && block.meta.comments.length > 0 && (
+                              <div className="mt-2 pt-2 border-t border-[#DFD2BC]/75 space-y-1.5">
+                                {block.meta.comments.map((cm) => (
+                                  <div
+                                    key={cm.id}
+                                    className="rounded-lg bg-[#FDF9F0] border border-[#DCC69E]/85 px-2.5 py-1.5 text-[12.5px] space-y-0.5"
+                                  >
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span dir="ltr" className="font-mono text-[10.5px] font-bold px-1.5 py-0.2 rounded bg-[#F5EBD6] border border-[#D4B98A] text-[#7A4416]">
+                                        {cm.timeLabel}
+                                      </span>
+                                      {cm.pinned && (
+                                        <span className="text-[9.5px] font-bold px-1.5 py-0.2 rounded bg-[#A6651D] text-[#FFFBF4]">
+                                          مثبت
+                                        </span>
+                                      )}
+                                      {cm.title && <span className="font-bold text-[#2E241B]">{cm.title}</span>}
+                                      {cm.tags?.map((tg) => (
+                                        <span key={tg} className="text-[10px] px-1 rounded bg-[#EFE7D8] text-[#665441]">
+                                          #{tg}
+                                        </span>
+                                      ))}
+                                    </div>
+                                    {cm.body && (
+                                      <div className="text-[#3E3024] whitespace-pre-wrap leading-relaxed">
+                                        {cm.body}
+                                      </div>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
 
                             <div className="absolute left-2 top-2 opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1 bg-white/95 rounded-lg border border-stone-200 p-0.5 shadow-2xs">
                               {onInsertFragment && (

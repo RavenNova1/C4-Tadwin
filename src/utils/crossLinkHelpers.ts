@@ -381,7 +381,37 @@ export function extractPlainTextFromDocJson(node: any): string {
   if (node.type === 'dateChip') {
     return String(node.attrs?.label || node.attrs?.isoDate || '');
   }
-  if (!Array.isArray(node.content)) return '';
+  const edgeBmLabel =
+    typeof node.attrs?.edgeBookmark?.label === 'string' && node.attrs.edgeBookmark.label.trim()
+      ? ` [${node.attrs.edgeBookmark.label.trim()}]`
+      : '';
+  if (node.type === 'bookmarkBlock' || node.type === 'embedBlock') {
+    const parts: string[] = [];
+    if (node.attrs?.title) parts.push(String(node.attrs.title));
+    if (Array.isArray(node.attrs?.bookmarks)) {
+      for (const bm of node.attrs.bookmarks) {
+        if (!bm || typeof bm !== 'object') continue;
+        if (bm.title) parts.push(String(bm.title));
+        if (bm.doc) parts.push(extractPlainTextFromDocJson(bm.doc));
+        else if (bm.label) parts.push(String(bm.label));
+        if (bm.edgeBookmark?.label) parts.push(String(bm.edgeBookmark.label));
+      }
+    }
+    return `${parts.filter(Boolean).join('\n')}${edgeBmLabel}`;
+  }
+  if (node.type === 'subPaperDeck') {
+    const parts: string[] = [];
+    if (node.attrs?.title) parts.push(String(node.attrs.title));
+    if (Array.isArray(node.attrs?.items)) {
+      for (const it of node.attrs.items) {
+        if (!it || typeof it !== 'object') continue;
+        if (it.title) parts.push(String(it.title));
+        if (it.content) parts.push(extractPlainTextFromDocJson(it.content));
+      }
+    }
+    return `${parts.filter(Boolean).join('\n')}${edgeBmLabel}`;
+  }
+  if (!Array.isArray(node.content)) return edgeBmLabel.trim();
 
   const isBlock = [
     'doc',
@@ -408,7 +438,7 @@ export function extractPlainTextFromDocJson(node: any): string {
       : ''
   );
 
-  return isBlock ? inner : inner;
+  return isBlock ? `${inner}${edgeBmLabel}` : `${inner}${edgeBmLabel}`;
 }
 
 function extractReadableBlockText(node: any): string {
@@ -459,6 +489,25 @@ export function extractMasalaLinksFromDoc(content: any, plainText?: string): Ext
     }
     if (node.type === 'sectionTransclusion') {
       pushLink(node.attrs?.masalaId, node.attrs?.masalaTitle || '');
+      return;
+    }
+    if (
+      (node.type === 'bookmarkBlock' || node.type === 'embedBlock') &&
+      Array.isArray(node.attrs?.bookmarks)
+    ) {
+      for (const bm of node.attrs.bookmarks) {
+        if (bm && typeof bm === 'object' && bm.doc) {
+          walk(bm.doc);
+        }
+      }
+      return;
+    }
+    if (node.type === 'subPaperDeck' && Array.isArray(node.attrs?.items)) {
+      for (const it of node.attrs.items) {
+        if (it && typeof it === 'object' && it.content) {
+          walk(it.content);
+        }
+      }
       return;
     }
     if (node.type === 'text' && typeof node.text === 'string' && node.text.includes('[[')) {

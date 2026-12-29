@@ -151,6 +151,7 @@ pub struct AppState {
     pub settings_write_lock: Arc<tokio::sync::Mutex<()>>,
     pub last_api_activity_ms: Arc<AtomicU64>,
     pub has_trimmed_since_activity: Arc<AtomicBool>,
+    pub idle_notify: Arc<tokio::sync::Notify>,
     pub http_client: HttpClient,
     pub http_client_no_redirect: HttpClient,
 }
@@ -178,6 +179,7 @@ impl AppState {
             settings_write_lock: Arc::new(tokio::sync::Mutex::new(())),
             last_api_activity_ms: Arc::new(AtomicU64::new(now_millis())),
             has_trimmed_since_activity: Arc::new(AtomicBool::new(false)),
+            idle_notify: Arc::new(tokio::sync::Notify::new()),
             http_client,
             http_client_no_redirect,
         }
@@ -198,7 +200,9 @@ impl AppState {
 
     pub fn record_activity(&self) {
         self.last_api_activity_ms.store(now_millis(), Ordering::Relaxed);
-        self.has_trimmed_since_activity.store(false, Ordering::Relaxed);
+        if self.has_trimmed_since_activity.swap(false, Ordering::Relaxed) {
+            self.idle_notify.notify_one();
+        }
     }
 
     pub fn mark_trimmed(&self) {

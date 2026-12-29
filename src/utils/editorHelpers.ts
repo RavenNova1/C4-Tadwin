@@ -832,6 +832,22 @@ export function serializeProseMirrorNodeToText(node: any): string {
     return pathStr ? `📎 ${title}${pagePart} — [${pathStr}]` : `📎 ${title}${pagePart}`;
   }
 
+  if (node.type === 'subPaperDeck') {
+    const deckTitle = typeof node.attrs?.title === 'string' ? node.attrs.title.trim() : '';
+    const items = Array.isArray(node.attrs?.items) ? node.attrs.items : [];
+    const lines: string[] = [];
+    if (deckTitle) lines.push(`[${deckTitle}]`);
+    for (const it of items) {
+      if (!it || typeof it !== 'object') continue;
+      const t = String(it.title || '').trim();
+      const body = it.content ? serializeProseMirrorNodeToText(it.content).trim() : '';
+      if (t && body) lines.push(`— ${t}:\n${body}`);
+      else if (t) lines.push(`— ${t}`);
+      else if (body) lines.push(body);
+    }
+    return lines.join('\n\n');
+  }
+
   if (Array.isArray(node.content)) {
     return node.content
       .map((child: any) => serializeProseMirrorNodeToText(child))

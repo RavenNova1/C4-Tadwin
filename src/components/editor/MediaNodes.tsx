@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { Node, mergeAttributes } from '@tiptap/core';
 import { Image as ImageExtension, ImageOptions } from '@tiptap/extension-image';
 import { NodeViewWrapper, ReactNodeViewRenderer } from '@tiptap/react';
@@ -28,7 +28,15 @@ import {
   ExternalLink,
   Loader2,
   Timer,
+  Scissors,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
+import type { MediaStudioSavedResult } from './TadwinMediaStudioModal';
+
+const TadwinMediaStudioModal = lazy(() =>
+  import('./TadwinMediaStudioModal').then((m) => ({ default: m.TadwinMediaStudioModal }))
+);
 import {
   MEDIA_PLAYBACK_SPEEDS,
   MediaMarker,
@@ -152,14 +160,14 @@ const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
       {/* Track background */}
       <div
         className={`relative w-full h-1.5 rounded-full overflow-hidden ${
-          isDark ? 'bg-stone-700/90' : 'bg-stone-200/90'
+          isDark ? 'bg-[#4B3D30]/90' : 'bg-[#DED2BE]/90'
         }`}
       >
         {/* Buffered progress */}
         {bufferedPct > 0 && (
           <div
             className={`absolute inset-y-0 left-0 rounded-full ${
-              isDark ? 'bg-stone-500/70' : 'bg-stone-300/80'
+              isDark ? 'bg-[#7A634C]/70' : 'bg-[#C7B496]/80'
             }`}
             style={{ width: `${bufferedPct}%` }}
           />
@@ -171,11 +179,11 @@ const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
             className={`absolute inset-y-0 ${
               segmentLoopEnabled
                 ? isDark
-                  ? 'bg-amber-400/55'
-                  : 'bg-amber-300/85'
+                  ? 'bg-[#D99A4E]/60'
+                  : 'bg-[#D8B47A]/85'
                 : isDark
-                  ? 'bg-amber-400/25'
-                  : 'bg-amber-200/60'
+                  ? 'bg-[#D99A4E]/28'
+                  : 'bg-[#E5CEA4]/60'
             }`}
             style={{ left: `${abStartPct}%`, width: `${abWidthPct}%` }}
           />
@@ -184,7 +192,7 @@ const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
         {/* Played fill */}
         <div
           className={`absolute inset-y-0 left-0 rounded-full ${
-            isDark ? 'bg-amber-500' : 'bg-amber-700'
+            isDark ? 'bg-[#D99A4E]' : 'bg-[#8A4A1F]'
           }`}
           style={{ width: `${playedPct}%` }}
         />
@@ -205,7 +213,7 @@ const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
               title={`${formatMediaTime(m.time)} — ${m.label || 'علامة زمنية'}`}
               aria-label={`الانتقال إلى ${formatMediaTime(m.time)}`}
               style={{ left: `${leftPct}%` }}
-              className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 z-20 w-2 h-3.5 rounded-sm bg-amber-400 hover:bg-amber-300 border border-stone-900/40 shadow-xs cursor-pointer transition-transform hover:scale-125"
+              className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 z-20 w-2 h-3.5 rounded-sm bg-[#D99A4E] hover:bg-[#E7B16C] border border-[#2B221A]/45 shadow-xs cursor-pointer transition-transform hover:scale-125"
             />
           );
         })}
@@ -228,8 +236,8 @@ const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
       <div
         className={`pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-3.5 h-3.5 rounded-full shadow-sm border-2 transition-transform group-hover/scrub:scale-110 ${
           isDark
-            ? 'bg-amber-400 border-stone-950'
-            : 'bg-amber-700 border-white'
+            ? 'bg-[#E3AA60] border-[#261E17]'
+            : 'bg-[#8A4A1F] border-[#FDF9F1]'
         }`}
         style={{ left: `${playedPct}%` }}
       />
@@ -406,18 +414,18 @@ const AdvancedMediaTray: React.FC<SharedMediaControlProps> = ({
     <div
       data-testid="media-advanced-tray"
       data-media-interactive="true"
-      className="pt-2.5 mt-2 border-t border-stone-200/80 space-y-2.5 font-sans text-xs"
+      className="pt-2.5 mt-2 border-t border-[#D8CBB4]/75 space-y-2.5 font-sans text-xs"
       onMouseDown={(e) => e.stopPropagation()}
     >
       {/* A → B Segment Loop Controls */}
       <div className="flex items-center justify-between flex-wrap gap-2">
         <div className="flex items-center gap-1.5 flex-wrap">
-          <span className="text-[11px] font-bold text-stone-600 ml-1">
+          <span className="text-[11px] font-bold text-[#5E4C3B] ml-1">
             تكرار مقطع (<span dir="ltr" className="inline-block">A→B</span>):
           </span>
 
-          <div className="inline-flex items-center gap-1 bg-white border border-stone-200 rounded-lg px-1.5 py-0.5">
-            <span className="text-[10px] font-bold text-stone-400">من</span>
+          <div className="inline-flex items-center gap-1 bg-[#FDFBF6]/90 border border-[#D8CBB4]/90 rounded-lg px-1.5 py-0.5">
+            <span className="text-[10px] font-bold text-[#8E7B64]">من</span>
             <input
               type="text"
               dir="ltr"
@@ -425,23 +433,23 @@ const AdvancedMediaTray: React.FC<SharedMediaControlProps> = ({
               onChange={(e) => commitStart(e.target.value)}
               placeholder="0:00"
               aria-label="بداية التكرار A"
-              className="w-14 text-center text-xs font-mono tabular-nums text-stone-800 bg-transparent focus:outline-none"
+              className="w-14 text-center text-xs font-mono tabular-nums text-[#2E241B] bg-transparent focus:outline-none"
             />
             <button
               type="button"
               onClick={setAFromCurrent}
               title="تعيين البداية A من الثانية الحالية"
               aria-label="تعيين بداية المقطع A من الوقت الحالي"
-              className="px-1.5 py-0.5 rounded bg-stone-100 hover:bg-amber-100 text-stone-700 hover:text-amber-900 text-[10px] font-bold transition-colors cursor-pointer"
+              className="px-1.5 py-0.5 rounded bg-[#F1E7D5] hover:bg-[#E7D8BE] text-[#5C3F23] text-[10px] font-bold transition-colors cursor-pointer"
             >
               A الآن
             </button>
           </div>
 
-          <span className="text-stone-400" aria-hidden="true">←</span>
+          <span className="text-[#9E8B73]" aria-hidden="true">←</span>
 
-          <div className="inline-flex items-center gap-1 bg-white border border-stone-200 rounded-lg px-1.5 py-0.5">
-            <span className="text-[10px] font-bold text-stone-400">إلى</span>
+          <div className="inline-flex items-center gap-1 bg-[#FDFBF6]/90 border border-[#D8CBB4]/90 rounded-lg px-1.5 py-0.5">
+            <span className="text-[10px] font-bold text-[#8E7B64]">إلى</span>
             <input
               type="text"
               dir="ltr"
@@ -449,14 +457,14 @@ const AdvancedMediaTray: React.FC<SharedMediaControlProps> = ({
               onChange={(e) => commitEnd(e.target.value)}
               placeholder="0:15"
               aria-label="نهاية التكرار B"
-              className="w-14 text-center text-xs font-mono tabular-nums text-stone-800 bg-transparent focus:outline-none"
+              className="w-14 text-center text-xs font-mono tabular-nums text-[#2E241B] bg-transparent focus:outline-none"
             />
             <button
               type="button"
               onClick={setBFromCurrent}
               title="تعيين النهاية B من الثانية الحالية وتشغيل التكرار"
               aria-label="تعيين نهاية المقطع B من الوقت الحالي"
-              className="px-1.5 py-0.5 rounded bg-stone-100 hover:bg-amber-100 text-stone-700 hover:text-amber-900 text-[10px] font-bold transition-colors cursor-pointer"
+              className="px-1.5 py-0.5 rounded bg-[#F1E7D5] hover:bg-[#E7D8BE] text-[#5C3F23] text-[10px] font-bold transition-colors cursor-pointer"
             >
               B الآن
             </button>
@@ -469,8 +477,8 @@ const AdvancedMediaTray: React.FC<SharedMediaControlProps> = ({
             data-testid="toggle-ab-loop-btn"
             className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
               segmentLoopEnabled && bounds.isValid
-                ? 'bg-amber-700 border-amber-700 text-white'
-                : 'bg-white border-stone-200 text-stone-700 hover:bg-amber-50 hover:border-amber-300'
+                ? 'bg-[#8A4A1F] border-[#763E18] text-[#FFFBF4]'
+                : 'bg-[#FDF9F1]/85 border-[#D8CBB4]/90 text-[#574534] hover:bg-[#F3E5CA] hover:border-[#CFAF7A]'
             }`}
           >
             <Repeat1 size={12} />
@@ -486,7 +494,7 @@ const AdvancedMediaTray: React.FC<SharedMediaControlProps> = ({
               onClick={clearSegmentLoop}
               title="مسح حدود التكرار"
               aria-label="مسح حدود التكرار A إلى B"
-              className="p-1 rounded-lg text-stone-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+              className="p-1 rounded-lg text-[#96836E] hover:text-[#7C2D2D] hover:bg-[#F4E3E0]/80 transition-colors cursor-pointer"
             >
               <X size={13} />
             </button>
@@ -494,13 +502,13 @@ const AdvancedMediaTray: React.FC<SharedMediaControlProps> = ({
         </div>
       </div>
 
-      {abFeedback && <div className="text-[11px] text-rose-600 font-medium">{abFeedback}</div>}
+      {abFeedback && <div className="text-[11px] text-[#8E3535] font-medium">{abFeedback}</div>}
 
       {/* Timestamp Bookmarks */}
       <div className="space-y-1.5">
         {isEditable && (
           <div className="flex items-center gap-1.5">
-            <Bookmark size={12} className="text-amber-700 shrink-0" />
+            <Bookmark size={12} className="text-[#8A4A1F] shrink-0" />
             <input
               type="text"
               value={markerLabel}
@@ -513,12 +521,12 @@ const AdvancedMediaTray: React.FC<SharedMediaControlProps> = ({
               }}
               placeholder={`أضف علامة عند ${formatMediaTime(currentTime) || '0:00'} (مثلاً: دليل المسألة)...`}
               aria-label="وصف العلامة الزمنية"
-              className="flex-1 min-w-0 bg-white border border-stone-200 rounded-lg px-2.5 py-1 text-[11px] text-stone-800 placeholder:text-stone-400 focus:outline-none focus:border-amber-400"
+              className="flex-1 min-w-0 bg-[#FDFBF6]/90 border border-[#D8CBB4]/90 rounded-lg px-2.5 py-1 text-[11px] text-[#2E241B] placeholder:text-[#96826C] focus:outline-none focus:border-[#B47032]"
             />
             <button
               type="button"
               onClick={handleAddMarker}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-stone-100 hover:bg-amber-100 text-stone-700 hover:text-amber-950 text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#F1E7D5] hover:bg-[#E7D8BE] border border-[#D5C5AA] text-[#5C3A1E] text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap"
             >
               <Plus size={11} />
               <span>حفظ علامة</span>
@@ -531,15 +539,15 @@ const AdvancedMediaTray: React.FC<SharedMediaControlProps> = ({
             {markers.map((m) => (
               <div
                 key={m.id}
-                className="inline-flex items-center gap-1 bg-white border border-stone-200/90 rounded-lg pr-2 pl-1 py-0.5 text-[11px] text-stone-700"
+                className="inline-flex items-center gap-1 bg-[#FDFBF6]/90 border border-[#D8CBB4]/90 rounded-lg pr-2 pl-1 py-0.5 text-[11px] text-[#4E3E2F]"
               >
                 <button
                   type="button"
                   onClick={() => handleJumpMarker(m.time)}
                   title={`الانتقال إلى ${formatMediaTime(m.time)}`}
-                  className="inline-flex items-center gap-1.5 hover:text-amber-800 transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 hover:text-[#7A4416] transition-colors cursor-pointer"
                 >
-                  <span dir="ltr" className="font-mono font-bold text-amber-800 tabular-nums">
+                  <span dir="ltr" className="font-mono font-bold text-[#8A4A1F] tabular-nums">
                     {formatMediaTime(m.time)}
                   </span>
                   <span className="max-w-[160px] truncate">{m.label}</span>
@@ -549,7 +557,7 @@ const AdvancedMediaTray: React.FC<SharedMediaControlProps> = ({
                     type="button"
                     onClick={() => handleRemoveMarker(m.id)}
                     aria-label={`حذف العلامة ${m.label}`}
-                    className="p-0.5 text-stone-400 hover:text-rose-600 cursor-pointer"
+                    className="p-0.5 text-[#96836E] hover:text-[#8E3535] cursor-pointer"
                   >
                     <X size={10} />
                   </button>
@@ -563,7 +571,7 @@ const AdvancedMediaTray: React.FC<SharedMediaControlProps> = ({
   );
 };
 
-const AudioBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, selected, editor }) => {
+const AudioBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, selected, editor, getPos }) => {
   const editorSettings = useEditorSettings();
   const skipSeconds = editorSettings.mediaSkipSeconds ?? 5;
   const showSourceBar = editorSettings.showMediaSourceBar !== false;
@@ -579,6 +587,8 @@ const AudioBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
   const [duration, setDuration] = useState<number>(0);
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [bufferedEnd, setBufferedEnd] = useState<number>(0);
+  const [studioOpen, setStudioOpen] = useState(false);
+  const collapsed = Boolean(node.attrs.collapsed);
   const [showAdvanced, setShowAdvanced] = useState<boolean>(
     () =>
       Boolean(
@@ -632,8 +642,10 @@ const AudioBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
       id: audioPlayerIdRef.current,
       paneId,
       src,
+      title,
       kind: 'audio',
       getCurrentTime: () => audioRef.current?.currentTime || 0,
+      expand: () => updateAttributes({ collapsed: false }),
       seekAndPlay: (seconds: number) => {
         const el = audioRef.current;
         if (!el) return;
@@ -644,7 +656,7 @@ const AudioBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
       },
       getElement: () => audioWrapperRef.current,
     });
-  }, [paneId, src]);
+  }, [paneId, src, title]);
 
   useEffect(() => {
     if (audioRef.current) {
@@ -757,11 +769,10 @@ const AudioBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
       as="div"
       ref={audioWrapperRef}
       data-testid="scholarly-audio-block"
+      data-selected={selected ? 'true' : undefined}
       contentEditable={false}
       dir="rtl"
-      className={`scholarly-media-block scholarly-audio-block my-5 rounded-xl border bg-[#FAF9F5] overflow-hidden transition-colors select-none ${
-        selected ? 'border-amber-500 ring-2 ring-amber-200/70' : 'border-stone-200/90 hover:border-stone-300'
-      }`}
+      className="scholarly-media-block scholarly-audio-block my-5 rounded-2xl overflow-hidden select-none"
     >
       {/* Hidden native audio element controlled via reliable React transport */}
       <audio
@@ -790,8 +801,8 @@ const AudioBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
         {/* Header Row */}
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
-            <div className="w-8 h-8 rounded-lg bg-amber-100/90 text-amber-800 flex items-center justify-center shrink-0">
-              <Headphones size={16} />
+            <div className="w-8 h-8 rounded-xl bg-[#F0E3CB]/90 border border-[#D8C19B]/75 text-[#8A4A1F] flex items-center justify-center shrink-0">
+              <Headphones size={15} />
             </div>
             <div className="min-w-0 flex-1">
               {isEditable ? (
@@ -801,31 +812,31 @@ const AudioBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
                   onChange={(e) => updateAttributes({ title: e.target.value })}
                   placeholder="عنوان التسجيل الصوتي..."
                   aria-label="عنوان التسجيل الصوتي"
-                  className="w-full bg-transparent text-sm font-bold text-stone-900 placeholder:text-stone-400 focus:outline-none focus:bg-white focus:px-2 focus:py-0.5 focus:rounded-md transition-colors font-sans truncate"
+                  className="w-full bg-transparent text-sm font-bold text-[#2E241B] placeholder:text-[#8E7D68] focus:outline-none focus:bg-[#FDFBF6]/90 focus:px-2 focus:py-0.5 focus:rounded-md transition-colors font-sans truncate"
                 />
               ) : (
-                <div className="text-sm font-bold text-stone-900 truncate font-sans">{title}</div>
+                <div className="text-sm font-bold text-[#2E241B] truncate font-sans">{title}</div>
               )}
-              <div className="flex items-center gap-1.5 text-[11px] text-stone-500 font-sans tabular-nums flex-wrap">
+              <div className="flex items-center gap-1.5 text-[11px] text-[#7A6854] font-sans tabular-nums flex-wrap">
                 <span>ملف صوتي</span>
-                <span aria-hidden="true">·</span>
+                <span aria-hidden="true" className="text-[#C7B8A0]">·</span>
                 <span dir="ltr">{ext}</span>
                 {size > 0 && (
                   <>
-                    <span aria-hidden="true">·</span>
+                    <span aria-hidden="true" className="text-[#C7B8A0]">·</span>
                     <span dir="ltr">{formatMediaFileSize(size)}</span>
                   </>
                 )}
                 {loop && (
                   <>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-amber-800 font-semibold">تكرار مستمر</span>
+                    <span aria-hidden="true" className="text-[#C7B8A0]">·</span>
+                    <span className="text-[#8A4A1F] font-semibold">تكرار مستمر</span>
                   </>
                 )}
                 {segmentLoopEnabled && abBounds.isValid && (
                   <>
-                    <span aria-hidden="true">·</span>
-                    <span dir="ltr" className="text-amber-800 font-mono font-semibold">
+                    <span aria-hidden="true" className="text-[#C7B8A0]">·</span>
+                    <span dir="ltr" className="text-[#8A4A1F] font-mono font-semibold">
                       A→B {formatMediaTime(abBounds.start)}–{formatMediaTime(abBounds.end)}
                     </span>
                   </>
@@ -834,33 +845,59 @@ const AudioBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
             </div>
           </div>
 
-          {/* Compact Utility Controls */}
+          {/* Compact Warm Scholarly Controls */}
           <div className="flex items-center gap-1 shrink-0" data-media-interactive="true">
             {isEditable && (
-              <button
-                type="button"
-                data-testid="audio-insert-timestamp-btn"
-                onClick={() => {
-                  mediaPlayerRegistry.markActive(audioPlayerIdRef.current);
-                  dispatchInsertTimestampEvent({
-                    paneId,
-                    seconds: audioRef.current?.currentTime ?? currentTime,
-                    mediaSrc: src,
-                  });
-                }}
+              <>
+                <button
+                  type="button"
+                  data-testid="audio-studio-btn"
+                  onClick={() => setStudioOpen(true)}
+                  title="فتح استوديو القص والدمج وتحسين الصوت"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#EFE4D1] hover:bg-[#E7D7BC] border border-[#CDB58F] text-[#6B3A14] transition-colors cursor-pointer text-[11px] font-bold"
+                >
+                  <Scissors size={12} />
+                  <span className="hidden sm:inline">استوديو</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateAttributes({ collapsed: !collapsed })}
+                  title={collapsed ? 'توسيع التسجيل' : 'طي التسجيل'}
+                  className={`inline-flex items-center gap-0.5 px-2 py-1 rounded-lg border text-[10.5px] font-bold cursor-pointer transition-colors ${
+                    collapsed
+                      ? 'bg-[#8A4A1F] border-[#763E18] text-[#FFFBF4] hover:bg-[#733C17]'
+                      : 'bg-[#FDF9F1]/80 hover:bg-[#F1E7D5] border-[#D8CBB4]/85 text-[#574534]'
+                  }`}
+                >
+                  {collapsed ? <ChevronDown size={12} /> : <ChevronUp size={12} />}
+                  <span className="hidden sm:inline">{collapsed ? 'توسيع' : 'طي'}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="audio-insert-timestamp-btn"
+                  onClick={() => {
+                    mediaPlayerRegistry.markActive(audioPlayerIdRef.current);
+                    dispatchInsertTimestampEvent({
+                      paneId,
+                      seconds: audioRef.current?.currentTime ?? currentTime,
+                      mediaSrc: src,
+                      mediaTitle: title,
+                    });
+                  }}
                 title="إدراج طابع زمني للوقت الحالي في المحرر (Ctrl+M)"
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200/80 text-amber-800 transition-colors cursor-pointer text-[11px] font-bold"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#F5EBD6]/85 hover:bg-[#ECE0C4] border border-[#D4B98A]/85 text-[#7A4416] transition-colors cursor-pointer text-[11px] font-bold"
               >
                 <Timer size={12} />
                 <span className="hidden sm:inline">إدراج طابع زمني</span>
               </button>
+              </>
             )}
             <button
               type="button"
               onClick={() => skipBy(-skipSeconds)}
               title={`رجوع ${skipSeconds} ثوانٍ`}
               aria-label={`رجوع ${skipSeconds} ثوانٍ`}
-              className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded-lg text-stone-500 hover:text-stone-900 hover:bg-stone-200/60 transition-colors cursor-pointer text-[10px] font-mono tabular-nums"
+              className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded-lg text-[#6F5D4B] hover:text-[#2E241B] hover:bg-[#EAE0CE]/70 transition-colors cursor-pointer text-[10px] font-mono tabular-nums"
             >
               <RotateCcw size={12} />
               <span dir="ltr">-{skipSeconds}</span>
@@ -870,7 +907,7 @@ const AudioBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
               onClick={() => skipBy(skipSeconds)}
               title={`تقديم ${skipSeconds} ثوانٍ`}
               aria-label={`تقديم ${skipSeconds} ثوانٍ`}
-              className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded-lg text-stone-500 hover:text-stone-900 hover:bg-stone-200/60 transition-colors cursor-pointer text-[10px] font-mono tabular-nums"
+              className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded-lg text-[#6F5D4B] hover:text-[#2E241B] hover:bg-[#EAE0CE]/70 transition-colors cursor-pointer text-[10px] font-mono tabular-nums"
             >
               <span dir="ltr">+{skipSeconds}</span>
               <RotateCw size={12} />
@@ -883,8 +920,8 @@ const AudioBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
               aria-label="تكرار كامل للملف الصوتي"
               className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
                 loop
-                  ? 'bg-amber-700 border-amber-700 text-white'
-                  : 'bg-white border-stone-200 text-stone-600 hover:bg-amber-50 hover:border-amber-300'
+                  ? 'bg-[#8A4A1F] border-[#763E18] text-[#FFFBF4]'
+                  : 'bg-[#FDF9F1]/80 border-[#D8CBB4]/85 text-[#5E4D3B] hover:bg-[#F3E5CA] hover:border-[#CFAF7A]'
               }`}
             >
               <Repeat size={13} />
@@ -897,8 +934,8 @@ const AudioBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
               aria-label="خيارات التكرار A إلى B والعلامات الزمنية"
               className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                 showAdvanced || (segmentLoopEnabled && abBounds.isValid)
-                  ? 'bg-amber-100 border-amber-300 text-amber-950'
-                  : 'bg-white border-stone-200 text-stone-600 hover:bg-stone-100'
+                  ? 'bg-[#F3E5CA] border-[#CFAF7A] text-[#6B3A14]'
+                  : 'bg-[#FDF9F1]/80 border-[#D8CBB4]/85 text-[#5E4D3B] hover:bg-[#F1E7D5]'
               }`}
             >
               <SlidersHorizontal size={12} />
@@ -909,9 +946,9 @@ const AudioBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
               onClick={cycleSpeed}
               title="تغيير سرعة التشغيل"
               aria-label={`سرعة التشغيل ${speed}x`}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-stone-200 bg-white hover:bg-amber-50 hover:border-amber-300 text-stone-700 text-xs font-mono tabular-nums font-semibold transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#D8CBB4]/85 bg-[#FDF9F1]/80 hover:bg-[#F3E5CA] hover:border-[#CFAF7A] text-[#4A3929] text-xs font-mono tabular-nums font-semibold transition-colors cursor-pointer whitespace-nowrap"
             >
-              <Gauge size={12} className="text-amber-700" />
+              <Gauge size={12} className="text-[#8A4A1F]" />
               <span dir="ltr">{speed}x</span>
             </button>
             {isEditable && (
@@ -920,7 +957,7 @@ const AudioBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
                 onClick={() => deleteNode()}
                 title="حذف الملف الصوتي من المسألة"
                 aria-label="حذف الملف الصوتي"
-                className="p-1.5 rounded-lg text-stone-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                className="p-1.5 rounded-lg text-[#96836E] hover:text-[#8E3535] hover:bg-[#F4E3E0]/80 transition-colors cursor-pointer"
               >
                 <Trash2 size={14} />
               </button>
@@ -930,7 +967,7 @@ const AudioBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
 
         {/* Audio Transport Bar */}
         {errorMessage ? (
-          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs font-sans flex-wrap">
+          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#FAF0EE] border border-[#DFBDB8] text-[#7C2D2D] text-xs font-sans flex-wrap">
             <div className="flex items-center gap-2 min-w-0">
               <AlertCircle size={15} className="shrink-0" />
               <span>{errorMessage}</span>
@@ -939,7 +976,7 @@ const AudioBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
               <button
                 type="button"
                 onClick={retryLoad}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white border border-rose-200 text-rose-800 hover:bg-rose-100 text-[11px] font-bold cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#FDFBF6] border border-[#D9B7B2] text-[#7C2D2D] hover:bg-[#F3E1DD] text-[11px] font-bold cursor-pointer"
               >
                 <RefreshCw size={11} />
                 <span>إعادة المحاولة</span>
@@ -949,7 +986,7 @@ const AudioBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
                   href={src}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-rose-700 text-white hover:bg-rose-800 text-[11px] font-bold"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#8E3535] text-[#FFFBF4] hover:bg-[#772A2A] text-[11px] font-bold"
                 >
                   <ExternalLink size={11} />
                   <span>فتح الملف</span>
@@ -961,7 +998,7 @@ const AudioBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
           <div
             dir="ltr"
             data-media-interactive="true"
-            className="flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl bg-white border border-stone-200/80"
+            className="flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl bg-[#FDFBF5]/85 border border-[#DDD0BA]/85"
             onMouseDown={(e) => e.stopPropagation()}
           >
             <button
@@ -969,12 +1006,12 @@ const AudioBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
               onClick={() => void togglePlay()}
               aria-label={isPlaying ? 'إيقاف مؤقت للصوت' : 'تشغيل الصوت'}
               title={isPlaying ? 'إيقاف مؤقت' : 'تشغيل'}
-              className="w-8 h-8 rounded-full bg-amber-700 hover:bg-amber-800 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer shadow-xs"
+              className="w-8 h-8 rounded-full bg-[#8A4A1F] hover:bg-[#703B17] text-[#FFFBF4] flex items-center justify-center shrink-0 transition-colors cursor-pointer shadow-xs"
             >
               {isPlaying ? <Pause size={14} /> : <Play size={14} className="ml-0.5" />}
             </button>
 
-            <span className="text-[11px] font-mono tabular-nums text-stone-600 shrink-0 min-w-[78px] text-center">
+            <span className="text-[11px] font-mono tabular-nums text-[#5E4D3B] shrink-0 min-w-[78px] text-center">
               {formatMediaTime(currentTime) || '0:00'} / {formatMediaTime(duration) || '0:00'}
             </span>
 
@@ -994,7 +1031,7 @@ const AudioBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
                 type="button"
                 onClick={toggleMute}
                 aria-label={isMuted ? 'إلغاء كتم الصوت' : 'كتم الصوت'}
-                className="p-1.5 rounded-lg text-stone-500 hover:text-stone-900 hover:bg-stone-100 transition-colors cursor-pointer"
+                className="p-1.5 rounded-lg text-[#6F5D4B] hover:text-[#2E241B] hover:bg-[#EFE6D6] transition-colors cursor-pointer"
               >
                 {isMuted || volume === 0 ? <VolumeX size={14} /> : <Volume2 size={14} />}
               </button>
@@ -1006,7 +1043,7 @@ const AudioBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
                 value={isMuted ? 0 : volume}
                 onChange={(e) => handleVolumeChange(Number(e.target.value))}
                 aria-label="مستوى الصوت"
-                className="w-14 accent-amber-700 cursor-pointer hidden sm:block"
+                className="w-14 accent-[#8A4A1F] cursor-pointer hidden sm:block"
               />
             </div>
           </div>
@@ -1029,9 +1066,9 @@ const AudioBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
         )}
       </div>
 
-      {/* Subtle Small Grey Source / Caption Area Underneath */}
-      {showSourceBar && (isEditable || sourceText) && (
-        <div className="px-4 py-1.5 bg-stone-100/80 border-t border-stone-200/70" data-media-interactive="true">
+      {/* Subtle Small Warm Source / Caption Area Underneath */}
+      {!collapsed && showSourceBar && (isEditable || sourceText) && (
+        <div className="scholarly-media-strip px-4 py-1.5 border-t" data-media-interactive="true">
           {isEditable ? (
             <input
               type="text"
@@ -1039,18 +1076,56 @@ const AudioBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
               onChange={(e) => updateAttributes({ source: e.target.value })}
               placeholder="المصدر أو ملاحظة صغيرة حول التسجيل..."
               aria-label="مصدر أو تعليق التسجيل الصوتي"
-              className="w-full bg-transparent text-[11.5px] text-stone-500 placeholder:text-stone-400/90 focus:text-stone-700 focus:outline-none font-sans"
+              className="w-full bg-transparent text-[11.5px] text-[#665441] placeholder:text-[#96826C]/90 focus:text-[#2E241B] focus:outline-none font-sans"
             />
           ) : (
-            <div className="text-[11.5px] text-stone-500 font-sans">{sourceText}</div>
+            <div className="text-[11.5px] text-[#665441] font-sans">{sourceText}</div>
           )}
         </div>
+      )}
+
+      {studioOpen && src && (
+        <Suspense fallback={null}>
+          <TadwinMediaStudioModal
+            isOpen={studioOpen}
+            sourceUrl={src}
+            mediaKind="audio"
+            title={title}
+            onClose={() => setStudioOpen(false)}
+            onSavedToDocument={(res: MediaStudioSavedResult) => {
+              if (res.action === 'replace') {
+                updateAttributes({
+                  src: res.url,
+                  filename: res.fileName,
+                  size: res.fileSize,
+                  mimeType: res.extension === 'opus' ? 'audio/ogg' : res.extension === 'm4a' ? 'audio/mp4' : 'audio/mpeg',
+                });
+              } else if (editor && typeof getPos === 'function') {
+                const insertAt = getPos() + node.nodeSize;
+                editor
+                  .chain()
+                  .focus()
+                  .insertContentAt(insertAt, {
+                    type: res.kind === 'video' ? 'videoBlock' : 'audioBlock',
+                    attrs: {
+                      src: res.url,
+                      title: `${title} (معدّل)`,
+                      filename: res.fileName,
+                      size: res.fileSize,
+                      mimeType: res.extension === 'opus' ? 'audio/ogg' : res.extension === 'm4a' ? 'audio/mp4' : 'audio/mpeg',
+                    },
+                  })
+                  .run();
+              }
+            }}
+          />
+        </Suspense>
       )}
     </NodeViewWrapper>
   );
 };
 
-const VideoBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, selected, editor }) => {
+const VideoBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, selected, editor, getPos }) => {
   const editorSettings = useEditorSettings();
   const skipSeconds = editorSettings.mediaSkipSeconds ?? 5;
   const showSourceBar = editorSettings.showMediaSourceBar !== false;
@@ -1070,6 +1145,8 @@ const VideoBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
   const [duration, setDuration] = useState<number>(0);
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [bufferedEnd, setBufferedEnd] = useState<number>(0);
+  const [studioOpen, setStudioOpen] = useState(false);
+  const collapsed = Boolean(node.attrs.collapsed);
   const [showAdvanced, setShowAdvanced] = useState<boolean>(
     () =>
       Boolean(
@@ -1128,8 +1205,10 @@ const VideoBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
       id: videoPlayerIdRef.current,
       paneId,
       src,
+      title,
       kind: 'video',
       getCurrentTime: () => videoRef.current?.currentTime || 0,
+      expand: () => updateAttributes({ collapsed: false }),
       seekAndPlay: (seconds: number) => {
         const el = videoRef.current;
         if (!el) return;
@@ -1140,7 +1219,7 @@ const VideoBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
       },
       getElement: () => playerContainerRef.current,
     });
-  }, [paneId, src]);
+  }, [paneId, src, title]);
 
   useEffect(() => {
     if (videoRef.current) {
@@ -1299,36 +1378,35 @@ const VideoBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
     <NodeViewWrapper
       as="div"
       data-testid="scholarly-video-block"
+      data-selected={selected ? 'true' : undefined}
       contentEditable={false}
       dir="rtl"
-      className={`scholarly-media-block scholarly-video-block my-5 ${VIDEO_WIDTH_CLASS[widthPreset]} rounded-xl overflow-hidden border bg-[#FAF9F5] transition-colors select-none ${
-        selected ? 'border-amber-500 ring-2 ring-amber-200/70' : 'border-stone-200/90 hover:border-stone-300'
-      }`}
+      className={`scholarly-media-block scholarly-video-block my-5 ${VIDEO_WIDTH_CLASS[widthPreset]} rounded-2xl overflow-hidden select-none`}
     >
-      {/* Dedicated Video Surface + Custom Transport Bar (immune to ProseMirror contenteditable / shadow-DOM glitches) */}
+      {/* Dedicated Video Surface + Warm Walnut Transport Bar */}
       <div
         ref={playerContainerRef}
         data-media-interactive="true"
-        className="bg-stone-950 w-full flex flex-col"
+        className="bg-[#1E1813] w-full flex flex-col"
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div
-          className={`relative w-full bg-black flex items-center justify-center ${
+          className={`relative w-full bg-[#18130F] flex items-center justify-center ${
             isFullscreen ? 'flex-1 min-h-0' : ''
-          }`}
+          } ${collapsed ? 'hidden' : ''}`}
         >
           {errorMessage ? (
-            <div className="w-full px-5 py-10 flex flex-col items-center justify-center text-center gap-2.5 text-stone-300 font-sans">
-              <AlertCircle size={24} className="text-rose-400" />
-              <p className="text-xs font-medium max-w-md leading-relaxed">{errorMessage}</p>
-              <code dir="ltr" className="text-[11px] text-amber-300 font-mono">
+            <div className="w-full px-5 py-10 flex flex-col items-center justify-center text-center gap-2.5 text-[#E8DEC9] font-sans">
+              <AlertCircle size={24} className="text-[#D07A6E]" />
+              <p className="text-xs font-medium max-w-md leading-relaxed text-[#E2D6BF]">{errorMessage}</p>
+              <code dir="ltr" className="text-[11px] text-[#E2BA78] font-mono bg-[#2C231C] px-2.5 py-1 rounded-md border border-[#493A2C]">
                 {filename || src}
               </code>
               <div className="flex items-center gap-2 mt-1">
                 <button
                   type="button"
                   onClick={retryLoad}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 text-stone-100 text-xs font-bold transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#3A2F26] hover:bg-[#4A3C31] border border-[#5A493A] text-[#F5ECD9] text-xs font-bold transition-colors cursor-pointer"
                 >
                   <RefreshCw size={12} />
                   <span>إعادة المحاولة</span>
@@ -1338,7 +1416,7 @@ const VideoBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
                     href={src}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-600 text-white text-xs font-bold transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#9A5826] hover:bg-[#B06730] text-[#FFFBF4] text-xs font-bold transition-colors"
                   >
                     <ExternalLink size={12} />
                     <span>فتح / تنزيل الملف</span>
@@ -1390,12 +1468,12 @@ const VideoBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
                 onTimeUpdate={handleTimeUpdate}
                 onEnded={handleEnded}
                 onError={(e) => setErrorMessage(describeMediaError(e.currentTarget, 'video'))}
-                className={`w-full bg-black block cursor-pointer focus:outline-none ${
+                className={`w-full bg-[#18130F] block cursor-pointer focus:outline-none ${
                   isFullscreen ? 'max-h-full h-full object-contain' : 'max-h-[520px] min-h-[200px] object-contain'
                 }`}
               />
 
-              {/* Centered Play Overlay when paused (clicking toggles play immediately) */}
+              {/* Centered Play Overlay when paused (warm bronze button) */}
               {!isPlaying && !isBuffering && (
                 <button
                   type="button"
@@ -1405,9 +1483,9 @@ const VideoBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
                   }}
                   aria-label="تشغيل الفيديو"
                   data-testid="video-center-play-btn"
-                  className="absolute inset-0 flex items-center justify-center bg-black/20 hover:bg-black/30 transition-colors cursor-pointer group/play"
+                  className="absolute inset-0 flex items-center justify-center bg-[#1A130D]/25 hover:bg-[#1A130D]/35 transition-colors cursor-pointer group/play"
                 >
-                  <span className="w-14 h-14 rounded-full bg-amber-700/95 group-hover/play:bg-amber-600 group-hover/play:scale-105 text-white flex items-center justify-center shadow-xl transition-all">
+                  <span className="w-14 h-14 rounded-full bg-[#8F4E1F]/92 group-hover/play:bg-[#A45C27] group-hover/play:scale-105 text-[#FFFBF4] border border-[#DFB684]/40 flex items-center justify-center shadow-xl transition-all">
                     <Play size={24} className="ml-1" />
                   </span>
                 </button>
@@ -1415,21 +1493,21 @@ const VideoBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
 
               {/* Subtle Buffering Indicator */}
               {isBuffering && (
-                <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/25">
-                  <Loader2 size={28} className="text-amber-400 animate-spin" />
+                <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[#1A130D]/28">
+                  <Loader2 size={28} className="text-[#E3AA60] animate-spin" />
                 </div>
               )}
 
               {/* Helpful warning if file has audio track only / unsupported HEVC video codec */}
               {codecWarning && (
-                <div className="absolute top-2.5 inset-x-3 z-20 px-3 py-1.5 rounded-lg bg-stone-900/90 border border-amber-500/40 text-amber-200 text-[11px] font-sans flex items-center justify-between gap-2">
+                <div className="absolute top-2.5 inset-x-3 z-20 px-3 py-1.5 rounded-lg bg-[#2B221A]/92 border border-[#D99A4E]/45 text-[#F1DFBE] text-[11px] font-sans flex items-center justify-between gap-2">
                   <span>الصوت يعمل لكن ترميز الصورة (مثل H.265/HEVC) غير مدعوم في المتصفح. حوّل الملف إلى MP4 (H.264) أو افتحه بمشغّل الجهاز.</span>
                   {src && (
                     <a
                       href={src}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="shrink-0 underline text-amber-300 font-bold"
+                      className="shrink-0 underline text-[#E8BC76] font-bold"
                     >
                       فتح
                     </a>
@@ -1440,13 +1518,13 @@ const VideoBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
           )}
         </div>
 
-        {/* Always-responsive Video Transport Bar (LTR timeline) */}
+        {/* Always-responsive Warm Walnut Video Transport Bar (LTR timeline) */}
         {!errorMessage && (
           <div
             dir="ltr"
             data-testid="video-transport-bar"
             data-media-interactive="true"
-            className="px-3 py-2 bg-stone-900/95 border-t border-stone-800 flex items-center gap-2.5 text-stone-100"
+            className="px-3 py-2 bg-[#2B221A] border-t border-[#423428] flex items-center gap-2.5 text-[#EFE4D1]"
             onMouseDown={(e) => e.stopPropagation()}
           >
             <button
@@ -1455,12 +1533,12 @@ const VideoBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
               data-testid="video-play-toggle-btn"
               aria-label={isPlaying ? 'إيقاف الفيديو مؤقتاً' : 'تشغيل الفيديو'}
               title={isPlaying ? 'إيقاف مؤقت' : 'تشغيل'}
-              className="w-8 h-8 rounded-lg bg-amber-600 hover:bg-amber-500 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+              className="w-8 h-8 rounded-lg bg-[#9A5826] hover:bg-[#AE662E] text-[#FFFBF4] flex items-center justify-center shrink-0 transition-colors cursor-pointer"
             >
               {isPlaying ? <Pause size={15} /> : <Play size={15} className="ml-0.5" />}
             </button>
 
-            <span className="text-[11px] font-mono tabular-nums text-stone-300 shrink-0 min-w-[78px] text-center">
+            <span className="text-[11px] font-mono tabular-nums text-[#DECFAF] shrink-0 min-w-[78px] text-center">
               {formatMediaTime(currentTime) || '0:00'} / {formatMediaTime(duration) || '0:00'}
             </span>
 
@@ -1480,7 +1558,7 @@ const VideoBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
                 type="button"
                 onClick={toggleMute}
                 aria-label={isMuted ? 'إلغاء كتم صوت الفيديو' : 'كتم صوت الفيديو'}
-                className="p-1.5 rounded-lg text-stone-300 hover:text-white hover:bg-stone-800 transition-colors cursor-pointer"
+                className="p-1.5 rounded-lg text-[#D6C5A8] hover:text-[#FFFBF4] hover:bg-[#3F3226] transition-colors cursor-pointer"
               >
                 {isMuted || volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
               </button>
@@ -1492,7 +1570,7 @@ const VideoBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
                 value={isMuted ? 0 : volume}
                 onChange={(e) => handleVolumeChange(Number(e.target.value))}
                 aria-label="مستوى صوت الفيديو"
-                className="w-14 accent-amber-500 cursor-pointer hidden sm:block"
+                className="w-14 accent-[#D99A4E] cursor-pointer hidden sm:block"
               />
               {canPiP && (
                 <button
@@ -1500,7 +1578,7 @@ const VideoBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
                   onClick={() => void togglePiP()}
                   title="صورة داخل صورة (PiP)"
                   aria-label="صورة داخل صورة"
-                  className="p-1.5 rounded-lg text-stone-300 hover:text-white hover:bg-stone-800 transition-colors cursor-pointer"
+                  className="p-1.5 rounded-lg text-[#D6C5A8] hover:text-[#FFFBF4] hover:bg-[#3F3226] transition-colors cursor-pointer"
                 >
                   <PictureInPicture2 size={14} />
                 </button>
@@ -1510,7 +1588,7 @@ const VideoBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
                 onClick={() => void toggleFullscreen()}
                 title={isFullscreen ? 'الخروج من ملء الشاشة' : 'ملء الشاشة'}
                 aria-label={isFullscreen ? 'الخروج من ملء الشاشة' : 'ملء الشاشة'}
-                className="p-1.5 rounded-lg text-stone-300 hover:text-white hover:bg-stone-800 transition-colors cursor-pointer"
+                className="p-1.5 rounded-lg text-[#D6C5A8] hover:text-[#FFFBF4] hover:bg-[#3F3226] transition-colors cursor-pointer"
               >
                 {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
               </button>
@@ -1519,11 +1597,11 @@ const VideoBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
         )}
       </div>
 
-      {/* Compact Caption & Controls Bar */}
-      <div className="px-4 py-2.5 border-t border-stone-200/80 bg-[#FAF9F5] space-y-2">
+      {/* Compact Warm Caption & Controls Bar */}
+      <div className="scholarly-media-bar px-4 py-2.5 border-t space-y-2">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
-            <div className="w-7 h-7 rounded-lg bg-stone-200/80 text-stone-700 flex items-center justify-center shrink-0">
+            <div className="w-7 h-7 rounded-lg bg-[#EFE2CB] border border-[#D7C19C]/75 text-[#7A4416] flex items-center justify-center shrink-0">
               <Film size={14} />
             </div>
             <div className="min-w-0 flex-1">
@@ -1534,31 +1612,31 @@ const VideoBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
                   onChange={(e) => updateAttributes({ title: e.target.value })}
                   placeholder="عنوان مقطع الفيديو..."
                   aria-label="عنوان مقطع الفيديو"
-                  className="w-full bg-transparent text-xs sm:text-sm font-bold text-stone-900 placeholder:text-stone-400 focus:outline-none focus:bg-white focus:px-2 focus:py-0.5 focus:rounded-md transition-colors font-sans truncate"
+                  className="w-full bg-transparent text-xs sm:text-sm font-bold text-[#2E241B] placeholder:text-[#8E7D68] focus:outline-none focus:bg-[#FDFBF6]/90 focus:px-2 focus:py-0.5 focus:rounded-md transition-colors font-sans truncate"
                 />
               ) : (
-                <div className="text-xs sm:text-sm font-bold text-stone-900 truncate font-sans">{title}</div>
+                <div className="text-xs sm:text-sm font-bold text-[#2E241B] truncate font-sans">{title}</div>
               )}
-              <div className="flex items-center gap-1.5 text-[11px] text-stone-500 font-sans tabular-nums flex-wrap">
+              <div className="flex items-center gap-1.5 text-[11px] text-[#7A6854] font-sans tabular-nums flex-wrap">
                 <span>فيديو محلي</span>
-                <span aria-hidden="true">·</span>
+                <span aria-hidden="true" className="text-[#C7B8A0]">·</span>
                 <span dir="ltr">{ext}</span>
                 {size > 0 && (
                   <>
-                    <span aria-hidden="true">·</span>
+                    <span aria-hidden="true" className="text-[#C7B8A0]">·</span>
                     <span dir="ltr">{formatMediaFileSize(size)}</span>
                   </>
                 )}
                 {loop && (
                   <>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-amber-800 font-semibold">تكرار مستمر</span>
+                    <span aria-hidden="true" className="text-[#C7B8A0]">·</span>
+                    <span className="text-[#8A4A1F] font-semibold">تكرار مستمر</span>
                   </>
                 )}
                 {segmentLoopEnabled && abBounds.isValid && (
                   <>
-                    <span aria-hidden="true">·</span>
-                    <span dir="ltr" className="text-amber-800 font-mono font-semibold">
+                    <span aria-hidden="true" className="text-[#C7B8A0]">·</span>
+                    <span dir="ltr" className="text-[#8A4A1F] font-mono font-semibold">
                       A→B {formatMediaTime(abBounds.start)}–{formatMediaTime(abBounds.end)}
                     </span>
                   </>
@@ -1569,30 +1647,57 @@ const VideoBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
 
           <div className="flex items-center gap-1 shrink-0" data-media-interactive="true">
             {isEditable && (
-              <button
-                type="button"
-                data-testid="video-insert-timestamp-btn"
-                onClick={() => {
-                  mediaPlayerRegistry.markActive(videoPlayerIdRef.current);
-                  dispatchInsertTimestampEvent({
-                    paneId,
-                    seconds: videoRef.current?.currentTime ?? currentTime,
-                    mediaSrc: src,
-                  });
-                }}
+              <>
+                <button
+                  type="button"
+                  data-testid="video-studio-btn"
+                  onClick={() => setStudioOpen(true)}
+                  title="فتح استوديو قص ودمج وتحرير الفيديو والصوت"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#EFE4D1] hover:bg-[#E7D7BC] border border-[#CDB58F] text-[#6B3A14] transition-colors cursor-pointer text-[11px] font-bold"
+                >
+                  <Scissors size={12} />
+                  <span className="hidden sm:inline">استوديو</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="video-fold-toggle-btn"
+                  onClick={() => updateAttributes({ collapsed: !collapsed })}
+                  title={collapsed ? 'توسيع الفيديو' : 'طي الفيديو لتوفير المساحة'}
+                  className={`inline-flex items-center gap-0.5 px-2 py-1 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors ${
+                    collapsed
+                      ? 'bg-[#8A4A1F] border-[#763E18] text-[#FFFBF4] hover:bg-[#733C17]'
+                      : 'bg-[#FDF9F1]/80 hover:bg-[#F1E7D5] border-[#D8CBB4]/85 text-[#574534]'
+                  }`}
+                >
+                  {collapsed ? <ChevronDown size={12} /> : <ChevronUp size={12} />}
+                  <span>{collapsed ? 'توسيع' : 'طي'}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="video-insert-timestamp-btn"
+                  onClick={() => {
+                    mediaPlayerRegistry.markActive(videoPlayerIdRef.current);
+                    dispatchInsertTimestampEvent({
+                      paneId,
+                      seconds: videoRef.current?.currentTime ?? currentTime,
+                      mediaSrc: src,
+                      mediaTitle: title,
+                    });
+                  }}
                 title="إدراج طابع زمني للوقت الحالي في المحرر (Ctrl+M)"
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200/80 text-amber-800 transition-colors cursor-pointer text-[11px] font-bold"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#F5EBD6]/85 hover:bg-[#ECE0C4] border border-[#D4B98A]/85 text-[#7A4416] transition-colors cursor-pointer text-[11px] font-bold"
               >
                 <Timer size={12} />
                 <span className="hidden sm:inline">إدراج طابع زمني</span>
               </button>
+              </>
             )}
             <button
               type="button"
               onClick={() => skipBy(-skipSeconds)}
               title={`رجوع ${skipSeconds} ثوانٍ`}
               aria-label={`رجوع ${skipSeconds} ثوانٍ`}
-              className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded-lg text-stone-500 hover:text-stone-900 hover:bg-stone-200/60 transition-colors cursor-pointer text-[10px] font-mono tabular-nums"
+              className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded-lg text-[#6F5D4B] hover:text-[#2E241B] hover:bg-[#EAE0CE]/70 transition-colors cursor-pointer text-[10px] font-mono tabular-nums"
             >
               <RotateCcw size={12} />
               <span dir="ltr">-{skipSeconds}</span>
@@ -1602,7 +1707,7 @@ const VideoBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
               onClick={() => skipBy(skipSeconds)}
               title={`تقديم ${skipSeconds} ثوانٍ`}
               aria-label={`تقديم ${skipSeconds} ثوانٍ`}
-              className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded-lg text-stone-500 hover:text-stone-900 hover:bg-stone-200/60 transition-colors cursor-pointer text-[10px] font-mono tabular-nums"
+              className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded-lg text-[#6F5D4B] hover:text-[#2E241B] hover:bg-[#EAE0CE]/70 transition-colors cursor-pointer text-[10px] font-mono tabular-nums"
             >
               <span dir="ltr">+{skipSeconds}</span>
               <RotateCw size={12} />
@@ -1615,8 +1720,8 @@ const VideoBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
               aria-label="تكرار كامل للفيديو"
               className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
                 loop
-                  ? 'bg-amber-700 border-amber-700 text-white'
-                  : 'bg-white border-stone-200 text-stone-600 hover:bg-amber-50 hover:border-amber-300'
+                  ? 'bg-[#8A4A1F] border-[#763E18] text-[#FFFBF4]'
+                  : 'bg-[#FDF9F1]/80 border-[#D8CBB4]/85 text-[#5E4D3B] hover:bg-[#F3E5CA] hover:border-[#CFAF7A]'
               }`}
             >
               <Repeat size={13} />
@@ -1629,8 +1734,8 @@ const VideoBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
               aria-label="خيارات التكرار A إلى B والعلامات الزمنية"
               className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                 showAdvanced || (segmentLoopEnabled && abBounds.isValid)
-                  ? 'bg-amber-100 border-amber-300 text-amber-950'
-                  : 'bg-white border-stone-200 text-stone-600 hover:bg-stone-100'
+                  ? 'bg-[#F3E5CA] border-[#CFAF7A] text-[#6B3A14]'
+                  : 'bg-[#FDF9F1]/80 border-[#D8CBB4]/85 text-[#5E4D3B] hover:bg-[#F1E7D5]'
               }`}
             >
               <SlidersHorizontal size={12} />
@@ -1642,7 +1747,7 @@ const VideoBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
                 onClick={() => updateAttributes({ width: nextWidthPreset(widthPreset) })}
                 title="تغيير عرض مشغّل الفيديو"
                 aria-label={`حجم الفيديو: ${WIDTH_LABELS[widthPreset]}`}
-                className="px-2 py-1 rounded-lg border border-stone-200 bg-white hover:bg-stone-100 text-stone-600 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                className="px-2 py-1 rounded-lg border border-[#D8CBB4]/85 bg-[#FDF9F1]/80 hover:bg-[#F1E7D5] text-[#5E4D3B] text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
               >
                 {WIDTH_LABELS[widthPreset]}
               </button>
@@ -1652,9 +1757,9 @@ const VideoBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
               onClick={cycleSpeed}
               title="تغيير سرعة التشغيل"
               aria-label={`سرعة التشغيل ${speed}x`}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-stone-200 bg-white hover:bg-amber-50 hover:border-amber-300 text-stone-700 text-xs font-mono tabular-nums font-semibold transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#D8CBB4]/85 bg-[#FDF9F1]/80 hover:bg-[#F3E5CA] hover:border-[#CFAF7A] text-[#4A3929] text-xs font-mono tabular-nums font-semibold transition-colors cursor-pointer whitespace-nowrap"
             >
-              <Gauge size={12} className="text-amber-700" />
+              <Gauge size={12} className="text-[#8A4A1F]" />
               <span dir="ltr">{speed}x</span>
             </button>
             {isEditable && (
@@ -1663,7 +1768,7 @@ const VideoBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
                 onClick={() => deleteNode()}
                 title="حذف الفيديو من المسألة"
                 aria-label="حذف الفيديو"
-                className="p-1.5 rounded-lg text-stone-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                className="p-1.5 rounded-lg text-[#96836E] hover:text-[#8E3535] hover:bg-[#F4E3E0]/80 transition-colors cursor-pointer"
               >
                 <Trash2 size={14} />
               </button>
@@ -1687,9 +1792,9 @@ const VideoBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
         )}
       </div>
 
-      {/* Subtle Small Grey Source / Caption Area Underneath */}
-      {showSourceBar && (isEditable || sourceText) && (
-        <div className="px-4 py-1.5 bg-stone-100/80 border-t border-stone-200/70" data-media-interactive="true">
+      {/* Subtle Small Warm Source / Caption Area Underneath */}
+      {!collapsed && showSourceBar && (isEditable || sourceText) && (
+        <div className="scholarly-media-strip px-4 py-1.5 border-t" data-media-interactive="true">
           {isEditable ? (
             <input
               type="text"
@@ -1697,12 +1802,64 @@ const VideoBlockView: React.FC<any> = ({ node, updateAttributes, deleteNode, sel
               onChange={(e) => updateAttributes({ source: e.target.value })}
               placeholder="المصدر أو ملاحظة صغيرة حول المقطع..."
               aria-label="مصدر أو تعليق الفيديو"
-              className="w-full bg-transparent text-[11.5px] text-stone-500 placeholder:text-stone-400/90 focus:text-stone-700 focus:outline-none font-sans"
+              className="w-full bg-transparent text-[11.5px] text-[#665441] placeholder:text-[#96826C]/90 focus:text-[#2E241B] focus:outline-none font-sans"
             />
           ) : (
-            <div className="text-[11.5px] text-stone-500 font-sans">{sourceText}</div>
+            <div className="text-[11.5px] text-[#665441] font-sans">{sourceText}</div>
           )}
         </div>
+      )}
+
+      {studioOpen && src && (
+        <Suspense fallback={null}>
+          <TadwinMediaStudioModal
+            isOpen={studioOpen}
+            sourceUrl={src}
+            mediaKind="video"
+            title={title}
+            onClose={() => setStudioOpen(false)}
+            onSavedToDocument={(res: MediaStudioSavedResult) => {
+              if (res.action === 'replace') {
+                updateAttributes({
+                  src: res.url,
+                  filename: res.fileName,
+                  size: res.fileSize,
+                  mimeType:
+                    res.kind === 'video'
+                      ? 'video/mp4'
+                      : res.extension === 'opus'
+                        ? 'audio/ogg'
+                        : res.extension === 'm4a'
+                          ? 'audio/mp4'
+                          : 'audio/mpeg',
+                });
+              } else if (editor && typeof getPos === 'function') {
+                const insertAt = getPos() + node.nodeSize;
+                editor
+                  .chain()
+                  .focus()
+                  .insertContentAt(insertAt, {
+                    type: res.kind === 'video' ? 'videoBlock' : 'audioBlock',
+                    attrs: {
+                      src: res.url,
+                      title: `${title} (معدّل)`,
+                      filename: res.fileName,
+                      size: res.fileSize,
+                      mimeType:
+                        res.kind === 'video'
+                          ? 'video/mp4'
+                          : res.extension === 'opus'
+                            ? 'audio/ogg'
+                            : res.extension === 'm4a'
+                              ? 'audio/mp4'
+                              : 'audio/mpeg',
+                    },
+                  })
+                  .run();
+              }
+            }}
+          />
+        </Suspense>
       )}
     </NodeViewWrapper>
   );
@@ -1749,14 +1906,13 @@ const ScholarlyImageView: React.FC<any> = ({
       className={`scholarly-media-block scholarly-image-block group my-5 mx-auto flex flex-col items-center select-none ${IMAGE_WIDTH_CLASS[widthPreset]}`}
     >
       <div
-        className={`relative w-full rounded-xl overflow-hidden border bg-white transition-colors ${
-          selected ? 'border-amber-500 ring-2 ring-amber-200/70' : 'border-stone-200/90'
-        }`}
+        data-selected={selected ? 'true' : undefined}
+        className="scholarly-media-block relative w-full rounded-2xl overflow-hidden"
       >
-        {/* Quiet floating controls on hover / selection */}
+        {/* Warm frosted floating controls on hover / selection */}
         <div
           data-media-interactive="true"
-          className={`absolute top-2 left-2 z-10 flex items-center gap-1 rounded-lg bg-stone-900/75 px-1.5 py-1 text-white transition-opacity ${
+          className={`scholarly-media-glass-bar absolute top-2.5 left-2.5 z-10 flex items-center gap-0.5 rounded-xl px-1.5 py-1 transition-opacity ${
             selected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
           }`}
         >
@@ -1766,7 +1922,7 @@ const ScholarlyImageView: React.FC<any> = ({
               onClick={() => onOpenLightbox(src, caption || alt)}
               title="تكبير الصورة"
               aria-label="تكبير الصورة"
-              className="p-1 rounded hover:bg-white/15 transition-colors cursor-pointer"
+              className="p-1 rounded-lg hover:bg-[#EAE0CE] transition-colors cursor-pointer"
             >
               <Maximize2 size={12} />
             </button>
@@ -1778,7 +1934,7 @@ const ScholarlyImageView: React.FC<any> = ({
                 onClick={() => updateAttributes({ width: nextWidthPreset(widthPreset) })}
                 title="تغيير حجم عرض الصورة"
                 aria-label={`حجم الصورة: ${WIDTH_LABELS[widthPreset]}`}
-                className="px-1.5 py-0.5 rounded hover:bg-white/15 text-[10px] font-sans font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                className="px-1.5 py-0.5 rounded-lg hover:bg-[#EAE0CE] text-[10px] font-sans font-bold transition-colors cursor-pointer whitespace-nowrap"
               >
                 {WIDTH_LABELS[widthPreset]}
               </button>
@@ -1787,7 +1943,7 @@ const ScholarlyImageView: React.FC<any> = ({
                 onClick={() => deleteNode()}
                 title="حذف الصورة"
                 aria-label="حذف الصورة"
-                className="p-1 rounded text-rose-300 hover:text-white hover:bg-rose-600/80 transition-colors cursor-pointer"
+                className="p-1 rounded-lg text-[#9A6860] hover:text-[#7C2D2D] hover:bg-[#F3DDD9] transition-colors cursor-pointer"
               >
                 <Trash2 size={12} />
               </button>
@@ -1797,8 +1953,8 @@ const ScholarlyImageView: React.FC<any> = ({
 
         {/* Image Display */}
         {imgError ? (
-          <div className="w-full py-10 px-4 bg-stone-100 flex flex-col items-center justify-center gap-1.5 text-stone-500 text-xs font-sans">
-            <ImageIcon size={22} className="text-stone-400" />
+          <div className="w-full py-10 px-4 bg-[#F1E9DC]/75 flex flex-col items-center justify-center gap-1.5 text-[#7A6854] text-xs font-sans">
+            <ImageIcon size={22} className="text-[#9E8B73]" />
             <span>تعذر تحميل الصورة التوثيقية</span>
           </div>
         ) : (
@@ -1812,16 +1968,16 @@ const ScholarlyImageView: React.FC<any> = ({
             onClick={() => {
               if (onOpenLightbox && src) onOpenLightbox(src, caption || alt);
             }}
-            className="scholarly-image block w-full max-h-[520px] object-contain mx-auto cursor-pointer hover:opacity-95 transition-opacity bg-stone-50/40"
+            className="scholarly-image block w-full max-h-[520px] object-contain mx-auto cursor-pointer hover:opacity-95 transition-opacity bg-[#FAF5EB]/40"
           />
         )}
 
-        {/* Small Grey Source / Caption Area Underneath the Picture (Not a Footnote) */}
+        {/* Small Warm Source / Caption Area Underneath the Picture (Not a Footnote) */}
         {showSourceBar && (isEditable || caption) && (
           <figcaption
             data-testid="image-source-caption"
             data-media-interactive="true"
-            className="w-full bg-stone-100/85 border-t border-stone-200/75 px-3 py-1.5 text-center"
+            className="scholarly-media-strip w-full border-t px-3 py-1.5 text-center"
           >
             {isEditable ? (
               <input
@@ -1830,10 +1986,10 @@ const ScholarlyImageView: React.FC<any> = ({
                 onChange={(e) => updateAttributes({ caption: e.target.value })}
                 placeholder="أضف مصدر الصورة أو تعليقاً صغيراً تحتها..."
                 aria-label="مصدر الصورة أو التعليق"
-                className="w-full text-center bg-transparent text-[12px] leading-snug text-stone-600 placeholder:text-stone-400/90 focus:text-stone-800 focus:outline-none font-sans"
+                className="w-full text-center bg-transparent text-[12px] leading-snug text-[#665441] placeholder:text-[#96826C]/90 focus:text-[#2E241B] focus:outline-none font-sans"
               />
             ) : (
-              <span className="text-[12px] leading-snug text-stone-500 font-sans">{caption}</span>
+              <span className="text-[12px] leading-snug text-[#665441] font-sans">{caption}</span>
             )}
           </figcaption>
         )}
@@ -1908,6 +2064,7 @@ export const AudioBlock = Node.create({
       loopEnd: { default: null },
       segmentLoopEnabled: { default: false },
       markers: { default: [] },
+      collapsed: { default: false },
     };
   },
 
@@ -1994,6 +2151,7 @@ export const VideoBlock = Node.create({
       segmentLoopEnabled: { default: false },
       markers: { default: [] },
       width: { default: 'full' },
+      collapsed: { default: false },
     };
   },
 

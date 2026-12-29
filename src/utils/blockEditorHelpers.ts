@@ -169,6 +169,8 @@ export function getBlockArabicLabel(nodeTypeName: string, attrs?: Record<string,
     case 'embedBlock':
     case 'bookmarkBlock':
       return 'تضمين / رابط';
+    case 'subPaperDeck':
+      return 'بطاقات صفحات فرعية';
     case 'dividerBlock':
       return 'فاصل';
     default:

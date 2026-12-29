@@ -318,6 +318,18 @@ export const vaultService = {
     return (await res.json()) as DeleteAttachmentResponse;
   },
 
+  async deleteAuditItem(
+    source: 'attachments' | 'tilawa',
+    relativePath: string
+  ): Promise<DeleteAttachmentResponse> {
+    const res = await fetch(API_ENDPOINTS.vault.deleteAuditItem, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source, relativePath }),
+    });
+    return (await res.json()) as DeleteAttachmentResponse;
+  },
+
   async getDbStats(): Promise<DbCompressionStatsResponse> {
     const res = await fetch(API_ENDPOINTS.vault.dbStats, { cache: 'no-store' });
     return (await res.json()) as DbCompressionStatsResponse;

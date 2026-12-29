@@ -28,6 +28,38 @@ use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, 
 use tokio::net::TcpListener;
 use tower_http::cors::{Any, CorsLayer};
 
+const WV2_BACKGROUND_ARGS: &str = "--disable-background-networking --disable-component-update --disable-sync --disable-default-apps --disable-domain-reliability";
+
+fn set_webview_low_memory(win: &WebviewWindow, low: bool) {
+    #[cfg(windows)]
+    {
+        if std::env::var("ALJAMI_NO_WV2_LOW_MEM").as_deref() == Ok("1") {
+            return;
+        }
+        let _ = win.with_webview(move |wv| unsafe {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{
+                ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+            };
+            use windows_core::Interface;
+            if let Ok(core) = wv.controller().CoreWebView2() {
+                if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
+                    let level = if low {
+                        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                    } else {
+                        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                    };
+                    let _ = core19.SetMemoryUsageTargetLevel(level);
+                }
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (win, low);
+    }
+}
+
 pub fn trim_process_working_set() {
     crate::assets::trim_asset_cache();
     #[cfg(windows)]
@@ -44,6 +76,9 @@ fn app_trim_memory(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> 
     trim_process_working_set();
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.eval("window.__jamiHostDispatch && window.__jamiHostDispatch('hibernate')");
+        if !taskbar_controls::current_media_state().is_playing {
+            set_webview_low_memory(&win, true);
+        }
     }
     trimmed > 0
 }
@@ -149,7 +184,12 @@ fn serve_embedded_path(raw_path: &str) -> Response {
         "public, max-age=31536000, immutable"
     } else if matches!(
         resolved_name.as_str(),
-        "quran/quran.json" | "sahabah/renderer.js" | "sahabah/style.css" | "sahabah/bridge.js"
+        "quran/quran.json"
+            | "sahabah/renderer.js"
+            | "sahabah/style.css"
+            | "sahabah/bridge.js"
+            | "sahabah/sahabah_data.json"
+            | "sahabah/tabiin_data.json"
     ) {
         "public, max-age=86400"
     } else {
@@ -257,6 +297,7 @@ pub fn build_axum_router(state: AppState) -> Router {
     Router::new()
         .merge(routes::vault::router())
         .merge(routes::media::router())
+        .merge(routes::media_studio::router())
         .merge(routes::files::router())
         .merge(routes::quran::router())
         .merge(routes::tilawa::router())
@@ -320,25 +361,28 @@ fn start_runtime_services(
                 .await;
         });
 
-        // Background 120s idle SQLite & working-set trimmer
+        // Background 120s idle SQLite & working-set trimmer (parks at 0 wakeups/hr once trimmed)
         let idle_state = state.clone();
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(20));
             loop {
-                interval.tick().await;
-                let last = idle_state.last_api_activity_ms.load(Ordering::Relaxed);
-                let already = idle_state
-                    .has_trimmed_since_activity
-                    .load(Ordering::Relaxed);
-                if !already && now_millis().saturating_sub(last) >= 120_000 {
-                    let s_clone = idle_state.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        s_clone.trim_all_dbs();
-                        s_clone.mark_trimmed();
-                        trim_process_working_set();
-                    })
-                    .await;
+                if idle_state.has_trimmed_since_activity.load(Ordering::Relaxed) {
+                    idle_state.idle_notify.notified().await;
+                    continue;
                 }
+                let last = idle_state.last_api_activity_ms.load(Ordering::Relaxed);
+                let elapsed = now_millis().saturating_sub(last);
+                if elapsed < 120_000 {
+                    let wait_ms = 120_000 - elapsed;
+                    tokio::time::sleep(Duration::from_millis(wait_ms.max(1_000))).await;
+                    continue;
+                }
+                let s_clone = idle_state.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    s_clone.trim_all_dbs();
+                    s_clone.mark_trimmed();
+                    trim_process_working_set();
+                })
+                .await;
             }
         });
 
@@ -372,7 +416,7 @@ fn create_main_window(
     let parsed_url =
         url::Url::parse(&url_str).map_err(|e| tauri::Error::InvalidUrl(e))?;
 
-    let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(parsed_url))
+    let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(parsed_url))
         .title("جامع المسائل وحافظ الصحابة")
         .inner_size(1380.0, 880.0)
         .min_inner_size(900.0, 620.0)
@@ -382,8 +426,12 @@ fn create_main_window(
         .focused(true)
         .center()
         .disable_drag_drop_handler()
-        .initialization_script("window.__ALJAMI_RUST_DESKTOP__ = true;")
-        .build()?;
+        .initialization_script("window.__ALJAMI_RUST_DESKTOP__ = true;");
+    #[cfg(windows)]
+    if std::env::var("ALJAMI_NO_WV2_FLAGS").as_deref() != Ok("1") {
+        builder = builder.additional_browser_args(WV2_BACKGROUND_ARGS);
+    }
+    let win = builder.build()?;
 
     let _ = MAIN_WINDOW.set(win.clone());
     taskbar_controls::install(&win, dispatch_tilawa_taskbar_command);
@@ -410,6 +458,9 @@ fn create_main_window(
                         let _ = win_inner.eval(
                             "window.__jamiHostDispatch && window.__jamiHostDispatch('hibernate')",
                         );
+                        if !taskbar_controls::current_media_state().is_playing {
+                            set_webview_low_memory(&win_inner, true);
+                        }
                         hstate_inner.trim_all_dbs();
                         hstate_inner.mark_trimmed();
                         trim_process_working_set();
@@ -419,6 +470,7 @@ fn create_main_window(
         }
         WindowEvent::Focused(true) => {
             hgen.fetch_add(1, Ordering::SeqCst);
+            set_webview_low_memory(&win_clone, false);
             let _ = win_clone.eval(
                 "window.__jamiHostDispatch && window.__jamiHostDispatch('resume')",
             );
@@ -454,6 +506,7 @@ pub fn run() {
     let state = AppState::new(target_vault);
 
     let rt_raw = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
         .enable_all()
         .build()
         .expect("Failed to build Tokio runtime");

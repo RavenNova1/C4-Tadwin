@@ -2,20 +2,28 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   GripVertical,
   Maximize2,
+  Mic,
+  Pencil,
   Play,
   Plus,
   Scissors,
+  Trash2,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import {
+  computeDynamicTracksTimeline,
   computeSurahCoverageStats,
-  computeThreeTrackTimeline,
   computeTimelineRulerTicks,
+  DEFAULT_TILAWA_TRACKS,
   formatTimeMMSS,
   getEffectiveClipRangeSec,
   TILAWA_COLOR_STYLES,
+  TILAWA_TRACK_COLOR_ORDER,
+  TILAWA_TRACK_COLOR_STYLES,
   TilawaClip,
+  TilawaTrackColor,
+  TilawaTrackDef,
   TilawaTrackIndex,
 } from '../../utils/tilawaHelpers';
 import { toArabicIndicDigits } from '../../utils/quranHelpers';
@@ -24,6 +32,7 @@ interface TilawaTimelineProps {
   surahName: string;
   totalAyat: number;
   clips: TilawaClip[];
+  tracks?: TilawaTrackDef[];
   activeClipId: string | null;
   queueIds: string[];
   isPlaying: boolean;
@@ -32,22 +41,19 @@ interface TilawaTimelineProps {
   onToggleQueue: (clip: TilawaClip) => void;
   onMoveClipTrack: (clipId: string, targetTrack: TilawaTrackIndex) => void;
   onAddAtGap: (ayahStart: number, ayahEnd: number, trackIndex?: TilawaTrackIndex) => void;
+  onAddTrack?: (purpose?: 'standard' | 'self_voice') => void;
+  onUpdateTrack?: (index: number, patch: { label?: string; color?: TilawaTrackColor }) => void;
+  onDeleteTrack?: (index: number) => void;
 }
 
-const TRACK_LABELS: Record<TilawaTrackIndex, string> = {
-  0: 'مسار ١',
-  1: 'مسار ٢',
-  2: 'مسار ٣',
-};
-
-const TRACK_INDICES: readonly TilawaTrackIndex[] = [0, 1, 2];
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 8;
 
-export const TilawaTimeline: React.FC<TilawaTimelineProps> = ({
+export const TilawaTimeline: React.FC<TilawaTimelineProps> = React.memo(({
   surahName,
   totalAyat,
   clips,
+  tracks = DEFAULT_TILAWA_TRACKS as unknown as TilawaTrackDef[],
   activeClipId,
   queueIds,
   isPlaying,
@@ -56,11 +62,16 @@ export const TilawaTimeline: React.FC<TilawaTimelineProps> = ({
   onToggleQueue,
   onMoveClipTrack,
   onAddAtGap,
+  onAddTrack,
+  onUpdateTrack,
+  onDeleteTrack,
 }) => {
   const [dragClipId, setDragClipId] = useState<string | null>(null);
   const [dragOverTrack, setDragOverTrack] = useState<TilawaTrackIndex | null>(null);
   const [zoomScale, setZoomScale] = useState<number>(1);
   const [panState, setPanState] = useState<{ startX: number; startScrollLeft: number } | null>(null);
+  const [editingTrackIdx, setEditingTrackIdx] = useState<number | null>(null);
+  const [editingTrackLabel, setEditingTrackLabel] = useState('');
 
   const scrollViewportRef = useRef<HTMLDivElement | null>(null);
 
@@ -72,9 +83,14 @@ export const TilawaTimeline: React.FC<TilawaTimelineProps> = ({
     }
   }, [surahName, totalAyat]);
 
+  const orderedTracks = useMemo(
+    () => (tracks.length > 0 ? tracks : (DEFAULT_TILAWA_TRACKS as unknown as TilawaTrackDef[])),
+    [tracks]
+  );
+
   const trackRows = useMemo(
-    () => computeThreeTrackTimeline(clips, totalAyat),
-    [clips, totalAyat]
+    () => computeDynamicTracksTimeline(clips, totalAyat, orderedTracks),
+    [clips, totalAyat, orderedTracks]
   );
 
   const coverage = useMemo(
@@ -202,8 +218,20 @@ export const TilawaTimeline: React.FC<TilawaTimelineProps> = ({
           )}
         </div>
 
-        {/* Zoom Toolbar */}
-        <div className="flex items-center gap-1.5">
+        {/* Zoom & Add Track Toolbar */}
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {onAddTrack && (
+            <button
+              type="button"
+              data-testid="tilawa-add-track-btn"
+              onClick={() => onAddTrack('standard')}
+              title="إضافة مسار جديد غير محدود"
+              className="h-7 px-2.5 rounded-lg bg-white hover:bg-amber-50 border border-stone-300 hover:border-amber-400 text-stone-800 hover:text-amber-950 text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer"
+            >
+              <Plus className="w-3 h-3" />
+              <span>مسار جديد</span>
+            </button>
+          )}
           {zoomScale > 1 && (
             <button
               type="button"
@@ -256,29 +284,122 @@ export const TilawaTimeline: React.FC<TilawaTimelineProps> = ({
         </div>
       </div>
 
-      {/* Main Split: Fixed Right Track Gutter + Horizontally Scrollable Ruler & 3 Tracks */}
+      {/* Main Split: Fixed Right Track Gutter + Horizontally Scrollable Ruler & Dynamic Tracks */}
       <div className="flex select-none">
-        {/* Sticky Fixed Right Gutter (`78px`) */}
-        <div className="w-[78px] shrink-0 border-l border-[#DFD7C8] bg-[#ECE6DA]/75 flex flex-col">
+        {/* Sticky Fixed Right Gutter (`116px`) */}
+        <div className="w-[116px] shrink-0 border-l border-[#DFD7C8] bg-[#ECE6DA]/75 flex flex-col">
           <div className="h-6 border-b border-[#DFD7C8] bg-[#F7F4ED] px-2 text-[10px] font-bold text-stone-500 flex items-center justify-center">
-            الآيات
+            الآيات ({orderedTracks.length})
           </div>
-          {TRACK_INDICES.map((trackIdx) => (
-            <div
-              key={trackIdx}
-              className="h-11 border-b last:border-b-0 border-[#DFD7C8] px-1.5 flex items-center justify-between"
-            >
-              <span className="text-[11px] font-bold text-stone-700">{TRACK_LABELS[trackIdx]}</span>
-              <button
-                type="button"
-                onClick={() => onAddAtGap(1, Math.min(totalAyat, 10), trackIdx)}
-                title={`إضافة مقطع في ${TRACK_LABELS[trackIdx]}`}
-                className="w-5 h-5 rounded hover:bg-white border border-transparent hover:border-stone-300 text-stone-600 hover:text-stone-900 inline-flex items-center justify-center transition cursor-pointer"
+          {orderedTracks.map((tr) => {
+            const trStyle =
+              TILAWA_TRACK_COLOR_STYLES[tr.color] || TILAWA_TRACK_COLOR_STYLES.default;
+            const isEditing = editingTrackIdx === tr.index;
+            const isSelfVoice = tr.purpose === 'self_voice';
+
+            return (
+              <div
+                key={tr.index}
+                className={`group/gutter h-11 border-b last:border-b-0 border-[#DFD7C8] px-1.5 flex items-center justify-between gap-1 ${trStyle.gutterBg}`}
               >
-                <Plus className="w-3 h-3" />
-              </button>
-            </div>
-          ))}
+                {isEditing ? (
+                  <input
+                    type="text"
+                    autoFocus
+                    value={editingTrackLabel}
+                    onChange={(e) => setEditingTrackLabel(e.target.value)}
+                    onBlur={() => {
+                      if (editingTrackLabel.trim()) {
+                        onUpdateTrack?.(tr.index, { label: editingTrackLabel.trim() });
+                      }
+                      setEditingTrackIdx(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        if (editingTrackLabel.trim()) {
+                          onUpdateTrack?.(tr.index, { label: editingTrackLabel.trim() });
+                        }
+                        setEditingTrackIdx(null);
+                      } else if (e.key === 'Escape') {
+                        setEditingTrackIdx(null);
+                      }
+                    }}
+                    className="w-full h-6 px-1.5 rounded bg-white border border-stone-400 text-[10.5px] font-bold text-stone-900 focus:outline-none"
+                  />
+                ) : (
+                  <>
+                    <div
+                      className={`flex items-center gap-1 min-w-0 flex-1 ${trStyle.accentText}`}
+                      title={
+                        isSelfVoice
+                          ? `${tr.label} — مسار مخصص لتسجيل حفظك بصوتك`
+                          : tr.label
+                      }
+                      onDoubleClick={() => {
+                        if (!onUpdateTrack) return;
+                        setEditingTrackIdx(tr.index);
+                        setEditingTrackLabel(tr.label);
+                      }}
+                    >
+                      {isSelfVoice && <Mic className="w-3 h-3 shrink-0 opacity-85" />}
+                      <span className="text-[10.5px] font-bold truncate">{tr.label}</span>
+                    </div>
+
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      {onUpdateTrack && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const curIdx = TILAWA_TRACK_COLOR_ORDER.indexOf(tr.color);
+                            const nextColor =
+                              TILAWA_TRACK_COLOR_ORDER[
+                                (curIdx + 1) % TILAWA_TRACK_COLOR_ORDER.length
+                              ];
+                            onUpdateTrack(tr.index, { color: nextColor });
+                          }}
+                          title="تغيير لون المسار"
+                          className="hidden group-hover/gutter:inline-flex w-4 h-4 rounded items-center justify-center cursor-pointer"
+                        >
+                          <span className={`w-2 h-2 rounded-full ${trStyle.dot}`} />
+                        </button>
+                      )}
+                      {onUpdateTrack && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingTrackIdx(tr.index);
+                            setEditingTrackLabel(tr.label);
+                          }}
+                          title="إعادة تسمية المسار"
+                          className="hidden group-hover/gutter:inline-flex w-4 h-4 rounded hover:bg-white/80 text-stone-500 hover:text-stone-900 items-center justify-center cursor-pointer"
+                        >
+                          <Pencil className="w-2.5 h-2.5" />
+                        </button>
+                      )}
+                      {onDeleteTrack && !tr.isBuiltIn && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteTrack(tr.index)}
+                          title="حذف المسار (تُنقل مقاطعه إلى مسار ١)"
+                          className="hidden group-hover/gutter:inline-flex w-4 h-4 rounded hover:bg-rose-100 text-stone-500 hover:text-rose-700 items-center justify-center cursor-pointer"
+                        >
+                          <Trash2 className="w-2.5 h-2.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onAddAtGap(1, Math.min(totalAyat, 10), tr.index)}
+                        title={`إضافة مقطع في ${tr.label}`}
+                        className="w-4.5 h-4.5 rounded hover:bg-white border border-transparent hover:border-stone-300 text-stone-600 hover:text-stone-900 inline-flex items-center justify-center transition cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          })}
         </div>
 
         {/* Scrollable Zoomable Viewport (LTR: Ayah 1 on left -> higher Ayat toward right) */}
@@ -347,12 +468,16 @@ export const TilawaTimeline: React.FC<TilawaTimelineProps> = ({
               })}
             </div>
 
-            {/* 3 Audacity Track Lanes */}
+            {/* Dynamic Audacity Track Lanes (infinite + dedicated self-voice tint) */}
             <div className="divide-y divide-[#DFD7C8]">
-              {TRACK_INDICES.map((trackIdx) => {
-                const trackClips = trackRows[trackIdx];
+              {orderedTracks.map((tr, rowIdx) => {
+                const trackIdx = tr.index;
+                const trackClips = trackRows[trackIdx] || [];
                 const isDropTarget = dragOverTrack === trackIdx && dragClipId !== null;
-                const isOdd = trackIdx % 2 === 1;
+                const isOdd = rowIdx % 2 === 1;
+                const trStyle =
+                  TILAWA_TRACK_COLOR_STYLES[tr.color] || TILAWA_TRACK_COLOR_STYLES.default;
+                const isSelfVoice = tr.purpose === 'self_voice';
 
                 return (
                   <div
@@ -380,8 +505,8 @@ export const TilawaTimeline: React.FC<TilawaTimelineProps> = ({
                       isDropTarget
                         ? 'bg-amber-50/90'
                         : isOdd
-                          ? 'bg-[#EFEAE0]'
-                          : 'bg-[#F8F5EE]'
+                          ? trStyle.laneBgAlt
+                          : trStyle.laneBg
                     }`}
                   >
                     {/* Matching Vertical Gridlines for Ruler Ticks */}
@@ -398,10 +523,16 @@ export const TilawaTimeline: React.FC<TilawaTimelineProps> = ({
 
                     {trackClips.length === 0 ? (
                       <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                        <span className="text-[10.5px] text-stone-400/80">
+                        <span
+                          className={`text-[10.5px] ${
+                            isSelfVoice ? 'text-[#557A5C]/80 font-medium' : 'text-stone-400/80'
+                          }`}
+                        >
                           {isDropTarget
                             ? 'أفلت المقطع هنا'
-                            : 'مسار فارغ — اسحب مقطعاً هنا للمزج أو التداخل'}
+                            : isSelfVoice
+                              ? 'مسار مخصص لتسجيل حفظك بصوتك — أضف أو اسحب مقطعك هنا'
+                              : 'مسار فارغ — اسحب مقطعاً هنا للمزج أو التداخل'}
                         </span>
                       </div>
                     ) : (
@@ -539,4 +670,4 @@ export const TilawaTimeline: React.FC<TilawaTimelineProps> = ({
       )}
     </div>
   );
-};
+});

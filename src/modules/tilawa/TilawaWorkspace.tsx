@@ -1,5 +1,7 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Archive,
+  ArchiveRestore,
   ArrowDown,
   ArrowUp,
   BookOpen,
@@ -33,6 +35,7 @@ import {
   Search,
   SkipBack,
   SkipForward,
+  SlidersHorizontal,
   Smartphone,
   Sparkles,
   Square,
@@ -40,10 +43,12 @@ import {
   Upload,
   Users,
   Wand2,
+  Waves,
   X,
 } from 'lucide-react';
 import { fileApi } from '../../services/fileApi';
 import { hubApi } from '../../services/hubApi';
+import { hostBridge } from '../../services/hostBridge';
 import {
   getCachedQuranDataset,
   getSurahAyatFromDataset,
@@ -56,20 +61,26 @@ import {
 import {
   buildTilawaStreamUrl,
   computeSurahCoverageStats,
+  createNextCustomTrack,
+  DEFAULT_TILAWA_TRACKS,
   detectMediaKindFromExt,
   formatTimeMMSS,
   getEffectiveClipRangeSec,
   getNextQueueStep,
+  makeShortTrackBadge,
   pickBestTrackForRange,
   sanitizeTilawaStore,
   TILAWA_COLOR_STYLES,
   TILAWA_HIFZ_STATUS_META,
   TILAWA_RECITATION_STYLE_META,
+  TILAWA_TRACK_COLOR_STYLES,
   TilawaClip,
   TilawaRecitationStyle,
   TilawaStitchPreset,
   TilawaStoreData,
   TilawaSurahHifzStatus,
+  TilawaTrackColor,
+  TilawaTrackDef,
   TilawaTrackIndex,
   normalizeRecitationStyle,
 } from '../../utils/tilawaHelpers';
@@ -82,6 +93,10 @@ const TilawaClipModal = lazy(() =>
 );
 const TilawaCloudModal = lazy(() =>
   import('./TilawaCloudModal').then((m) => ({ default: m.TilawaCloudModal }))
+);
+import type { TilawaAudioEditResultPayload } from './TilawaAudioEditorModal';
+const TilawaAudioEditorModal = lazy(() =>
+  import('./TilawaAudioEditorModal').then((m) => ({ default: m.TilawaAudioEditorModal }))
 );
 import { TilawaTimeline } from './TilawaTimeline';
 
@@ -103,12 +118,6 @@ const SURAH_HIFZ_STATUS_LABELS: Record<TilawaSurahHifzStatus, { label: string; c
     label: 'محفوظة',
     cls: 'bg-emerald-50 text-emerald-800 border-emerald-300',
   },
-};
-
-const TRACK_BADGE_LABELS: Record<TilawaTrackIndex, string> = {
-  0: 'م١',
-  1: 'م٢',
-  2: 'م٣',
 };
 
 function formatBytesCompact(bytes?: number): string {
@@ -151,6 +160,9 @@ export const TilawaWorkspace: React.FC = () => {
   const [busyClipId, setBusyClipId] = useState<string | null>(null);
   const [busyStitchExport, setBusyStitchExport] = useState(false);
   const [cloudModalOpen, setCloudModalOpen] = useState(false);
+  const [audioEditorClip, setAudioEditorClip] = useState<TilawaClip | null>(null);
+  const [audioEditorTab, setAudioEditorTab] = useState<'silence' | 'cut' | 'polish'>('silence');
+  const [showArchivedClips, setShowArchivedClips] = useState(false);
   const [cloudConfigured, setCloudConfigured] = useState(false);
   const [cloudSyncedIds, setCloudSyncedIds] = useState<Set<string>>(new Set());
   const [uploadingCloudId, setUploadingCloudId] = useState<string | null>(null);
@@ -198,6 +210,7 @@ export const TilawaWorkspace: React.FC = () => {
   const [showContextAyat, setShowContextAyat] = useState<boolean>(false);
   const [presetNameInput, setPresetNameInput] = useState('');
   const [showPresetForm, setShowPresetForm] = useState(false);
+  const [pendingDeleteClip, setPendingDeleteClip] = useState<TilawaClip | null>(null);
 
   const mediaElRef = useRef<HTMLVideoElement | null>(null);
   const loadedClipKeyRef = useRef<string | null>(null);
@@ -210,31 +223,77 @@ export const TilawaWorkspace: React.FC = () => {
     }, 4500);
   }, []);
 
-  // Load Quran offline pack
+  const isPlayingRef = useRef(isPlaying);
+  isPlayingRef.current = isPlaying;
+  const datasetRef = useRef(dataset);
+  datasetRef.current = dataset;
+
+  // Load Quran offline pack and release cleanly on idle/hibernate when audio is NOT playing
   useEffect(() => {
     let cancelled = false;
-    if (dataset) {
+    let reloadInFlight = false;
+
+    const ensureDatasetLoaded = () => {
+      if (cancelled || reloadInFlight) return;
+      const cached = getCachedQuranDataset();
+      if (cached) {
+        setDataset((prev) => (prev === cached ? prev : cached));
+        setLoadingDataset(false);
+        return;
+      }
+      reloadInFlight = true;
+      setLoadingDataset(true);
+      loadQuranDataset()
+        .then((ds) => {
+          if (!cancelled) {
+            setDataset(ds);
+            setLoadingDataset(false);
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setDatasetError(err?.message || 'تعذر تحميل نص القرآن الكريم');
+            setLoadingDataset(false);
+          }
+        })
+        .finally(() => {
+          reloadInFlight = false;
+        });
+    };
+
+    if (!datasetRef.current) {
+      ensureDatasetLoaded();
+    } else {
       setLoadingDataset(false);
-      return;
     }
-    setLoadingDataset(true);
-    loadQuranDataset()
-      .then((ds) => {
-        if (!cancelled) {
-          setDataset(ds);
-          setLoadingDataset(false);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setDatasetError(err?.message || 'تعذر تحميل نص القرآن الكريم');
-          setLoadingDataset(false);
-        }
-      });
+
+    const releaseIfSafe = () => {
+      if (!cancelled && !isPlayingRef.current) {
+        setDataset(null);
+      }
+    };
+    const handleCacheReleased = () => {
+      if (document.hidden) releaseIfSafe();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') ensureDatasetLoaded();
+    };
+    const onFocus = () => ensureDatasetLoaded();
+    const offHibernate = hostBridge.onHibernate(releaseIfSafe);
+    const offResume = hostBridge.onResume(ensureDatasetLoaded);
+
+    window.addEventListener('jami-quran-cache-released', handleCacheReleased);
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       cancelled = true;
+      window.removeEventListener('jami-quran-cache-released', handleCacheReleased);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+      offHibernate();
+      offResume();
     };
-  }, [dataset]);
+  }, []);
 
   // Load Tilawa metadata from SQLite kv_store + probe FFmpeg status
   useEffect(() => {
@@ -362,6 +421,7 @@ export const TilawaWorkspace: React.FC = () => {
   const clipsBySurah = useMemo(() => {
     const map = new Map<number, TilawaClip[]>();
     for (const c of store.clips) {
+      if (c.isArchived) continue;
       const arr = map.get(c.surahNumber) || [];
       arr.push(c);
       map.set(c.surahNumber, arr);
@@ -369,9 +429,26 @@ export const TilawaWorkspace: React.FC = () => {
     return map;
   }, [store.clips]);
 
+  const archivedClipsBySurah = useMemo(() => {
+    const map = new Map<number, TilawaClip[]>();
+    for (const c of store.clips) {
+      if (!c.isArchived) continue;
+      const arr = map.get(c.surahNumber) || [];
+      arr.push(c);
+      map.set(c.surahNumber, arr);
+    }
+    return map;
+  }, [store.clips]);
+
+  const totalArchivedCount = useMemo(
+    () => store.clips.reduce((acc, c) => acc + (c.isArchived ? 1 : 0), 0),
+    [store.clips]
+  );
+
   const recitersDirectory = useMemo(() => {
     const map = new Map<string, { name: string; count: number; surahs: Set<number> }>();
     for (const c of store.clips) {
+      if (c.isArchived) continue;
       const name = (c.reciter || 'قارئ غير محدد').trim();
       const entry = map.get(name) || { name, count: 0, surahs: new Set<number>() };
       entry.count++;
@@ -404,10 +481,17 @@ export const TilawaWorkspace: React.FC = () => {
 
   // Visible clips in Center Pane
   const displayedClips = useMemo(() => {
+    const sourceMap = showArchivedClips ? archivedClipsBySurah : clipsBySurah;
     let list =
       navMode === 'reciters' && selectedReciterFilter
-        ? store.clips.filter((c) => (c.reciter || 'قارئ غير محدد').trim() === selectedReciterFilter)
-        : clipsBySurah.get(activeSurahNumber) || [];
+        ? store.clips.filter(
+            (c) =>
+              Boolean(c.isArchived) === showArchivedClips &&
+              (c.reciter || 'قارئ غير محدد').trim() === selectedReciterFilter
+          )
+        : showArchivedClips
+          ? store.clips.filter((c) => Boolean(c.isArchived))
+          : sourceMap.get(activeSurahNumber) || [];
 
     list = [...list];
     if (clipSortMode === 'ayah') {
@@ -422,7 +506,16 @@ export const TilawaWorkspace: React.FC = () => {
       list.sort((a, b) => (b.playCount || 0) - (a.playCount || 0));
     }
     return list;
-  }, [navMode, selectedReciterFilter, store.clips, clipsBySurah, activeSurahNumber, clipSortMode]);
+  }, [
+    showArchivedClips,
+    archivedClipsBySurah,
+    navMode,
+    selectedReciterFilter,
+    store.clips,
+    clipsBySurah,
+    activeSurahNumber,
+    clipSortMode,
+  ]);
 
   const queueClips = useMemo(
     () => queueIds.map((id) => clipsById.get(id)).filter((c): c is TilawaClip => Boolean(c)),
@@ -698,6 +791,70 @@ export const TilawaWorkspace: React.FC = () => {
     [updateStore]
   );
 
+  const activeTracks: TilawaTrackDef[] = useMemo(
+    () =>
+      Array.isArray(store.tracks) && store.tracks.length > 0
+        ? store.tracks
+        : (DEFAULT_TILAWA_TRACKS as unknown as TilawaTrackDef[]),
+    [store.tracks]
+  );
+
+  const handleAddTrack = useCallback(
+    (purpose: 'standard' | 'self_voice' = 'standard'): TilawaTrackDef => {
+      let created: TilawaTrackDef = createNextCustomTrack(activeTracks, { purpose });
+      updateStore((prev) => {
+        const list =
+          Array.isArray(prev.tracks) && prev.tracks.length > 0
+            ? prev.tracks
+            : (DEFAULT_TILAWA_TRACKS as unknown as TilawaTrackDef[]);
+        created = createNextCustomTrack(list, { purpose });
+        return {
+          ...prev,
+          tracks: [...list, created],
+        };
+      });
+      showToast(`تمت إضافة "${created.label}" ✓`, 'ok');
+      return created;
+    },
+    [activeTracks, updateStore, showToast]
+  );
+
+  const handleUpdateTrack = useCallback(
+    (index: number, patch: { label?: string; color?: TilawaTrackColor }) => {
+      updateStore((prev) => ({
+        ...prev,
+        tracks: (prev.tracks || []).map((t) =>
+          t.index === index
+            ? {
+                ...t,
+                ...(patch.label !== undefined ? { label: patch.label } : {}),
+                ...(patch.color !== undefined ? { color: patch.color } : {}),
+              }
+            : t
+        ),
+      }));
+    },
+    [updateStore]
+  );
+
+  const handleDeleteTrack = useCallback(
+    (index: number) => {
+      updateStore((prev) => {
+        const target = prev.tracks.find((t) => t.index === index);
+        if (!target || target.isBuiltIn) return prev;
+        return {
+          ...prev,
+          tracks: prev.tracks.filter((t) => t.index !== index),
+          clips: prev.clips.map((c) =>
+            c.trackIndex === index ? { ...c, trackIndex: 0 } : c
+          ),
+        };
+      });
+      showToast('تم حذف المسار ونقل مقاطعه إلى مسار ١', 'ok');
+    },
+    [updateStore, showToast]
+  );
+
   const handleCycleClipStyle = useCallback(
     (clipId: string) => {
       const cycle: readonly TilawaRecitationStyle[] = ['', 'murattal', 'mujawwad', 'gold'];
@@ -767,7 +924,14 @@ export const TilawaWorkspace: React.FC = () => {
     const surahClips = store.clips.filter((c) => c.surahNumber === draft.surahNumber);
     const resolvedTrack = editingClip
       ? draft.trackIndex
-      : pickBestTrackForRange(surahClips, draft.ayahStart, draft.ayahEnd, draft.trackIndex, clipId);
+      : pickBestTrackForRange(
+          surahClips,
+          draft.ayahStart,
+          draft.ayahEnd,
+          draft.trackIndex,
+          clipId,
+          activeTracks
+        );
 
     const nextClip: TilawaClip = {
       id: clipId,
@@ -922,6 +1086,7 @@ export const TilawaWorkspace: React.FC = () => {
     setUploadingCloudId(clip.id);
     try {
       const sName = surahMap.get(clip.surahNumber)?.name || '';
+      const trDef = activeTracks.find((t) => t.index === clip.trackIndex);
       await hubApi.uploadTilawaClipToCloud({
         id: clip.id,
         surahNumber: clip.surahNumber,
@@ -932,6 +1097,9 @@ export const TilawaWorkspace: React.FC = () => {
         title: clip.title,
         note: clip.note,
         trackIndex: clip.trackIndex,
+        trackLabel: trDef?.label || '',
+        trackPurpose: trDef?.purpose || 'standard',
+        trackColor: trDef?.color || 'default',
         hifzStatus: clip.hifzStatus,
         recitationStyle: normalizeRecitationStyle(clip.recitationStyle),
         color: clip.color,
@@ -1145,28 +1313,138 @@ export const TilawaWorkspace: React.FC = () => {
     showToast(`تم حفظ السلسلة «${clean}» (${queueClips.length} مقاطع)`, 'ok');
   };
 
-  if (loadingDataset || (!dataset && !datasetError)) {
-    return (
-      <div
-        dir="rtl"
-        className="flex-1 h-full flex flex-col items-center justify-center bg-[#FAF8F4] text-stone-600 gap-3"
-      >
-        <Loader2 className="w-7 h-7 animate-spin text-amber-700" />
-        <span className="text-sm font-semibold">جاري تحميل المصحف الشريف ومحطة التلاوة...</span>
-      </div>
-    );
-  }
+  const handleToggleArchiveClip = useCallback(
+    (clipId: string) => {
+      const target = clipsById.get(clipId);
+      if (!target) return;
+      const nextArchived = !target.isArchived;
+      const now = new Date().toISOString();
+      updateStore((prev) => ({
+        ...prev,
+        clips: prev.clips.map((c) =>
+          c.id === clipId
+            ? { ...c, isArchived: nextArchived, archivedAt: nextArchived ? now : null, updatedAt: now }
+            : c
+        ),
+      }));
+      if (nextArchived) {
+        setQueueIds((prev) => prev.filter((id) => id !== clipId));
+        setSelectedClipIds((prev) => {
+          const next = new Set(prev);
+          next.delete(clipId);
+          return next;
+        });
+        showToast('تمت أرشفة التلاوة — يمكنك استعادتها من تبويب «المؤرشفة».', 'ok');
+      } else {
+        showToast('تمت استعادة التلاوة إلى الخط الزمني النشط.', 'ok');
+      }
+    },
+    [clipsById, updateStore, showToast]
+  );
 
-  if (datasetError || !dataset) {
-    return (
-      <div
-        dir="rtl"
-        className="flex-1 h-full flex flex-col items-center justify-center bg-[#FAF8F4] text-rose-700 p-6 gap-2"
-      >
-        <span className="text-sm font-bold">{datasetError || 'تعذر تحميل المصحف'}</span>
-      </div>
-    );
-  }
+  const handleConfirmDeleteClip = useCallback(() => {
+    if (!pendingDeleteClip) return;
+    const targetId = pendingDeleteClip.id;
+    updateStore((prev) => ({
+      ...prev,
+      clips: prev.clips.filter((c) => c.id !== targetId),
+    }));
+    setQueueIds((prev) => prev.filter((id) => id !== targetId));
+    setSelectedClipIds((prev) => {
+      const next = new Set(prev);
+      next.delete(targetId);
+      return next;
+    });
+    if (focusedClipId === targetId) setFocusedClipId(null);
+    setPendingDeleteClip(null);
+    showToast('تم حذف مرجع التلاوة من المحطة.', 'ok');
+  }, [pendingDeleteClip, updateStore, focusedClipId, showToast]);
+
+  useEffect(() => {
+    if (!pendingDeleteClip) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPendingDeleteClip(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [pendingDeleteClip]);
+
+  const handleAudioEditSaved = useCallback(
+    (result: TilawaAudioEditResultPayload) => {
+      const now = new Date().toISOString();
+      const orig = result.originalClip;
+      if (result.mode === 'replace') {
+        const updatedClip: TilawaClip = {
+          ...orig,
+          filePath: result.newFile.path,
+          fileName: result.newFile.name,
+          extension: result.newFile.extension,
+          mediaKind: 'audio',
+          fileSize: result.newFile.size,
+          durationSec: result.newDurationSec,
+          trimStartSec: null,
+          trimEndSec: null,
+          updatedAt: now,
+        };
+        updateStore((prev) => ({
+          ...prev,
+          clips: prev.clips.map((c) => (c.id === orig.id ? updatedClip : c)),
+        }));
+        if (activeClip?.id === orig.id) {
+          loadedClipKeyRef.current = null;
+        }
+        setFocusedClipId(orig.id);
+        showToast(
+          result.savedSec > 0.1
+            ? `تم تحديث المقطع وتوفير ${result.savedSec.toFixed(1)}ث (${formatBytesCompact(result.newFile.size)}) — جاهز لإعادة الرفع للهاتف.`
+            : `تم حفظ المعالجة الصوتية للمقطع (${formatBytesCompact(result.newFile.size)}) — جاهز لإعادة الرفع للهاتف.`,
+          'ok'
+        );
+      } else {
+        const newId = `clip_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        const labelSuffix =
+          result.outputLabel === 'nosilence'
+            ? 'بلا صمت'
+            : result.outputLabel === 'cleaned'
+              ? 'منقى'
+              : 'معدل';
+        const surahClipsList = store.clips.filter((c) => c.surahNumber === orig.surahNumber && !c.isArchived);
+        const newClip: TilawaClip = {
+          ...orig,
+          id: newId,
+          title: orig.title ? `${orig.title} (${labelSuffix})` : `${labelSuffix}`,
+          filePath: result.newFile.path,
+          fileName: result.newFile.name,
+          extension: result.newFile.extension,
+          mediaKind: 'audio',
+          fileSize: result.newFile.size,
+          durationSec: result.newDurationSec,
+          trimStartSec: null,
+          trimEndSec: null,
+          trackIndex: pickBestTrackForRange(surahClipsList, orig.ayahStart, orig.ayahEnd, orig.trackIndex, newId),
+          playCount: 0,
+          createdAt: now,
+          updatedAt: now,
+        };
+        updateStore((prev) => ({
+          ...prev,
+          clips: [...prev.clips, newClip],
+        }));
+        setFocusedClipId(newClip.id);
+        showToast(
+          `تم حفظ نسخة جديدة (${labelSuffix}) وتوفير ${result.savedSec.toFixed(1)}ث.`,
+          'ok'
+        );
+      }
+      setAudioEditorClip(null);
+      if (result.openCloudAfterSave) {
+        setCloudModalOpen(true);
+      }
+    },
+    [activeClip?.id, store.clips, updateStore, showToast]
+  );
 
   const activeSurahClips = clipsBySurah.get(activeSurahNumber) || [];
   const activeSurahStatus = store.surahMeta[activeSurahNumber]?.hifzStatus || 'not_started';
@@ -1311,6 +1589,29 @@ export const TilawaWorkspace: React.FC = () => {
       }
     });
   }, [activeClip, activeClipAyat.surahName, isPlaying, queueClips.length, mediaDuration]);
+
+  if (loadingDataset || (!dataset && !datasetError)) {
+    return (
+      <div
+        dir="rtl"
+        className="flex-1 h-full flex flex-col items-center justify-center bg-[#FAF8F4] text-stone-600 gap-3"
+      >
+        <Loader2 className="w-7 h-7 animate-spin text-amber-700" />
+        <span className="text-sm font-semibold">جاري تحميل المصحف الشريف ومحطة التلاوة...</span>
+      </div>
+    );
+  }
+
+  if (datasetError || !dataset) {
+    return (
+      <div
+        dir="rtl"
+        className="flex-1 h-full flex flex-col items-center justify-center bg-[#FAF8F4] text-rose-700 p-6 gap-2"
+      >
+        <span className="text-sm font-bold">{datasetError || 'تعذر تحميل المصحف'}</span>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -1706,12 +2007,13 @@ export const TilawaWorkspace: React.FC = () => {
             </div>
           </div>
 
-          {/* Audacity-style 3-Track Multi-Timeline */}
+          {/* Audacity-style Dynamic Infinite-Track Multi-Timeline */}
           {navMode === 'surahs' && activeSurahMeta && (
             <TilawaTimeline
               surahName={activeSurahMeta.name}
               totalAyat={activeSurahMeta.ayahCount}
               clips={activeSurahClips}
+              tracks={activeTracks}
               activeClipId={activeClip?.id || null}
               queueIds={queueIds}
               isPlaying={isPlaying}
@@ -1731,15 +2033,48 @@ export const TilawaWorkspace: React.FC = () => {
                 setModalSourceMode('local');
                 setModalOpen(true);
               }}
+              onAddTrack={(purpose) => {
+                handleAddTrack(purpose);
+              }}
+              onUpdateTrack={handleUpdateTrack}
+              onDeleteTrack={handleDeleteTrack}
             />
           )}
 
           {/* Batch Stitch & Sort Bar */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-bold text-stone-800">
-                المقاطع المحفوظة ({displayedClips.length})
-              </span>
+              <div className="inline-flex items-center p-0.5 rounded-lg bg-[#EAE3D5] border border-[#D8CEBC]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowArchivedClips(false);
+                    setSelectedClipIds(new Set());
+                  }}
+                  className={`h-7 px-2.5 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                    !showArchivedClips
+                      ? 'bg-white text-stone-900 shadow-2xs'
+                      : 'text-stone-600 hover:text-stone-900'
+                  }`}
+                >
+                  النشطة ({!showArchivedClips ? displayedClips.length : activeSurahClips.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowArchivedClips(true);
+                    setSelectedClipIds(new Set());
+                  }}
+                  className={`h-7 px-2.5 rounded-md text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer ${
+                    showArchivedClips
+                      ? 'bg-stone-800 text-amber-200 shadow-2xs'
+                      : 'text-stone-600 hover:text-stone-900'
+                  }`}
+                >
+                  <Archive className="w-3 h-3" />
+                  <span>المؤرشفة ({totalArchivedCount})</span>
+                </button>
+              </div>
 
               {selectedClipIds.size > 0 && (
                 <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-300">
@@ -1773,6 +2108,45 @@ export const TilawaWorkspace: React.FC = () => {
                     className="px-2 py-0.5 rounded bg-white hover:bg-amber-100 border border-amber-300 text-amber-900 text-[11px] font-bold cursor-pointer"
                   >
                     + إضافة للسلسلة
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const ids = new Set(selectedClipIds);
+                      const now = new Date().toISOString();
+                      const nextArchived = !showArchivedClips;
+                      updateStore((prev) => ({
+                        ...prev,
+                        clips: prev.clips.map((c) =>
+                          ids.has(c.id)
+                            ? {
+                                ...c,
+                                isArchived: nextArchived,
+                                archivedAt: nextArchived ? now : null,
+                                updatedAt: now,
+                              }
+                            : c
+                        ),
+                      }));
+                      if (nextArchived) {
+                        setQueueIds((prev) => prev.filter((id) => !ids.has(id)));
+                      }
+                      setSelectedClipIds(new Set());
+                      showToast(
+                        nextArchived
+                          ? `تمت أرشفة ${ids.size} مقطعاً.`
+                          : `تمت استعادة ${ids.size} مقطعاً من الأرشيف.`,
+                        'ok'
+                      );
+                    }}
+                    className="px-2 py-0.5 rounded bg-white hover:bg-stone-100 border border-stone-300 text-stone-800 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    {showArchivedClips ? (
+                      <ArchiveRestore className="w-3 h-3 text-emerald-700" />
+                    ) : (
+                      <Archive className="w-3 h-3 text-amber-700" />
+                    )}
+                    <span>{showArchivedClips ? 'استعادة المحدد' : 'أرشفة المحدد'}</span>
                   </button>
                   <button
                     type="button"
@@ -1816,6 +2190,24 @@ export const TilawaWorkspace: React.FC = () => {
 
           {/* Clips List */}
           {displayedClips.length === 0 ? (
+            showArchivedClips ? (
+              <div className="rounded-xl border border-dashed border-[#D6CEC0] bg-[#F5F1E8] p-8 text-center space-y-2.5">
+                <Archive className="w-9 h-9 text-stone-400 mx-auto" />
+                <div className="space-y-1">
+                  <p className="text-sm font-bold text-stone-800">لا توجد تلاوات مؤرشفة حالياً</p>
+                  <p className="text-xs text-stone-600 max-w-md mx-auto leading-relaxed">
+                    استخدم زر الأرشيف على أي تلاوة لإخفائها من الخط الزمني النشط دون حذف ملفها الصوتي، ويمكنك استعادتها هنا في أي وقت.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowArchivedClips(false)}
+                  className="h-8 px-4 rounded-lg bg-white hover:bg-stone-100 border border-stone-300 text-xs font-bold text-stone-800 cursor-pointer"
+                >
+                  العودة للتلاوات النشطة
+                </button>
+              </div>
+            ) : (
             <div className="rounded-xl border border-dashed border-[#D6CEC0] bg-[#F5F1E8] p-8 text-center space-y-2.5">
               <Headphones className="w-9 h-9 text-stone-500 mx-auto" />
               <div className="space-y-1">
@@ -1841,8 +2233,31 @@ export const TilawaWorkspace: React.FC = () => {
                 <span>إضافة أول مقطع</span>
               </button>
             </div>
+            )
           ) : (
-            <div className="space-y-2">
+            <div className="@container space-y-1.5">
+              {/* Subtle Aligned Column Header (shown on wide pane where rows sit in one line) */}
+              <div className="hidden @min-[990px]:flex items-center gap-2.5 px-3 pb-0.5 text-[10px] font-bold text-stone-400 select-none">
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="w-4" />
+                  <span className="w-7 text-center">مسار</span>
+                </div>
+                <div
+                  className={`flex-1 min-w-0 grid items-center gap-1.5 ${
+                    navMode === 'reciters'
+                      ? 'grid-cols-[minmax(135px,1fr)_148px_66px_68px_98px]'
+                      : 'grid-cols-[minmax(145px,1fr)_104px_66px_68px_98px]'
+                  }`}
+                >
+                  <span className="pr-1">القارئ</span>
+                  <span className="text-center">الآيات</span>
+                  <span className="text-center">الحالة</span>
+                  <span className="text-center">النمط</span>
+                  <span className="text-center">الصيغة والحجم</span>
+                </div>
+                <div className="w-[390px] shrink-0 text-center">الإجراءات</div>
+              </div>
+
               {displayedClips.map((clip) => {
                 const palette = TILAWA_COLOR_STYLES[clip.color] || TILAWA_COLOR_STYLES.emerald;
                 const statusMeta = TILAWA_HIFZ_STATUS_META[clip.hifzStatus];
@@ -1856,78 +2271,108 @@ export const TilawaWorkspace: React.FC = () => {
                 const hasTrim = startSec > 0 || endSec !== null;
                 const isBusy = busyClipId === clip.id;
                 const clipTrack: TilawaTrackIndex =
-                  clip.trackIndex === 1 || clip.trackIndex === 2 ? clip.trackIndex : 0;
+                  typeof clip.trackIndex === 'number' && clip.trackIndex >= 0
+                    ? clip.trackIndex
+                    : 0;
+                const trackDef =
+                  activeTracks.find((t) => t.index === clipTrack) || activeTracks[0];
+                const trackStyle =
+                  TILAWA_TRACK_COLOR_STYLES[trackDef?.color || 'default'] ||
+                  TILAWA_TRACK_COLOR_STYLES.default;
+                const gridColsClass =
+                  navMode === 'reciters'
+                    ? 'grid-cols-[minmax(135px,1fr)_148px_66px_68px_98px]'
+                    : 'grid-cols-[minmax(145px,1fr)_104px_66px_68px_98px]';
 
                 return (
                   <div
                     key={clip.id}
                     onClick={() => setFocusedClipId(clip.id)}
-                    className={`rounded-xl border px-3 py-2.5 transition cursor-pointer ${
+                    className={`rounded-xl border px-3 py-2 transition cursor-pointer ${
                       isSelected
                         ? 'bg-white border-stone-900 shadow-xs'
-                        : 'bg-white/80 hover:bg-white border-[#DDD4C4]'
+                        : 'bg-white/85 hover:bg-white border-[#DDD4C4]'
                     }`}
                   >
-                    <div className="flex items-center gap-2.5">
-                      {/* Multi-select Checkbox */}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setSelectedClipIds((prev) => {
-                            const next = new Set(prev);
-                            if (next.has(clip.id)) next.delete(clip.id);
-                            else next.add(clip.id);
-                            return next;
-                          });
-                        }}
-                        aria-label="تحديد المقطع"
-                        className="text-stone-400 hover:text-stone-900 cursor-pointer shrink-0"
-                      >
-                        {isChecked ? (
-                          <CheckSquare className="w-4 h-4 text-amber-700" />
-                        ) : (
-                          <Square className="w-4 h-4" />
-                        )}
-                      </button>
-
-                      {/* Clickable Track Pill (م١ / م٢ / م٣) */}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          const nextTrack = (((clipTrack + 1) % 3) as TilawaTrackIndex);
-                          handleMoveClipTrack(clip.id, nextTrack);
-                        }}
-                        title="انقر لنقل المقطع بين مسار ١ و٢ و٣"
-                        className="h-6 px-1.5 rounded-md bg-[#F2ECE0] hover:bg-[#E7DEC9] border border-[#D8CEBC] text-[10.5px] font-bold text-stone-700 shrink-0 cursor-pointer"
-                      >
-                        {TRACK_BADGE_LABELS[clipTrack]}
-                      </button>
-
-                      {/* Main Card Info */}
-                      <div className="flex-1 min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span
-                            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] font-bold ${palette.badgeBg} ${palette.badgeText}`}
+                    <div className="flex flex-col @min-[990px]:flex-row @min-[990px]:items-center gap-2 @min-[990px]:gap-2.5">
+                      {/* Right controls + Fixed-column aligned metadata */}
+                      <div className="flex items-center gap-2.5 flex-1 min-w-0">
+                        <div className="flex items-center gap-2 shrink-0">
+                          {/* Multi-select Checkbox */}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedClipIds((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(clip.id)) next.delete(clip.id);
+                                else next.add(clip.id);
+                                return next;
+                              });
+                            }}
+                            aria-label="تحديد المقطع"
+                            className="w-4 h-6 inline-flex items-center justify-center text-stone-400 hover:text-stone-900 cursor-pointer shrink-0"
                           >
-                            <span className={`w-2 h-2 rounded-full ${palette.dot}`} />
-                            <span>{clip.reciter || 'قارئ غير محدد'}</span>
-                          </span>
+                            {isChecked ? (
+                              <CheckSquare className="w-4 h-4 text-amber-700" />
+                            ) : (
+                              <Square className="w-4 h-4" />
+                            )}
+                          </button>
 
-                          <span className="px-2 py-0.5 rounded-md bg-[#EFEAE0] border border-[#DCD4C5] text-stone-900 text-[11px] font-bold">
+                          {/* Clickable Dynamic Track Pill (cycles through all tracks including بصوتي & custom tracks) */}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const curPos = activeTracks.findIndex((t) => t.index === clipTrack);
+                              const nextDef =
+                                activeTracks[(curPos + 1) % activeTracks.length] || activeTracks[0];
+                              handleMoveClipTrack(clip.id, nextDef.index);
+                            }}
+                            title={`انقر لنقل المقطع إلى المسار التالي (الحالي: ${trackDef?.label || 'مسار'})`}
+                            className={`px-1.5 min-w-[28px] h-6 rounded-md border text-[10px] font-bold inline-flex items-center justify-center shrink-0 cursor-pointer whitespace-nowrap ${trackStyle.badgeCls}`}
+                          >
+                            {trackDef ? makeShortTrackBadge(trackDef) : `م${clipTrack + 1}`}
+                          </button>
+                        </div>
+
+                        {/* Fixed-column Grid: long names/badges NEVER shift neighboring columns */}
+                        <div className={`flex-1 min-w-0 grid items-center gap-1.5 ${gridColsClass}`}>
+                          {/* Col 1: Reciter */}
+                          <div className="min-w-0 flex items-center">
+                            <span
+                              title={clip.reciter || 'قارئ غير محدد'}
+                              className={`max-w-full inline-flex items-center gap-1.5 px-2.5 h-6.5 rounded-md border text-[11px] font-bold ${palette.badgeBg} ${palette.badgeText}`}
+                            >
+                              <span className={`w-2 h-2 rounded-full shrink-0 ${palette.dot}`} />
+                              <span className="truncate">{clip.reciter || 'قارئ غير محدد'}</span>
+                            </span>
+                          </div>
+
+                          {/* Col 2: Surah / Ayah Range */}
+                          <span
+                            title={
+                              navMode === 'reciters'
+                                ? `${sName}: ${clip.ayahStart}–${clip.ayahEnd}`
+                                : `${clip.ayahStart}–${clip.ayahEnd}`
+                            }
+                            className="w-full h-6.5 px-1.5 rounded-md bg-[#EFEAE0] border border-[#DCD4C5] text-stone-900 text-[11px] font-bold inline-flex items-center justify-center whitespace-nowrap truncate"
+                          >
                             {navMode === 'reciters' ? `${sName}: ` : ''}
                             {clip.ayahStart === clip.ayahEnd
                               ? `الآية ${toArabicIndicDigits(clip.ayahStart)}`
                               : `الآيات ${toArabicIndicDigits(clip.ayahStart)} – ${toArabicIndicDigits(clip.ayahEnd)}`}
                           </span>
 
+                          {/* Col 3: Hifz Status */}
                           <span
-                            className={`px-1.5 py-0.5 rounded-md border text-[10.5px] font-semibold ${statusMeta.badgeClass}`}
+                            className={`w-full h-6.5 px-1 rounded-md border text-[10.5px] font-semibold inline-flex items-center justify-center whitespace-nowrap truncate ${statusMeta.badgeClass}`}
                           >
                             {statusMeta.label}
                           </span>
 
+                          {/* Col 4: Recitation Style */}
                           <button
                             type="button"
                             onClick={(e) => {
@@ -1935,65 +2380,79 @@ export const TilawaWorkspace: React.FC = () => {
                               handleCycleClipStyle(clip.id);
                             }}
                             title="انقر لتبديل التصنيف: غير محدد / مرتل / مجود / ذهبية"
-                            className={`px-1.5 py-0.5 rounded-md border text-[10.5px] font-bold transition cursor-pointer ${
+                            className={`w-full h-6.5 px-1 rounded-md border text-[10.5px] font-bold inline-flex items-center justify-center whitespace-nowrap truncate transition cursor-pointer ${
                               styleMeta
                                 ? styleMeta.badgeClass
                                 : 'bg-stone-50 hover:bg-amber-50 border-dashed border-stone-300 text-stone-500'
                             }`}
                           >
-                            {styleMeta ? styleMeta.label : '+ مرتل/مجود/ذهبية'}
+                            {styleMeta ? styleMeta.label : '+ تصنيف'}
                           </button>
 
+                          {/* Col 5: Format & File Size (with inline 24k Opus action for non-Opus) */}
                           {clip.extension === 'opus' ? (
-                            <span className="px-1.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-semibold">
+                            <span
+                              dir="ltr"
+                              className="w-full h-6.5 px-1.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-semibold tabular-nums inline-flex items-center justify-center whitespace-nowrap"
+                            >
                               Opus {formatBytesCompact(clip.fileSize)}
                             </span>
-                          ) : (
-                            <span className="px-1.5 py-0.5 rounded-md bg-stone-100 border border-stone-200 text-stone-600 text-[10px] font-semibold inline-flex items-center gap-1">
-                              {clip.mediaKind === 'video' ? (
-                                <FileVideo className="w-3 h-3" />
+                          ) : ffmpegStatus.available ? (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleCompressExistingClip(clip);
+                              }}
+                              title={`اضغط لضغط الملف (${(clip.extension || 'media').toUpperCase()}${clip.fileSize ? ` • ${formatBytesCompact(clip.fileSize)}` : ''}) إلى Opus 24kbps`}
+                              dir="ltr"
+                              className="w-full h-6.5 px-1.5 rounded-md bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-800 text-[10px] font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer disabled:opacity-50"
+                            >
+                              {isBusy ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
                               ) : (
-                                <FileAudio className="w-3 h-3" />
+                                <Wand2 className="w-2.5 h-2.5 shrink-0" />
                               )}
-                              <span>{(clip.extension || 'media').toUpperCase()}</span>
-                              {clip.fileSize ? <span>• {formatBytesCompact(clip.fileSize)}</span> : null}
-                            </span>
-                          )}
-
-                          {hasTrim && (
-                            <span className="px-1.5 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-mono inline-flex items-center gap-1">
-                              <Scissors className="w-2.5 h-2.5" />
-                              {formatTimeMMSS(startSec)}–{endSec ? formatTimeMMSS(endSec) : 'النهاية'}
+                              <span>{(clip.extension || 'media').toUpperCase()} → 24k</span>
+                            </button>
+                          ) : (
+                            <span
+                              dir="ltr"
+                              className="w-full h-6.5 px-1.5 rounded-md bg-stone-100 border border-stone-200 text-stone-600 text-[10px] font-semibold inline-flex items-center justify-center gap-1 whitespace-nowrap truncate"
+                            >
+                              {clip.mediaKind === 'video' ? (
+                                <FileVideo className="w-3 h-3 shrink-0" />
+                              ) : (
+                                <FileAudio className="w-3 h-3 shrink-0" />
+                              )}
+                              <span>
+                                {(clip.extension || 'media').toUpperCase()}
+                                {clip.fileSize ? ` ${formatBytesCompact(clip.fileSize)}` : ''}
+                              </span>
                             </span>
                           )}
                         </div>
-
-                        {(clip.title || clip.note) && (
-                          <p className="text-[11.5px] text-stone-700 truncate">
-                            {clip.title ? <strong className="ml-1.5">{clip.title}</strong> : null}
-                            {clip.note ? <span className="text-stone-500">{clip.note}</span> : null}
-                          </p>
-                        )}
                       </div>
 
-                      {/* Quiet Action Controls */}
-                      <div className="flex items-center gap-1 shrink-0">
+                      {/* Left Action Controls (exact fixed widths so every column stays razor-aligned) */}
+                      <div className="flex items-center gap-1 shrink-0 justify-end w-full @min-[990px]:w-[390px]">
                         <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
                             handlePlaySingleClip(clip);
                           }}
-                          className={`h-7 px-2.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer ${
+                          className={`w-[62px] h-7 rounded-lg text-[11px] font-bold inline-flex items-center justify-center gap-1 transition cursor-pointer shrink-0 ${
                             isSelected && isPlaying
                               ? 'bg-amber-600 text-white'
                               : 'bg-stone-900 hover:bg-stone-800 text-white'
                           }`}
                         >
                           {isSelected && isPlaying ? (
-                            <Pause className="w-3 h-3" />
+                            <Pause className="w-3 h-3 shrink-0" />
                           ) : (
-                            <Play className="w-3 h-3 fill-current" />
+                            <Play className="w-3 h-3 fill-current shrink-0" />
                           )}
                           <span>{isSelected && isPlaying ? 'إيقاف' : 'تشغيل'}</span>
                         </button>
@@ -2009,37 +2468,17 @@ export const TilawaWorkspace: React.FC = () => {
                               ? `مرتبط برقم ${chainOrder} في السلسلة (انقر للفصل)`
                               : 'ربط في السلسلة المتصلة'
                           }
-                          className={`h-7 px-2 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer ${
+                          className={`w-[48px] h-7 rounded-lg border text-[11px] font-bold inline-flex items-center justify-center gap-1 transition cursor-pointer shrink-0 ${
                             chainOrder !== undefined
                               ? 'bg-amber-100 border-amber-400 text-amber-950'
                               : 'bg-white hover:bg-stone-100 border-stone-300 text-stone-700'
                           }`}
                         >
-                          <Link2 className="w-3 h-3" />
+                          <Link2 className="w-3 h-3 shrink-0" />
                           <span>
                             {chainOrder !== undefined ? `#${toArabicIndicDigits(chainOrder)}` : 'ربط'}
                           </span>
                         </button>
-
-                        {ffmpegStatus.available && clip.extension !== 'opus' && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleCompressExistingClip(clip);
-                            }}
-                            title="ضغط إلى Opus 24kbps"
-                            className="h-7 px-2 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-800 text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                          >
-                            {isBusy ? (
-                              <Loader2 className="w-3 h-3 animate-spin" />
-                            ) : (
-                              <Wand2 className="w-3 h-3" />
-                            )}
-                            <span>24k</span>
-                          </button>
-                        )}
 
                         <button
                           type="button"
@@ -2053,20 +2492,34 @@ export const TilawaWorkspace: React.FC = () => {
                               ? 'مرفوع للهاتف (انقر لإعادة الرفع)'
                               : 'رفع المقطع إلى سيرفر الهاتف'
                           }
-                          className={`h-7 px-2 rounded-lg border text-[10.5px] font-bold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50 ${
+                          className={`w-[66px] h-7 rounded-lg border text-[10.5px] font-bold inline-flex items-center justify-center gap-1 transition cursor-pointer disabled:opacity-50 shrink-0 ${
                             cloudSyncedIds.has(clip.id)
                               ? 'bg-sky-50 border-sky-300 text-sky-800 hover:bg-sky-100'
                               : 'bg-white hover:bg-sky-50 border-stone-300 text-stone-700'
                           }`}
                         >
                           {uploadingCloudId === clip.id ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
+                            <Loader2 className="w-3 h-3 animate-spin shrink-0" />
                           ) : cloudSyncedIds.has(clip.id) ? (
-                            <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                            <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
                           ) : (
-                            <CloudUpload className="w-3 h-3 text-sky-700" />
+                            <CloudUpload className="w-3 h-3 text-sky-700 shrink-0" />
                           )}
                           <span>{cloudSyncedIds.has(clip.id) ? 'بالهاتف' : 'للهاتف'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setAudioEditorTab('silence');
+                            setAudioEditorClip(clip);
+                          }}
+                          title="استوديو الصوت وإزالة الصمت اللطيفة (مثالي للمنشاوي مجود)"
+                          className="w-[74px] h-7 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-[10.5px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer shrink-0"
+                        >
+                          <Waves className="w-3 h-3 shrink-0" />
+                          <span>صوت/صمت</span>
                         </button>
 
                         <button
@@ -2080,7 +2533,7 @@ export const TilawaWorkspace: React.FC = () => {
                             setModalOpen(true);
                           }}
                           title="تعديل"
-                          className="h-7 w-7 rounded-lg bg-white hover:bg-stone-100 border border-stone-300 text-stone-600 inline-flex items-center justify-center cursor-pointer"
+                          className="h-7 w-7 rounded-lg bg-white hover:bg-stone-100 border border-stone-300 text-stone-600 inline-flex items-center justify-center cursor-pointer shrink-0"
                         >
                           <Pencil className="w-3 h-3" />
                         </button>
@@ -2094,7 +2547,7 @@ export const TilawaWorkspace: React.FC = () => {
                             });
                           }}
                           title="إظهار الملف"
-                          className="h-7 w-7 rounded-lg bg-white hover:bg-stone-100 border border-stone-300 text-stone-600 inline-flex items-center justify-center cursor-pointer"
+                          className="h-7 w-7 rounded-lg bg-white hover:bg-stone-100 border border-stone-300 text-stone-600 inline-flex items-center justify-center cursor-pointer shrink-0"
                         >
                           <FolderOpen className="w-3 h-3" />
                         </button>
@@ -2103,24 +2556,56 @@ export const TilawaWorkspace: React.FC = () => {
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            updateStore((prev) => ({
-                              ...prev,
-                              clips: prev.clips.filter((c) => c.id !== clip.id),
-                            }));
-                            setQueueIds((prev) => prev.filter((id) => id !== clip.id));
-                            setSelectedClipIds((prev) => {
-                              const next = new Set(prev);
-                              next.delete(clip.id);
-                              return next;
-                            });
+                            handleToggleArchiveClip(clip.id);
+                          }}
+                          title={clip.isArchived ? 'استعادة التلاوة من الأرشيف' : 'أرشفة التلاوة (إخفاء دون حذف)'}
+                          className={`h-7 w-7 rounded-lg border inline-flex items-center justify-center cursor-pointer transition shrink-0 ${
+                            clip.isArchived
+                              ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-emerald-800'
+                              : 'bg-white hover:bg-amber-50 border-stone-300 hover:border-amber-300 text-stone-600 hover:text-amber-800'
+                          }`}
+                        >
+                          {clip.isArchived ? (
+                            <ArchiveRestore className="w-3 h-3" />
+                          ) : (
+                            <Archive className="w-3 h-3" />
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPendingDeleteClip(clip);
                           }}
                           title="حذف المرجع من تلاوة"
-                          className="h-7 w-7 rounded-lg bg-white hover:bg-rose-50 border border-stone-300 hover:border-rose-300 text-stone-500 hover:text-rose-700 inline-flex items-center justify-center cursor-pointer"
+                          className="h-7 w-7 rounded-lg bg-white hover:bg-rose-50 border border-stone-300 hover:border-rose-300 text-stone-500 hover:text-rose-700 inline-flex items-center justify-center cursor-pointer shrink-0"
                         >
                           <Trash2 className="w-3 h-3" />
                         </button>
                       </div>
                     </div>
+
+                    {/* Optional Sub-line (trim / title / note) kept separate so main row never shifts */}
+                    {(hasTrim || clip.title || clip.note) && (
+                      <div className="mt-1.5 pr-[62px] flex flex-wrap items-center gap-2 min-w-0">
+                        {hasTrim && (
+                          <span
+                            dir="ltr"
+                            className="px-1.5 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-mono inline-flex items-center gap-1 shrink-0"
+                          >
+                            <Scissors className="w-2.5 h-2.5" />
+                            {formatTimeMMSS(startSec)}–{endSec ? formatTimeMMSS(endSec) : 'النهاية'}
+                          </span>
+                        )}
+                        {(clip.title || clip.note) && (
+                          <p className="text-[11px] text-stone-600 truncate min-w-0">
+                            {clip.title ? <strong className="ml-1.5 text-stone-800">{clip.title}</strong> : null}
+                            {clip.note ? <span className="text-stone-500">{clip.note}</span> : null}
+                          </p>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -2725,6 +3210,18 @@ export const TilawaWorkspace: React.FC = () => {
               <div className="flex items-center gap-1">
                 <button
                   type="button"
+                  onClick={() => {
+                    setAudioEditorTab('silence');
+                    setAudioEditorClip(activeClip);
+                  }}
+                  title="فتح استوديو الصوت والقص وإزالة الصمت"
+                  className="px-2 py-1 rounded-md bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/35 text-amber-200 font-bold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <SlidersHorizontal className="w-3 h-3" />
+                  <span>استوديو الصوت</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setActiveClipTrim('start')}
                   className="px-2 py-1 rounded-md bg-white/10 hover:bg-amber-500/25 text-stone-200 hover:text-amber-200 font-semibold cursor-pointer"
                 >
@@ -2774,6 +3271,7 @@ export const TilawaWorkspace: React.FC = () => {
             surahName={activeSurahMeta.name}
             totalAyat={activeSurahMeta.ayahCount}
             clips={activeSurahClips}
+            tracks={activeTracks}
             activeClipId={activeClip?.id || null}
             queueIds={queueIds}
             isPlaying={isPlaying}
@@ -2793,6 +3291,11 @@ export const TilawaWorkspace: React.FC = () => {
               setModalSourceMode('local');
               setModalOpen(true);
             }}
+            onAddTrack={(purpose) => {
+              handleAddTrack(purpose);
+            }}
+            onUpdateTrack={handleUpdateTrack}
+            onDeleteTrack={handleDeleteTrack}
           />
         </div>
       )}
@@ -2804,6 +3307,8 @@ export const TilawaWorkspace: React.FC = () => {
             isOpen={modalOpen}
             dataset={dataset}
             existingClips={store.clips}
+            tracks={activeTracks}
+            onAddTrack={handleAddTrack}
             recentReciters={store.recentReciters}
             initialSurahNumber={activeSurahNumber}
             initialSourceMode={modalSourceMode}
@@ -2830,7 +3335,8 @@ export const TilawaWorkspace: React.FC = () => {
             surahNumber={activeSurahNumber}
             surahName={activeSurahMeta?.name || ''}
             surahClips={activeSurahClips}
-            allClips={store.clips}
+            allClips={store.clips.filter((c) => !c.isArchived)}
+            tracks={activeTracks}
             dataset={dataset}
             onClose={() => setCloudModalOpen(false)}
             onSyncStateUpdated={(configured, syncedIds) => {
@@ -2840,6 +3346,119 @@ export const TilawaWorkspace: React.FC = () => {
             onShowToast={showToast}
           />
         </Suspense>
+      )}
+
+      {audioEditorClip && (
+        <Suspense fallback={null}>
+          <TilawaAudioEditorModal
+            isOpen={Boolean(audioEditorClip)}
+            clip={audioEditorClip}
+            surahName={surahMap.get(audioEditorClip.surahNumber)?.name || ''}
+            initialTab={audioEditorTab}
+            onClose={() => setAudioEditorClip(null)}
+            onSaved={handleAudioEditSaved}
+            onShowToast={showToast}
+          />
+        </Suspense>
+      )}
+
+      {pendingDeleteClip && (
+        <div
+          dir="rtl"
+          className="fixed inset-0 z-50 bg-stone-950/55 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() => setPendingDeleteClip(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="tilawa-delete-confirm-title"
+            className="w-full max-w-md rounded-2xl bg-[#FAF8F4] border border-[#DDD3C3] shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 bg-[#F3EFE6] border-b border-[#E2D8C8] flex items-center gap-3">
+              <div className="w-9 h-9 rounded-xl bg-rose-100 border border-rose-200 text-rose-700 inline-flex items-center justify-center shrink-0">
+                <Trash2 className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <h3
+                  id="tilawa-delete-confirm-title"
+                  className="text-sm font-extrabold text-stone-900"
+                >
+                  تأكيد حذف التلاوة
+                </h3>
+                <p className="text-[11.5px] text-stone-600 mt-0.5">
+                  هل أنت متأكد من إزالة هذا المقطع من محطة التلاوة؟
+                </p>
+              </div>
+            </div>
+
+            <div className="p-5 space-y-3">
+              <div className="p-3 rounded-xl bg-white border border-[#E2D8C8] space-y-1">
+                <div className="text-sm font-bold text-stone-900 truncate">
+                  {pendingDeleteClip.reciter || 'قارئ غير محدد'}
+                </div>
+                <div className="text-xs text-stone-600 flex flex-wrap items-center gap-2">
+                  <span>
+                    سورة {surahMap.get(pendingDeleteClip.surahNumber)?.name || pendingDeleteClip.surahNumber}
+                  </span>
+                  <span className="text-stone-300">•</span>
+                  <span>
+                    {pendingDeleteClip.ayahStart === pendingDeleteClip.ayahEnd
+                      ? `الآية ${toArabicIndicDigits(pendingDeleteClip.ayahStart)}`
+                      : `الآيات ${toArabicIndicDigits(pendingDeleteClip.ayahStart)} – ${toArabicIndicDigits(pendingDeleteClip.ayahEnd)}`}
+                  </span>
+                </div>
+                {pendingDeleteClip.title && (
+                  <div className="text-[11.5px] text-stone-500 truncate">
+                    {pendingDeleteClip.title}
+                  </div>
+                )}
+              </div>
+
+              <p className="text-[11.5px] leading-relaxed text-stone-600">
+                سيتم حذف <span className="font-bold text-stone-800">المرجع فقط</span> من محطة التلاوة وقوائم التشغيل، دون حذف الملف الصوتي الأصلي من جهازك.
+                {!pendingDeleteClip.isArchived && (
+                  <span> يمكنك أيضاً أرشفتها لإخفائها دون فقدانها.</span>
+                )}
+              </p>
+            </div>
+
+            <div className="px-5 py-3 bg-[#F3EFE6] border-t border-[#E2D8C8] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleConfirmDeleteClip}
+                  className="h-8.5 px-4 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>نعم، احذف التلاوة</span>
+                </button>
+                {!pendingDeleteClip.isArchived && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetId = pendingDeleteClip.id;
+                      setPendingDeleteClip(null);
+                      handleToggleArchiveClip(targetId);
+                    }}
+                    className="h-8.5 px-3 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition"
+                  >
+                    <Archive className="w-3.5 h-3.5" />
+                    <span>أرشفة بدلاً من الحذف</span>
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setPendingDeleteClip(null)}
+                className="h-8.5 px-3.5 rounded-lg bg-white hover:bg-stone-100 border border-stone-300 text-xs font-semibold text-stone-700 cursor-pointer transition"
+              >
+                إلغاء
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

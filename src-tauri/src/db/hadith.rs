@@ -3,6 +3,7 @@ use crate::db::hadith_codec::{
     narrator_tier_label_ar, normalize_hadith_arabic_for_fts, strip_bracketed_markers,
     tokenize_fts_words, unpack_chapters_blob, zstd_decompress_block, NarratorRecord,
 };
+use crate::db::hadith_names::{lookup_known_shuhrah, resolve_narrator_shuhrah};
 use crate::db::hadith_v3::{
     decode_chain_from_bucket_v3, decode_hadith_from_bucket_v3, execute_cii_bm25_query,
     lookup_term_postings_in_bucket, unpack_chain_vocab, unpack_cii_meta, unpack_hadith_meta_blob,
@@ -220,7 +221,28 @@ impl HadithDbSession {
             }
         }
         let raw = read_meta_zstd(&self.conn, "narrator_fts_zstd")?;
-        let parsed = Arc::new(unpack_narrator_fts_blob(&raw)?);
+        let mut parsed = unpack_narrator_fts_blob(&raw)?;
+        for (n_idx, (nid, _, _, _)) in self.narrator_meta.iter().enumerate() {
+            if n_idx >= parsed.len() {
+                break;
+            }
+            if let Some(known) = lookup_known_shuhrah(*nid) {
+                let norm_ov = normalize_hadith_arabic_for_fts(known);
+                if let Some(tab_pos) = parsed[n_idx].find('\t') {
+                    let old_sh = parsed[n_idx][..tab_pos].to_string();
+                    let rest = &parsed[n_idx][tab_pos..];
+                    parsed[n_idx] = if old_sh.trim().is_empty() {
+                        format!("{norm_ov}{rest}")
+                    } else {
+                        format!("{norm_ov}{rest}\t{old_sh}")
+                    };
+                } else {
+                    let old = std::mem::take(&mut parsed[n_idx]);
+                    parsed[n_idx] = format!("{norm_ov}\t{old}");
+                }
+            }
+        }
+        let parsed = Arc::new(parsed);
         if let Ok(mut guard) = self.narrator_fts_cache.lock() {
             *guard = Some(parsed.clone());
         }
@@ -323,10 +345,12 @@ impl HadithDbSession {
                 Arc::new(unpack_narrator_bucket_v3(&raw)?)
             }
         };
-        bucket
+        let mut rec = bucket
             .get(bucket_idx)
             .cloned()
-            .ok_or_else(|| AppError::internal(format!("Narrator idx {n_idx} out of bounds")))
+            .ok_or_else(|| AppError::internal(format!("Narrator idx {n_idx} out of bounds")))?;
+        rec.shuhrah = resolve_narrator_shuhrah(rec.id, &rec.shuhrah, &rec.name);
+        Ok(rec)
     }
 }
 
@@ -354,7 +378,7 @@ pub fn trim_hadith_session(slot: &Mutex<Option<HadithDbSession>>) {
             if let Ok(mut c) = s.cii_bucket_cache.lock() {
                 c.clear();
             }
-            let _ = s.conn.execute_batch("PRAGMA shrink_memory;");
+            let _ = s.conn.execute_batch("PRAGMA mmap_size = 0; PRAGMA shrink_memory;");
         }
     }
 }

@@ -1,3 +1,13 @@
+import { formatTimeRangeBadge, normalizeMediaTimestampNotes } from './mediaCommentHelpers';
+import { formatMediaTimestamp } from './timestampHelpers';
+import { normalizeMediaMarkers } from './mediaHelpers';
+import {
+  extractCommentDocPlainText,
+  sortMediaCommentsForExport,
+  stripRichCommentMarkup,
+} from './exportMediaHelpers';
+import { normalizeSubPaperItems } from './subPaperDeckHelpers';
+
 export type BackupReason = 'pre_ai_edit' | 'manual' | 'auto_guard' | 'pre_restore';
 
 export interface BackupSnapshotMeta {
@@ -38,9 +48,21 @@ export interface SnapshotDiffResult {
 }
 
 export interface SnapshotPreviewBlock {
-  kind: 'heading' | 'quote' | 'callout' | 'paragraph';
+  kind: 'heading' | 'quote' | 'callout' | 'paragraph' | 'media' | 'draft';
   text: string;
   tipTapNode?: any;
+  meta?: {
+    badge?: string;
+    url?: string;
+    comments?: Array<{
+      id: string;
+      timeLabel: string;
+      title?: string;
+      body: string;
+      pinned?: boolean;
+      tags?: string[];
+    }>;
+  };
 }
 
 const SAFE_MASALA_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -277,8 +299,54 @@ function collectNodeInlineText(node: any): string {
   if (!node || typeof node !== 'object') return '';
   if (node.type === 'text') return typeof node.text === 'string' ? node.text : '';
   if (node.type === 'hardBreak') return '\n';
+  if (node.type === 'mediaTimestamp') {
+    const lbl = node.attrs?.label || formatMediaTimestamp(Number(node.attrs?.seconds) || 0);
+    const mt = typeof node.attrs?.mediaTitle === 'string' ? node.attrs.mediaTitle.trim() : '';
+    return mt ? `[${lbl} · ${mt}]` : `[${lbl}]`;
+  }
+  if (node.type === 'linkMention') {
+    return String(node.attrs?.title || node.attrs?.url || 'رابط');
+  }
+  if (node.type === 'masalaLink') {
+    return `«${String(node.attrs?.title || 'مسألة')}»`;
+  }
+  if (node.type === 'dateChip') {
+    return String(node.attrs?.label || node.attrs?.isoDate || '');
+  }
+  if (node.type === 'footnote') {
+    const note = typeof node.attrs?.note === 'string' ? node.attrs.note.trim() : '';
+    return note ? `[حاشية: ${note}]` : '[حاشية]';
+  }
+  if (node.type === 'quranVerse') {
+    const verse = typeof node.attrs?.text === 'string' ? node.attrs.text.trim() : '';
+    const surah = typeof node.attrs?.surahName === 'string' ? node.attrs.surahName.trim() : '';
+    return surah ? `﴿${verse}﴾ [${surah}]` : verse ? `﴿${verse}﴾` : '';
+  }
+  if (node.type === 'subPaperDeck') {
+    const deckTitle = typeof node.attrs?.title === 'string' ? node.attrs.title.trim() : '';
+    const items = normalizeSubPaperItems(node.attrs?.items);
+    const parts: string[] = [];
+    if (deckTitle) parts.push(deckTitle);
+    for (const it of items) {
+      const body = it.content ? collectNodeInlineText(it.content).trim() : '';
+      parts.push(body ? `• ${it.title}: ${body}` : `• ${it.title}`);
+    }
+    return parts.join('\n');
+  }
   if (Array.isArray(node.content)) {
-    return node.content.map(collectNodeInlineText).join('');
+    const sep = [
+      'doc',
+      'toggleBody',
+      'scholarlyQuote',
+      'callout',
+      'blockquote',
+      'bulletList',
+      'orderedList',
+      'taskList',
+    ].includes(node.type)
+      ? '\n'
+      : '';
+    return node.content.map(collectNodeInlineText).filter(Boolean).join(sep);
   }
   return '';
 }
@@ -286,12 +354,14 @@ function collectNodeInlineText(node: any): string {
 export function extractSnapshotParagraphs(payload: {
   content?: any;
   plainText?: string;
+  draftContent?: any;
+  draftPlainText?: string;
 }): SnapshotPreviewBlock[] {
   const blocks: SnapshotPreviewBlock[] = [];
   const doc = payload?.content;
 
-  if (doc && typeof doc === 'object' && Array.isArray(doc.content)) {
-    for (const node of doc.content) {
+  const visitNodes = (nodes: any[]) => {
+    for (const node of nodes) {
       if (!node || typeof node !== 'object') continue;
       if (node.type === 'heading') {
         const text = collectNodeInlineText(node).trim();
@@ -304,24 +374,148 @@ export function extractSnapshotParagraphs(payload: {
       } else if (node.type === 'callout') {
         const text = collectNodeInlineText(node).trim();
         if (text) blocks.push({ kind: 'callout', text, tipTapNode: node });
-      } else if (node.type === 'toggle') {
+      } else if (node.type === 'toggle' || node.type === 'toggleBlock') {
+        const titleChild = Array.isArray(node.content)
+          ? node.content.find((c: any) => c?.type === 'toggleTitle')
+          : null;
+        const bodyChild = Array.isArray(node.content)
+          ? node.content.find((c: any) => c?.type === 'toggleBody')
+          : null;
         const title =
-          typeof node.attrs?.title === 'string' && node.attrs.title.trim()
-            ? node.attrs.title.trim()
-            : '';
-        const body = collectNodeInlineText(node).trim();
-        const text = title && body && !body.startsWith(title) ? `${title}\n${body}` : body || title;
+          (titleChild ? collectNodeInlineText(titleChild).trim() : '') ||
+          (typeof node.attrs?.title === 'string' ? node.attrs.title.trim() : '');
+        const body = bodyChild
+          ? collectNodeInlineText(bodyChild).trim()
+          : collectNodeInlineText(node).trim();
+        const text = title && body && !body.startsWith(title) ? `▾ ${title}\n${body}` : body || (title ? `▾ ${title}` : '');
         if (text) blocks.push({ kind: 'heading', text, tipTapNode: node });
       } else if (node.type === 'quranVerse') {
         const verse = typeof node.attrs?.text === 'string' ? node.attrs.text.trim() : '';
         const surah = typeof node.attrs?.surahName === 'string' ? node.attrs.surahName.trim() : '';
         const txt = surah ? `﴿${verse}﴾ [${surah}]` : verse;
         if (txt) blocks.push({ kind: 'quote', text: txt, tipTapNode: node });
+      } else if (node.type === 'bookmarkBlock' || node.type === 'embedBlock') {
+        const isEmbed = node.type === 'embedBlock';
+        const url = typeof node.attrs?.url === 'string' ? node.attrs.url.trim() : '';
+        const title = String(node.attrs?.title || url || (isEmbed ? 'فيديو مضمّن' : 'بطاقة مرجعية')).trim();
+        const desc = typeof node.attrs?.description === 'string' ? node.attrs.description.trim() : '';
+        const caption = typeof node.attrs?.caption === 'string' ? node.attrs.caption.trim() : '';
+        const notes = sortMediaCommentsForExport(normalizeMediaTimestampNotes(node.attrs?.bookmarks));
+        const lines = [title];
+        if (desc) lines.push(desc);
+        if (caption) lines.push(`(${caption})`);
+        blocks.push({
+          kind: 'media',
+          text: lines.join('\n'),
+          tipTapNode: node,
+          meta: {
+            badge: isEmbed ? '📺 فيديو مضمّن' : '🔖 بطاقة فيديو / مرجع',
+            url: url || undefined,
+            comments: notes.map((n) => ({
+              id: n.id,
+              timeLabel: formatTimeRangeBadge(n.time, n.endTime),
+              title: n.edgeBookmark?.label
+                ? `${n.title ? `${n.title} · ` : ''}🏷 ${n.edgeBookmark.label}`
+                : n.title,
+              body: n.doc ? extractCommentDocPlainText(n.doc) : stripRichCommentMarkup(n.label),
+              pinned: n.pinned,
+              tags: n.tags,
+            })),
+          },
+        });
+      } else if (node.type === 'audioBlock' || node.type === 'videoBlock') {
+        const isAudio = node.type === 'audioBlock';
+        const title = String(node.attrs?.title || node.attrs?.filename || (isAudio ? 'ملف صوتي' : 'فيديو محلي')).trim();
+        const source = typeof node.attrs?.source === 'string' ? node.attrs.source.trim() : '';
+        const markers = normalizeMediaMarkers(node.attrs?.markers);
+        const ls = typeof node.attrs?.loopStart === 'number' && Number.isFinite(node.attrs.loopStart) ? node.attrs.loopStart : null;
+        const le = typeof node.attrs?.loopEnd === 'number' && Number.isFinite(node.attrs.loopEnd) ? node.attrs.loopEnd : null;
+        const abLine = ls !== null && le !== null && le > ls ? `A→B: ${formatMediaTimestamp(ls)} – ${formatMediaTimestamp(le)}` : '';
+        const lines = [title];
+        if (source) lines.push(source);
+        if (abLine) lines.push(abLine);
+        blocks.push({
+          kind: 'media',
+          text: lines.join('\n'),
+          tipTapNode: node,
+          meta: {
+            badge: isAudio ? '🔊 صوت محلي' : '🎬 فيديو محلي',
+            comments: markers.map((mk) => ({
+              id: mk.id,
+              timeLabel: formatMediaTimestamp(mk.time),
+              body: mk.label || '',
+            })),
+          },
+        });
+      } else if (node.type === 'image') {
+        const caption = typeof node.attrs?.caption === 'string' ? node.attrs.caption.trim() : '';
+        const alt = typeof node.attrs?.alt === 'string' ? node.attrs.alt.trim() : '';
+        blocks.push({
+          kind: 'media',
+          text: caption || alt || 'صورة توثيقية',
+          tipTapNode: node,
+          meta: { badge: '🖼 صورة توثيقية' },
+        });
+      } else if (node.type === 'externalFile') {
+        const name = String(node.attrs?.displayName || node.attrs?.fileName || 'ملف مرتبط').trim();
+        const page = node.attrs?.targetPage ? ` (ص ${node.attrs.targetPage})` : '';
+        const note = typeof node.attrs?.note === 'string' ? node.attrs.note.trim() : '';
+        blocks.push({
+          kind: 'media',
+          text: note ? `${name}${page}\n${note}` : `${name}${page}`,
+          tipTapNode: node,
+          meta: { badge: '📎 ملف مرتبط' },
+        });
+      } else if (node.type === 'sectionTransclusion') {
+        const mTitle = String(node.attrs?.masalaTitle || 'مسألة');
+        const sec = String(node.attrs?.sectionTitle || '');
+        blocks.push({
+          kind: 'quote',
+          text: sec ? `${mTitle} › ${sec}` : mTitle,
+          tipTapNode: node,
+          meta: { badge: '📑 قسم مضمّن' },
+        });
+      } else if (node.type === 'subPaperDeck') {
+        const deckTitle = typeof node.attrs?.title === 'string' ? node.attrs.title.trim() : '';
+        const bmLabel =
+          typeof node.attrs?.edgeBookmark?.label === 'string'
+            ? node.attrs.edgeBookmark.label.trim()
+            : '';
+        const items = normalizeSubPaperItems(node.attrs?.items);
+        const lines: string[] = [];
+        if (deckTitle) lines.push(deckTitle);
+        for (const it of items) {
+          const body = it.content ? collectNodeInlineText(it.content).trim() : '';
+          lines.push(body ? `• ${it.title}:\n${body}` : `• ${it.title}`);
+        }
+        const badgeParts = [`🗂 صفحات فرعية (${items.length})`];
+        if (bmLabel) badgeParts.push(`🏷 ${bmLabel}`);
+        blocks.push({
+          kind: 'callout',
+          text: lines.join('\n\n') || 'بطاقات صفحات فرعية',
+          tipTapNode: node,
+          meta: { badge: badgeParts.join(' · ') },
+        });
+      } else if (node.type === 'table' && Array.isArray(node.content)) {
+        const tableLines = node.content
+          .map((row: any) =>
+            (Array.isArray(row?.content) ? row.content : [])
+              .map((cell: any) => collectNodeInlineText(cell).replace(/\s+/g, ' ').trim())
+              .join(' | ')
+          )
+          .filter(Boolean);
+        if (tableLines.length > 0) {
+          blocks.push({ kind: 'paragraph', text: tableLines.join('\n'), tipTapNode: node });
+        }
       } else {
         const text = collectNodeInlineText(node).trim();
         if (text) blocks.push({ kind: 'paragraph', text, tipTapNode: node });
       }
     }
+  };
+
+  if (doc && typeof doc === 'object' && Array.isArray(doc.content)) {
+    visitNodes(doc.content);
   }
 
   if (blocks.length === 0 && typeof payload?.plainText === 'string' && payload.plainText.trim()) {
@@ -329,6 +523,18 @@ export function extractSnapshotParagraphs(payload: {
       const clean = line.trim();
       if (clean) blocks.push({ kind: 'paragraph', text: clean });
     }
+  }
+
+  // Include corresponding Masala Draft (المسودة) if present in the snapshot
+  const draftTxt =
+    (typeof payload?.draftPlainText === 'string' && payload.draftPlainText.trim()) ||
+    (payload?.draftContent ? collectNodeInlineText(payload.draftContent).trim() : '');
+  if (draftTxt) {
+    blocks.push({
+      kind: 'draft',
+      text: draftTxt,
+      meta: { badge: '📝 المسودة المحفوظة' },
+    });
   }
 
   return blocks;

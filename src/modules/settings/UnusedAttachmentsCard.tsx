@@ -43,11 +43,15 @@ function formatArabicDateTime(iso: string): string {
 export const UnusedAttachmentsCard: React.FC = () => {
   const [audit, setAudit] = useState<AttachmentsAuditResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [confirmFilename, setConfirmFilename] = useState<string | null>(null);
-  const [deletingFilename, setDeletingFilename] = useState<string | null>(null);
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'attachments' | 'tilawa'>('all');
+  const [confirmKey, setConfirmKey] = useState<string | null>(null);
+  const [deletingKey, setDeletingKey] = useState<string | null>(null);
   const [previewItem, setPreviewItem] = useState<UnusedAttachmentItem | null>(null);
   const [optimizingImages, setOptimizingImages] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+
+  const getItemKey = (item: UnusedAttachmentItem) =>
+    `${item.source || 'attachments'}:${item.relativePath || item.filename}`;
 
   const runAudit = useCallback(async () => {
     setLoading(true);
@@ -72,18 +76,24 @@ export const UnusedAttachmentsCard: React.FC = () => {
     void runAudit();
   }, [runAudit]);
 
-  const handleConfirmDelete = async (filename: string) => {
-    if (deletingFilename) return;
-    setDeletingFilename(filename);
+  const handleConfirmDelete = async (item: UnusedAttachmentItem) => {
+    const key = getItemKey(item);
+    const source = item.source === 'tilawa' ? 'tilawa' : 'attachments';
+    const relPath = item.relativePath || item.filename;
+    if (deletingKey) return;
+    setDeletingKey(key);
     setNotice(null);
     try {
-      const res = await vaultService.deleteAttachment(filename);
+      const res =
+        source === 'tilawa'
+          ? await vaultService.deleteAuditItem('tilawa', relPath)
+          : await vaultService.deleteAttachment(item.filename);
       if (res?.success) {
-        setConfirmFilename(null);
-        if (previewItem?.filename === filename) setPreviewItem(null);
+        setConfirmKey(null);
+        if (previewItem && getItemKey(previewItem) === key) setPreviewItem(null);
         setAudit((prev) => {
           if (!prev) return prev;
-          const nextUnused = prev.unusedFiles.filter((f) => f.filename !== filename);
+          const nextUnused = prev.unusedFiles.filter((f) => getItemKey(f) !== key);
           const freed = res.freedBytes ?? 0;
           return {
             ...prev,
@@ -91,23 +101,25 @@ export const UnusedAttachmentsCard: React.FC = () => {
             totalSize: Math.max(0, prev.totalSize - freed),
             unusedCount: nextUnused.length,
             unusedSize: nextUnused.reduce((sum, f) => sum + f.size, 0),
+            attachmentsUnusedCount: nextUnused.filter((f) => (f.source || 'attachments') === 'attachments').length,
+            tilawaUnusedCount: nextUnused.filter((f) => f.source === 'tilawa').length,
             unusedFiles: nextUnused,
           };
         });
         setNotice({
           kind: 'success',
-          text: `تم حذف المرفق "${filename}" (${formatBytes(res.freedBytes ?? 0)}) نهائياً.`,
+          text: `تم حذف "${relPath}" من ${source === 'tilawa' ? 'Tilawa_Audio/' : 'Attachments/'} (${formatBytes(res.freedBytes ?? 0)}) نهائياً.`,
         });
       } else {
         setNotice({
           kind: 'error',
-          text: res?.error || `تعذر حذف الملف "${filename}".`,
+          text: res?.error || `تعذر حذف الملف "${relPath}".`,
         });
       }
     } catch {
-      setNotice({ kind: 'error', text: `حدث خطأ أثناء حذف "${filename}".` });
+      setNotice({ kind: 'error', text: `حدث خطأ أثناء حذف "${relPath}".` });
     } finally {
-      setDeletingFilename(null);
+      setDeletingKey(null);
     }
   };
 
@@ -172,6 +184,15 @@ export const UnusedAttachmentsCard: React.FC = () => {
   };
 
   const unusedFiles = audit?.unusedFiles || [];
+  const attachmentsUnusedCount =
+    audit?.attachmentsUnusedCount ??
+    unusedFiles.filter((f) => (f.source || 'attachments') === 'attachments').length;
+  const tilawaUnusedCount =
+    audit?.tilawaUnusedCount ?? unusedFiles.filter((f) => f.source === 'tilawa').length;
+  const visibleUnusedFiles =
+    sourceFilter === 'all'
+      ? unusedFiles
+      : unusedFiles.filter((f) => (f.source || 'attachments') === sourceFilter);
 
   return (
     <div
@@ -182,14 +203,18 @@ export const UnusedAttachmentsCard: React.FC = () => {
         <div className="space-y-1">
           <h3 className="text-sm font-bold text-stone-900 flex items-center gap-2">
             <FileSearch className="w-4 h-4 text-stone-600 shrink-0" />
-            <span>فاحص المرفقات غير المستخدمة</span>
+            <span>فاحص المرفقات والصوتيات غير المستخدمة</span>
           </h3>
-          <p className="text-[13px] text-stone-700 leading-relaxed leading-relaxed max-w-2xl">
-            يفحص جميع ملفات مجلد{' '}
+          <p className="text-[13px] text-stone-700 leading-relaxed max-w-2xl">
+            يفحص جميع ملفات{' '}
             <code dir="ltr" className="text-stone-800 font-mono bg-stone-200/60 px-1 py-0.5 rounded">
               Attachments/
             </code>{' '}
-            ويقارنها بكل المسائل وتدبر القرآن وبيانات الخزانة لإظهار الملفات غير المرتبطة بأي مسألة نشطة، مع إتاحة معاينة وحذف كل ملف على حدة.
+            ومجلد صوتيات التلاوة{' '}
+            <code dir="ltr" className="text-stone-800 font-mono bg-stone-200/60 px-1 py-0.5 rounded">
+              Tilawa_Audio/
+            </code>{' '}
+            ويقارنها بكل المسائل ومقاطع التلاوة وتدبر القرآن لإظهار الملفات غير المرتبطة بأي عنصر نشط، مع إمكانية المعاينة أو الاستماع قبل الحذف.
           </p>
         </div>
 
@@ -280,6 +305,31 @@ export const UnusedAttachmentsCard: React.FC = () => {
         </div>
       )}
 
+      {audit && unusedFiles.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          {(
+            [
+              ['all', `الكل (${unusedFiles.length})`],
+              ['attachments', `المرفقات (${attachmentsUnusedCount})`],
+              ['tilawa', `صوتيات التلاوة (${tilawaUnusedCount})`],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setSourceFilter(id)}
+              className={`px-3 py-1 rounded-lg border font-bold transition cursor-pointer ${
+                sourceFilter === id
+                  ? 'bg-stone-900 text-white border-stone-900'
+                  : 'bg-[#F5F2EB] hover:bg-[#E3DDD2] text-stone-700 border-[#CFC8BB]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+
       {previewItem && previewItem.kind === 'image' && (
         <div className="p-3 rounded-xl bg-[#F5F2EB] border border-[#CFC8BB] space-y-2">
           <div className="flex items-center justify-between gap-2 text-xs">
@@ -304,10 +354,29 @@ export const UnusedAttachmentsCard: React.FC = () => {
         </div>
       )}
 
+      {previewItem && previewItem.kind === 'audio' && (
+        <div className="p-3 rounded-xl bg-[#F5F2EB] border border-[#CFC8BB] space-y-2">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span dir="ltr" className="font-mono text-stone-800 truncate">
+              {previewItem.source === 'tilawa' ? 'Tilawa_Audio/' : 'Attachments/'}
+              {previewItem.relativePath || previewItem.filename}
+            </span>
+            <button
+              type="button"
+              onClick={() => setPreviewItem(null)}
+              className="px-2 py-0.5 rounded bg-[#E3DDD2] hover:bg-[#DAD3C6] text-stone-700 text-xs cursor-pointer"
+            >
+              إغلاق المشغل
+            </button>
+          </div>
+          <audio controls preload="metadata" src={previewItem.url} className="w-full h-9" />
+        </div>
+      )}
+
       {loading && !audit ? (
         <div className="py-6 flex items-center justify-center gap-2 text-[13px] text-stone-700 leading-relaxed">
           <Loader2 className="w-4 h-4 animate-spin text-stone-600" />
-          <span>جارٍ فحص المرفقات وقواعد البيانات...</span>
+          <span>جارٍ فحص المرفقات وصوتيات التلاوة...</span>
         </div>
       ) : audit && unusedFiles.length === 0 ? (
         <div
@@ -315,17 +384,24 @@ export const UnusedAttachmentsCard: React.FC = () => {
           className="py-6 text-center text-xs text-emerald-800 border border-dashed border-emerald-200 bg-emerald-50/70 rounded-xl flex items-center justify-center gap-2"
         >
           <Check className="w-4 h-4 text-emerald-600" />
-          <span>جميع الملفات داخل مجلد المرفقات مستخدمة — لا توجد ملفات مهملة.</span>
+          <span>جميع المرفقات وصوتيات التلاوة مستخدمة — لا توجد ملفات مهملة.</span>
+        </div>
+      ) : visibleUnusedFiles.length === 0 ? (
+        <div className="py-5 text-center text-xs text-stone-600 border border-dashed border-[#CFC8BB] bg-[#F5F2EB] rounded-xl">
+          لا توجد ملفات غير مستخدمة ضمن هذا التصنيف.
         </div>
       ) : (
         <div className="space-y-2" data-testid="unused-attachments-list">
-          {unusedFiles.map((item) => {
-            const isConfirming = confirmFilename === item.filename;
-            const isDeleting = deletingFilename === item.filename;
+          {visibleUnusedFiles.map((item) => {
+            const itemKey = getItemKey(item);
+            const isTilawa = item.source === 'tilawa';
+            const displayPath = item.relativePath || item.filename;
+            const isConfirming = confirmKey === itemKey;
+            const isDeleting = deletingKey === itemKey;
 
             return (
               <div
-                key={item.filename}
+                key={itemKey}
                 data-testid={`unused-attachment-row-${item.filename}`}
                 className="rounded-xl border border-[#D5CEC2] bg-[#F5F2EB] px-3.5 py-2.5 space-y-2"
               >
@@ -336,7 +412,7 @@ export const UnusedAttachmentsCard: React.FC = () => {
                         type="button"
                         onClick={() =>
                           setPreviewItem((prev) =>
-                            prev?.filename === item.filename ? null : item
+                            prev && getItemKey(prev) === itemKey ? null : item
                           )
                         }
                         title="معاينة الصورة"
@@ -349,12 +425,27 @@ export const UnusedAttachmentsCard: React.FC = () => {
                           className="w-full h-full object-cover"
                         />
                       </button>
+                    ) : item.kind === 'audio' ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPreviewItem((prev) =>
+                            prev && getItemKey(prev) === itemKey ? null : item
+                          )
+                        }
+                        title="الاستماع للملف الصوتي قبل الحذف"
+                        className={`w-11 h-11 rounded-lg border flex items-center justify-center shrink-0 cursor-pointer transition ${
+                          isTilawa
+                            ? 'bg-[#E6EFE5] border-[#B6CCB4] text-[#2F5336] hover:bg-[#D8E7D6]'
+                            : 'bg-[#E3DDD2] border-[#CFC8BB] text-stone-700 hover:bg-[#DAD3C6]'
+                        }`}
+                      >
+                        <Headphones className="w-4 h-4" />
+                      </button>
                     ) : (
                       <div className="w-11 h-11 rounded-lg bg-[#E3DDD2] border border-[#CFC8BB] text-stone-600 flex items-center justify-center shrink-0">
                         {item.kind === 'video' ? (
                           <Film className="w-4 h-4" />
-                        ) : item.kind === 'audio' ? (
-                          <Headphones className="w-4 h-4" />
                         ) : (
                           <FileText className="w-4 h-4" />
                         )}
@@ -366,10 +457,15 @@ export const UnusedAttachmentsCard: React.FC = () => {
                         <span
                           dir="ltr"
                           className="text-xs font-mono font-bold text-stone-900 truncate max-w-[320px]"
-                          title={item.filename}
+                          title={displayPath}
                         >
-                          {item.filename}
+                          {displayPath}
                         </span>
+                        {isTilawa && (
+                          <span className="px-1.5 py-0.5 rounded bg-[#E6EFE5] text-[#2F5336] border border-[#B6CCB4] text-[10.5px] font-bold">
+                            تلاوة
+                          </span>
+                        )}
                         {item.inTrashOnly && (
                           <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-xs font-semibold">
                             في سلة المهملات فقط
@@ -400,13 +496,26 @@ export const UnusedAttachmentsCard: React.FC = () => {
                         type="button"
                         onClick={() =>
                           setPreviewItem((prev) =>
-                            prev?.filename === item.filename ? null : item
+                            prev && getItemKey(prev) === itemKey ? null : item
                           )
                         }
                         title="معاينة الصورة"
                         className="p-1.5 rounded-lg bg-[#E3DDD2] hover:bg-[#DAD3C6] text-stone-700 text-xs cursor-pointer"
                       >
                         <ImageIcon className="w-3.5 h-3.5" />
+                      </button>
+                    ) : item.kind === 'audio' ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPreviewItem((prev) =>
+                            prev && getItemKey(prev) === itemKey ? null : item
+                          )
+                        }
+                        title="تشغيل لمعاينة الصوت"
+                        className="p-1.5 rounded-lg bg-[#E3DDD2] hover:bg-[#DAD3C6] text-stone-700 text-xs cursor-pointer"
+                      >
+                        <Headphones className="w-3.5 h-3.5" />
                       </button>
                     ) : (
                       <a
@@ -424,8 +533,8 @@ export const UnusedAttachmentsCard: React.FC = () => {
                       <button
                         type="button"
                         data-testid={`delete-unused-attachment-${item.filename}`}
-                        disabled={Boolean(deletingFilename)}
-                        onClick={() => setConfirmFilename(item.filename)}
+                        disabled={Boolean(deletingKey)}
+                        onClick={() => setConfirmKey(itemKey)}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F5F2EB] hover:bg-rose-50 hover:text-rose-700 border border-[#CFC8BB] hover:border-rose-300 text-stone-700 text-xs font-semibold transition cursor-pointer disabled:opacity-50"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -440,11 +549,11 @@ export const UnusedAttachmentsCard: React.FC = () => {
                     <div className="text-[13px] text-rose-900 leading-relaxed">
                       حذف{' '}
                       <span dir="ltr" className="font-mono font-bold">
-                        {item.filename}
+                        {displayPath}
                       </span>{' '}
                       نهائياً من مجلد{' '}
                       <span dir="ltr" className="font-mono">
-                        Attachments/
+                        {isTilawa ? 'Tilawa_Audio/' : 'Attachments/'}
                       </span>
                       ؟ لا يمكن التراجع عن الحذف.
                     </div>
@@ -452,7 +561,7 @@ export const UnusedAttachmentsCard: React.FC = () => {
                       <button
                         type="button"
                         disabled={isDeleting}
-                        onClick={() => setConfirmFilename(null)}
+                        onClick={() => setConfirmKey(null)}
                         className="px-2.5 py-1 rounded-md bg-[#F5F2EB] hover:bg-[#E3DDD2] border border-[#CFC8BB] text-stone-700 text-xs font-semibold cursor-pointer"
                       >
                         إلغاء
@@ -461,7 +570,7 @@ export const UnusedAttachmentsCard: React.FC = () => {
                         type="button"
                         data-testid={`confirm-delete-attachment-${item.filename}`}
                         disabled={isDeleting}
-                        onClick={() => void handleConfirmDelete(item.filename)}
+                        onClick={() => void handleConfirmDelete(item)}
                         className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
                       >
                         {isDeleting ? (

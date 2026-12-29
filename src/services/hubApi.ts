@@ -20,6 +20,9 @@ import {
   type ReadingLog,
   type ReadingQueueItem,
   type ReadingQueueTier,
+  type ReadingShelfItem,
+  type ReadingShelfSpineColor,
+  type ReadingShelfUrgency,
   type SahabahData,
   type SahabahGroup,
   type SahabahMember,
@@ -43,6 +46,9 @@ export type {
   ReadingLog,
   ReadingQueueItem,
   ReadingQueueTier,
+  ReadingShelfItem,
+  ReadingShelfSpineColor,
+  ReadingShelfUrgency,
   SahabahData,
   SahabahGroup,
   SahabahMember,
@@ -448,6 +454,9 @@ export const hubApi = {
     title?: string;
     note?: string;
     trackIndex?: number;
+    trackLabel?: string;
+    trackPurpose?: string;
+    trackColor?: string;
     hifzStatus?: string;
     recitationStyle?: string;
     color?: string;
@@ -520,6 +529,130 @@ export const hubApi = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }).catch(() => {});
+  },
+  async getTilawaWaveformPeaks(payload: {
+    filePath: string;
+    buckets?: number;
+  }): Promise<{
+    success: boolean;
+    durationSec: number;
+    buckets: number;
+    peaks: number[];
+  }> {
+    const res = await fetch(API_ENDPOINTS.tilawa.waveformPeaks, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !Array.isArray(data?.peaks)) {
+      throw new Error(data?.error || 'تعذر قراءة الموجة الصوتية للملف');
+    }
+    return data;
+  },
+  async detectTilawaSilence(payload: {
+    filePath: string;
+    noiseDb?: number;
+    minDurationSec?: number;
+    keepPauseSec?: number;
+  }): Promise<{
+    success: boolean;
+    durationSec: number;
+    noiseDb: number;
+    minDurationSec: number;
+    keepPauseSec: number;
+    totalSilenceSec: number;
+    estimatedSavedSec: number;
+    segments: Array<{
+      startSec: number;
+      endSec: number;
+      silenceDur: number;
+      cutStartSec: number;
+      cutEndSec: number;
+      savedSec: number;
+      kind: 'leading' | 'middle' | 'trailing';
+    }>;
+  }> {
+    const res = await fetch(API_ENDPOINTS.tilawa.detectSilence, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !Array.isArray(data?.segments)) {
+      throw new Error(data?.error || 'تعذر فحص واكتشاف فترات الصمت');
+    }
+    return data;
+  },
+  async previewTilawaProcessedAudio(payload: {
+    sourcePath: string;
+    bitrateKbps?: number;
+    cutRanges: Array<{ startSec: number; endSec: number }>;
+    fadeEdgeMs?: number;
+    fadeInSec?: number;
+    fadeOutSec?: number;
+    gainDb?: number;
+    speed?: number;
+    normalize?: boolean;
+    denoise?: boolean;
+  }): Promise<{
+    blob: Blob;
+    originalDurationSec: number;
+    newDurationSec: number;
+    savedSec: number;
+  }> {
+    const res = await fetch(API_ENDPOINTS.tilawa.previewProcessedAudio, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.error || 'تعذر تجهيز معاينة النتيجة النهائية');
+    }
+    const blob = await res.blob();
+    return {
+      blob,
+      originalDurationSec: Number(res.headers.get('x-original-duration') || '0') || 0,
+      newDurationSec: Number(res.headers.get('x-new-duration') || '0') || 0,
+      savedSec: Number(res.headers.get('x-saved-sec') || '0') || 0,
+    };
+  },
+  async processTilawaAudioEdits(payload: {
+    sourcePath: string;
+    clipId?: string;
+    outputLabel?: string;
+    bitrateKbps?: number;
+    cutRanges: Array<{ startSec: number; endSec: number }>;
+    fadeEdgeMs?: number;
+    fadeInSec?: number;
+    fadeOutSec?: number;
+    gainDb?: number;
+    speed?: number;
+    normalize?: boolean;
+    denoise?: boolean;
+  }): Promise<{
+    success: boolean;
+    file: { path: string; name: string; extension: string; size: number };
+    originalSize: number;
+    compressedSize: number;
+    originalDurationSec: number;
+    newDurationSec: number;
+    savedSec: number;
+    keptSegmentsCount: number;
+    removedRangesCount: number;
+    bitrateKbps: number;
+  }> {
+    const res = await fetch(API_ENDPOINTS.tilawa.processAudio, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.file) {
+      throw new Error(data?.error || 'تعذر تطبيق التعديلات الصوتية وحفظ الملف');
+    }
+    return data;
   },
 
   // 3c. Misc Hub (Calendar + Countdowns + Quick Scratchpad stored compressed in `aljami.db` kv_store)

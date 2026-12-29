@@ -30,6 +30,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/vault/upload-media-chunk", post(upload_media_chunk))
         .route("/api/vault/media-files", get(list_media_files))
         .route("/api/vault/attachments/audit", get(audit_attachments))
+        .route("/api/vault/attachments/delete-item", post(delete_audit_item))
         .route("/api/vault/attachments/images", get(list_image_attachments))
         .route(
             "/api/vault/attachments/replace-optimized",
@@ -381,9 +382,66 @@ fn is_file_referenced(
         .any(|blob| blob.contains(filename) || blob.contains(encoded_non_alnum))
 }
 
+fn collect_tilawa_files_recursive(
+    base: &Path,
+    dir: &Path,
+    out: &mut Vec<(String, String, u64, String)>,
+) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for ent in rd.filter_map(|e| e.ok()) {
+        let name = ent.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = ent.path();
+        let Ok(meta) = ent.metadata() else { continue };
+        if meta.is_dir() {
+            collect_tilawa_files_recursive(base, &path, out);
+            continue;
+        }
+        if !meta.is_file() {
+            continue;
+        }
+        let Ok(rel) = path.strip_prefix(base) else { continue };
+        let rel_norm = rel.to_string_lossy().replace('\\', "/");
+        let modified_at = meta
+            .modified()
+            .ok()
+            .map(system_time_iso)
+            .unwrap_or_default();
+        out.push((name, rel_norm, meta.len(), modified_at));
+    }
+}
+
+fn collect_tilawa_clip_refs(raw_json: &str, path_refs: &mut HashSet<String>, name_refs: &mut HashSet<String>) {
+    let Ok(val) = serde_json::from_str::<Value>(raw_json) else { return };
+    let Some(clips) = val.get("clips").and_then(|v| v.as_array()) else { return };
+    for clip in clips {
+        if let Some(fp) = clip.get("filePath").and_then(|v| v.as_str()) {
+            let norm = fp.trim().replace('\\', "/").to_ascii_lowercase();
+            if !norm.is_empty() {
+                path_refs.insert(norm.clone());
+                if let Some(fname) = Path::new(&norm).file_name().and_then(|s| s.to_str()) {
+                    let clean = fname.trim();
+                    if !clean.is_empty() {
+                        name_refs.insert(clean.to_string());
+                    }
+                }
+            }
+        }
+        if let Some(fnm) = clip.get("fileName").and_then(|v| v.as_str()) {
+            let clean = fnm.trim().to_ascii_lowercase();
+            if !clean.is_empty() {
+                name_refs.insert(clean);
+            }
+        }
+    }
+}
+
 async fn audit_attachments(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     let att_dir = target.join("Attachments");
+    let tilawa_dir = target.join("Tilawa_Audio");
 
     let mut disk_files: Vec<(String, u64, String)> = Vec::new();
     if att_dir.exists() {
@@ -407,89 +465,120 @@ async fn audit_attachments(State(state): State<AppState>) -> ApiResult<Json<Valu
         }
     }
 
-    let (active_refs, active_blobs, trash_refs, trash_blobs, snapshot_refs, snapshot_blobs) =
-        state.with_db(&target, |db| {
-            let mut active_refs = HashSet::new();
-            let mut trash_refs = HashSet::new();
-            let mut snapshot_refs = HashSet::new();
-            let mut active_blobs: Vec<String> = Vec::new();
-            let mut trash_blobs: Vec<String> = Vec::new();
-            let mut snapshot_blobs: Vec<String> = Vec::new();
+    let mut tilawa_files: Vec<(String, String, u64, String)> = Vec::new();
+    if tilawa_dir.exists() {
+        collect_tilawa_files_recursive(&tilawa_dir, &tilawa_dir, &mut tilawa_files);
+    }
 
-            if let Ok(mut stmt) =
-                db.prepare("SELECT content_json, extra_json, is_deleted FROM masail")
-            {
-                if let Ok(rows) = stmt.query_map([], |r| {
-                    Ok((
-                        crate::db::compression::decode_col(r, 0)?,
-                        crate::db::compression::decode_col(r, 1)?,
-                        r.get::<_, i64>(2)?,
-                    ))
-                }) {
-                    for row in rows.flatten() {
-                        let is_deleted = row.2 != 0;
-                        for maybe_txt in [row.0, row.1].into_iter().flatten() {
-                            if maybe_txt.is_empty() {
-                                continue;
-                            }
-                            if is_deleted {
-                                collect_attachment_refs_from_text(&maybe_txt, &mut trash_refs);
-                                trash_blobs.push(maybe_txt);
-                            } else {
-                                collect_attachment_refs_from_text(&maybe_txt, &mut active_refs);
-                                active_blobs.push(maybe_txt);
-                            }
+    let (
+        active_refs,
+        active_blobs,
+        trash_refs,
+        trash_blobs,
+        snapshot_refs,
+        snapshot_blobs,
+        tilawa_path_refs,
+        tilawa_name_refs,
+    ) = state.with_db(&target, |db| {
+        let mut active_refs = HashSet::new();
+        let mut trash_refs = HashSet::new();
+        let mut snapshot_refs = HashSet::new();
+        let mut active_blobs: Vec<String> = Vec::new();
+        let mut trash_blobs: Vec<String> = Vec::new();
+        let mut snapshot_blobs: Vec<String> = Vec::new();
+        let mut tilawa_path_refs = HashSet::new();
+        let mut tilawa_name_refs = HashSet::new();
+
+        if let Ok(mut stmt) =
+            db.prepare("SELECT content_json, extra_json, is_deleted FROM masail")
+        {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok((
+                    crate::db::compression::decode_col(r, 0)?,
+                    crate::db::compression::decode_col(r, 1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            }) {
+                for row in rows.flatten() {
+                    let is_deleted = row.2 != 0;
+                    for maybe_txt in [row.0, row.1].into_iter().flatten() {
+                        if maybe_txt.is_empty() {
+                            continue;
                         }
-                    }
-                }
-            }
-
-            if let Ok(mut stmt) = db.prepare("SELECT content_json FROM quran_tadabbur") {
-                if let Ok(rows) = stmt.query_map([], |r| crate::db::compression::decode_col(r, 0)) {
-                    for maybe_txt in rows.flatten().flatten() {
-                        if !maybe_txt.is_empty() {
+                        if is_deleted {
+                            collect_attachment_refs_from_text(&maybe_txt, &mut trash_refs);
+                            trash_blobs.push(maybe_txt);
+                        } else {
                             collect_attachment_refs_from_text(&maybe_txt, &mut active_refs);
                             active_blobs.push(maybe_txt);
                         }
                     }
                 }
             }
+        }
 
-            if let Ok(mut stmt) = db.prepare("SELECT value_json FROM kv_store") {
-                if let Ok(rows) = stmt.query_map([], |r| crate::db::compression::decode_col(r, 0)) {
-                    for txt in rows.flatten().flatten() {
-                        if !txt.is_empty() {
-                            collect_attachment_refs_from_text(&txt, &mut active_refs);
-                            active_blobs.push(txt);
-                        }
+        if let Ok(mut stmt) = db.prepare("SELECT content_json FROM quran_tadabbur") {
+            if let Ok(rows) = stmt.query_map([], |r| crate::db::compression::decode_col(r, 0)) {
+                for maybe_txt in rows.flatten().flatten() {
+                    if !maybe_txt.is_empty() {
+                        collect_attachment_refs_from_text(&maybe_txt, &mut active_refs);
+                        active_blobs.push(maybe_txt);
                     }
                 }
             }
+        }
 
-            if let Ok(mut stmt) = db.prepare("SELECT payload_json FROM snapshots") {
-                if let Ok(rows) = stmt.query_map([], |r| crate::db::compression::decode_col(r, 0)) {
-                    for txt in rows.flatten().flatten() {
-                        if !txt.is_empty() {
-                            collect_attachment_refs_from_text(&txt, &mut snapshot_refs);
-                            snapshot_blobs.push(txt);
-                        }
+        if let Ok(mut stmt) = db.prepare("SELECT key, value_json FROM kv_store") {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    crate::db::compression::decode_col(r, 1)?,
+                ))
+            }) {
+                for (key, maybe_txt) in rows.flatten() {
+                    let Some(txt) = maybe_txt.filter(|s| !s.is_empty()) else {
+                        continue;
+                    };
+                    if key == "tilawa" {
+                        collect_tilawa_clip_refs(&txt, &mut tilawa_path_refs, &mut tilawa_name_refs);
+                    }
+                    // Do not let stale sync-ledger entries mask deleted Tilawa audio files
+                    if key != "tilawa_cloud_sync_ledger" {
+                        collect_attachment_refs_from_text(&txt, &mut active_refs);
+                        active_blobs.push(txt);
                     }
                 }
             }
+        }
 
-            Ok((
-                active_refs,
-                active_blobs,
-                trash_refs,
-                trash_blobs,
-                snapshot_refs,
-                snapshot_blobs,
-            ))
-        })?;
+        if let Ok(mut stmt) = db.prepare("SELECT payload_json FROM snapshots") {
+            if let Ok(rows) = stmt.query_map([], |r| crate::db::compression::decode_col(r, 0)) {
+                for txt in rows.flatten().flatten() {
+                    if !txt.is_empty() {
+                        collect_attachment_refs_from_text(&txt, &mut snapshot_refs);
+                        snapshot_blobs.push(txt);
+                    }
+                }
+            }
+        }
+
+        Ok((
+            active_refs,
+            active_blobs,
+            trash_refs,
+            trash_blobs,
+            snapshot_refs,
+            snapshot_blobs,
+            tilawa_path_refs,
+            tilawa_name_refs,
+        ))
+    })?;
 
     let mut total_size: u64 = 0;
     let mut unused_size: u64 = 0;
     let mut used_count: usize = 0;
+    let mut attachments_unused_count: usize = 0;
+    let mut tilawa_unused_count: usize = 0;
     let mut unused_files: Vec<Value> = Vec::new();
 
     for (filename, size, modified_at) in &disk_files {
@@ -508,9 +597,12 @@ async fn audit_attachments(State(state): State<AppState>) -> ApiResult<Json<Valu
             is_file_referenced(filename, &encoded, &snapshot_refs, &snapshot_blobs);
         let kind = classify_attachment_kind(filename);
 
+        attachments_unused_count += 1;
         unused_size = unused_size.saturating_add(*size);
         unused_files.push(json!({
             "filename": filename,
+            "relativePath": filename,
+            "source": "attachments",
             "kind": kind,
             "mimeType": get_media_mime_type(filename, None),
             "size": size,
@@ -521,7 +613,49 @@ async fn audit_attachments(State(state): State<AppState>) -> ApiResult<Json<Valu
         }));
     }
 
-    // Sort newest/largest prominently (largest first so big cleanup candidates stand out)
+    for (filename, rel_path, size, modified_at) in &tilawa_files {
+        total_size = total_size.saturating_add(*size);
+        let full_path = tilawa_dir.join(rel_path);
+        let full_norm = full_path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+        let name_lower = filename.to_ascii_lowercase();
+        let encoded_name = encode_uri_component(filename);
+
+        let used_in_tilawa =
+            tilawa_path_refs.contains(&full_norm) || tilawa_name_refs.contains(&name_lower);
+        let used_in_active_notes =
+            !used_in_tilawa && is_file_referenced(filename, &encoded_name, &active_refs, &active_blobs);
+        if used_in_tilawa || used_in_active_notes {
+            used_count += 1;
+            continue;
+        }
+
+        let in_trash_only =
+            is_file_referenced(filename, &encoded_name, &trash_refs, &trash_blobs);
+        let in_snapshots =
+            is_file_referenced(filename, &encoded_name, &snapshot_refs, &snapshot_blobs);
+        let kind = classify_attachment_kind(filename);
+        let stream_url = format!(
+            "/api/files/stream?path={}",
+            encode_uri_component(&full_path.to_string_lossy())
+        );
+
+        tilawa_unused_count += 1;
+        unused_size = unused_size.saturating_add(*size);
+        unused_files.push(json!({
+            "filename": filename,
+            "relativePath": rel_path,
+            "source": "tilawa",
+            "kind": kind,
+            "mimeType": get_media_mime_type(filename, None),
+            "size": size,
+            "modifiedAt": modified_at,
+            "url": stream_url,
+            "inTrashOnly": in_trash_only,
+            "inSnapshots": in_snapshots,
+        }));
+    }
+
+    // Sort largest first so big cleanup candidates stand out
     unused_files.sort_by(|a, b| {
         let sa = a.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
         let sb = b.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -530,12 +664,58 @@ async fn audit_attachments(State(state): State<AppState>) -> ApiResult<Json<Valu
 
     Ok(Json(json!({
         "success": true,
-        "totalCount": disk_files.len(),
+        "totalCount": disk_files.len() + tilawa_files.len(),
         "totalSize": total_size,
         "usedCount": used_count,
         "unusedCount": unused_files.len(),
         "unusedSize": unused_size,
+        "attachmentsUnusedCount": attachments_unused_count,
+        "tilawaUnusedCount": tilawa_unused_count,
         "unusedFiles": unused_files,
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeleteAuditItemRequest {
+    source: String,
+    relative_path: String,
+}
+
+async fn delete_audit_item(
+    State(state): State<AppState>,
+    Json(req): Json<DeleteAuditItemRequest>,
+) -> ApiResult<Json<Value>> {
+    let base_dir = match req.source.trim() {
+        "attachments" => state.get_vault_path().join("Attachments"),
+        "tilawa" => state.get_vault_path().join("Tilawa_Audio"),
+        _ => return Err(AppError::bad_request("مصدر الملف غير صالح.")),
+    };
+    let clean_rel = req.relative_path.trim().replace('\\', "/");
+    if clean_rel.is_empty()
+        || clean_rel.starts_with('/')
+        || clean_rel.split('/').any(|seg| seg.is_empty() || seg == "." || seg == ".." || seg.starts_with('.'))
+    {
+        return Err(AppError::bad_request("مسار الملف غير صالح."));
+    }
+    let file_path = base_dir.join(&clean_rel);
+    if !file_path.exists() || !file_path.is_file() {
+        return Err(AppError::not_found("لم يتم العثور على هذا الملف."));
+    }
+    let canon_base = fs::canonicalize(&base_dir)?;
+    let canon_file = fs::canonicalize(&file_path)?;
+    if !canon_file.starts_with(&canon_base) {
+        return Err(AppError::bad_request("مسار الملف خارج المجلد المسموح."));
+    }
+    let freed_bytes = fs::metadata(&canon_file).map(|m| m.len()).unwrap_or(0);
+    fs::remove_file(&canon_file)?;
+
+    Ok(Json(json!({
+        "success": true,
+        "filename": Path::new(&clean_rel).file_name().and_then(|s| s.to_str()).unwrap_or(&clean_rel),
+        "relativePath": clean_rel,
+        "source": req.source,
+        "freedBytes": freed_bytes,
     })))
 }
 

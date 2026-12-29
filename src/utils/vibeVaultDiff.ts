@@ -97,6 +97,67 @@ function linesEqual(a: string, b: string, ignoreWhitespace: boolean): boolean {
 }
 
 /**
+ * Lightweight rolling-row LCS stats counter (avoids allocating full m*n matrix and diff line arrays).
+ */
+export function computeDiffStatsOnly(
+  oldContent: string,
+  newContent: string,
+  options?: { ignoreWhitespace?: boolean }
+): { additions: number; deletions: number } {
+  const ignoreWs = Boolean(options?.ignoreWhitespace);
+  const a = splitLinesNormalized(oldContent);
+  const b = splitLinesNormalized(newContent);
+
+  let prefix = 0;
+  const minLen = Math.min(a.length, b.length);
+  while (prefix < minLen && linesEqual(a[prefix], b[prefix], ignoreWs)) {
+    prefix++;
+  }
+  let suffix = 0;
+  while (
+    suffix < minLen - prefix &&
+    linesEqual(a[a.length - 1 - suffix], b[b.length - 1 - suffix], ignoreWs)
+  ) {
+    suffix++;
+  }
+
+  const m = a.length - prefix - suffix;
+  const n = b.length - prefix - suffix;
+  if (m === 0) return { additions: n, deletions: 0 };
+  if (n === 0) return { additions: 0, deletions: m };
+  if (m * n > 1_500_000) return { additions: n, deletions: m };
+
+  // Keep shorter dimension as rolling row width for minimal RAM
+  const useAAsInner = m < n;
+  const outerLen = useAAsInner ? n : m;
+  const innerLen = useAAsInner ? m : n;
+  let prev = new Int32Array(innerLen + 1);
+  let curr = new Int32Array(innerLen + 1);
+
+  for (let i = 1; i <= outerLen; i++) {
+    const outerLine = useAAsInner ? b[prefix + i - 1] : a[prefix + i - 1];
+    for (let j = 1; j <= innerLen; j++) {
+      const innerLine = useAAsInner ? a[prefix + j - 1] : b[prefix + j - 1];
+      if (linesEqual(outerLine, innerLine, ignoreWs)) {
+        curr[j] = prev[j - 1] + 1;
+      } else {
+        curr[j] = prev[j] >= curr[j - 1] ? prev[j] : curr[j - 1];
+      }
+    }
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+    curr.fill(0);
+  }
+
+  const lcs = prev[innerLen];
+  return {
+    additions: n - lcs,
+    deletions: m - lcs,
+  };
+}
+
+/**
  * Computes line-level diff operations using bounded LCS (trimming common prefix/suffix first
  * so large files diff in milliseconds).
  */

@@ -27,6 +27,7 @@ import {
   Paperclip,
 } from 'lucide-react';
 import { clampFloatingPosition, filterSlashCommands } from '../../utils/editorHelpers';
+import { createDefaultSubPaperItems } from '../../utils/subPaperDeckHelpers';
 
 interface SlashCommandMenuProps {
   editor: Editor | null;
@@ -205,6 +206,30 @@ export const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
       icon: ChevronDownSquare,
       action: () => {
         editor?.chain().focus().insertToggleBlock({ title: '', open: true }).run();
+      },
+    },
+    {
+      id: 'sub-paper-deck',
+      aliases: ['deck', 'buttons', 'subpaper', 'صفحات', 'بطاقات', 'أزرار', 'ازرار'],
+      keywords: 'صفحات فرعية بطاقات أزرار ازرار نافذة deck buttons subpaper tabs',
+      title: 'بطاقات صفحات فرعية (/deck · \\صفحات)',
+      description: 'صف أزرار مرقمة أو مسماة يفتح كل زر منها صفحة كتابة غنية مستقلة',
+      icon: Layers,
+      action: () => {
+        editor
+          ?.chain()
+          .focus()
+          .insertContent([
+            {
+              type: 'subPaperDeck',
+              attrs: {
+                title: '',
+                items: createDefaultSubPaperItems(4),
+              },
+            },
+            { type: 'paragraph' },
+          ])
+          .run();
       },
     },
     {

@@ -2,11 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   clampAyahRange,
+  computeDynamicTracksTimeline,
   computeSurahCoverageStats,
   computeSurahTimelineLanes,
   computeThreeTrackTimeline,
   computeTimelineRulerTicks,
+  createNextCustomTrack,
+  DEFAULT_TILAWA_TRACKS,
   detectMediaKindFromExt,
+  ensureTilawaTracks,
   evaluateClipCloudSyncStatus,
   formatTimeMMSS,
   getEffectiveClipRangeSec,
@@ -17,6 +21,13 @@ import {
   parseTimeMMSS,
   pickBestTrackForRange,
   sanitizeTilawaStore,
+  SELF_VOICE_TRACK_INDEX,
+  mergeAudioCutRanges,
+  computeKeptDurationSec,
+  findSkipTargetInCuts,
+  formatTimeDetailed,
+  buildTilawaPreviewUrl,
+  TILAWA_SILENCE_PRESETS,
   TilawaClip,
 } from './tilawaHelpers';
 
@@ -279,4 +290,90 @@ test('evaluateClipCloudSyncStatus accurately detects up_to_date vs needs_update 
     176
   );
   assert.equal(trimChanged.status, 'needs_update');
+});
+
+test('audio editor cut helpers merge ranges, compute duration, and preserve archive flag', () => {
+  const merged = mergeAudioCutRanges(
+    [
+      { startSec: 12, endSec: 15 },
+      { startSec: 14.5, endSec: 17 },
+      { startSec: 2, endSec: 5 },
+      { startSec: 57, endSec: 65 },
+    ],
+    60
+  );
+  assert.deepEqual(merged, [
+    { startSec: 2, endSec: 5 },
+    { startSec: 12, endSec: 17 },
+    { startSec: 57, endSec: 60 },
+  ]);
+  assert.equal(computeKeptDurationSec(60, merged), 49);
+  assert.equal(findSkipTargetInCuts(13.2, merged), 17);
+  assert.equal(findSkipTargetInCuts(6.5, merged), null);
+  assert.equal(formatTimeDetailed(83.46), '1:23.5');
+  assert.ok(TILAWA_SILENCE_PRESETS.some((p) => p.id === 'minshawi_gentle' && p.keepPauseSec >= 0.7));
+
+  const previewUrl = buildTilawaPreviewUrl({
+    reciterId: 'minshawi_mujawwad',
+    surahNumber: 4,
+    ayahStart: 1,
+    ayahEnd: 3,
+  });
+  assert.ok(previewUrl.includes('reciterId=minshawi_mujawwad'));
+  assert.ok(previewUrl.includes('surah=4'));
+
+  const normalized = sanitizeTilawaStore({
+    clips: [
+      {
+        id: 'arch-1',
+        surahNumber: 2,
+        ayahStart: 1,
+        ayahEnd: 5,
+        filePath: 'C:\\a.opus',
+        isArchived: true,
+        archivedAt: '2026-12-19T10:00:00.000Z',
+      },
+    ],
+  });
+  assert.equal(normalized.clips[0].isArchived, true);
+  assert.equal(normalized.clips[0].archivedAt, '2026-12-19T10:00:00.000Z');
+});
+
+test('infinite custom Tilawa tracks and built-in self_voice track are preserved without capping at 3', () => {
+  const base = sanitizeTilawaStore({});
+  assert.equal(base.tracks.length, 4);
+  const selfVoice = base.tracks.find((t) => t.index === SELF_VOICE_TRACK_INDEX);
+  assert.equal(selfVoice?.purpose, 'self_voice');
+  assert.equal(selfVoice?.color, 'sage');
+
+  const custom5 = createNextCustomTrack(base.tracks, { label: 'مراجعة الفجر', color: 'sky' });
+  assert.equal(custom5.index, 4);
+  const custom6 = createNextCustomTrack([...base.tracks, custom5], { label: 'تثبيت المساء' });
+  assert.equal(custom6.index, 5);
+
+  const sanitized = sanitizeTilawaStore({
+    tracks: [...base.tracks, custom5, custom6],
+    clips: [
+      { id: 'c_voice', surahNumber: 2, ayahStart: 1, ayahEnd: 5, filePath: 'v.opus', trackIndex: 3 },
+      { id: 'c_custom', surahNumber: 2, ayahStart: 1, ayahEnd: 5, filePath: 'x.opus', trackIndex: 5 },
+    ],
+  });
+  assert.equal(sanitized.tracks.length, 6);
+  assert.equal(sanitized.clips[0].trackIndex, 3);
+  assert.equal(sanitized.clips[1].trackIndex, 5);
+
+  // Auto-placement skips dedicated self_voice track so reciter clips don't land in personal voice track
+  const c0 = makeClip({ id: 'r0', ayahStart: 1, ayahEnd: 10, trackIndex: 0 });
+  const c1 = makeClip({ id: 'r1', ayahStart: 1, ayahEnd: 10, trackIndex: 1 });
+  const c2 = makeClip({ id: 'r2', ayahStart: 1, ayahEnd: 10, trackIndex: 2 });
+  assert.equal(pickBestTrackForRange([c0, c1, c2], 1, 10, undefined, undefined, DEFAULT_TILAWA_TRACKS as any), 0);
+  assert.equal(pickBestTrackForRange([c0, c1, c2], 1, 10, undefined, undefined, sanitized.tracks), 4);
+
+  const dyn = computeDynamicTracksTimeline(sanitized.clips, 286, sanitized.tracks);
+  assert.equal(dyn[3].length, 1);
+  assert.equal(dyn[5].length, 1);
+
+  // Orphan clip referencing track 9 auto-creates track 9 during sanitization
+  const orphanTrack = ensureTilawaTracks([], [{ trackIndex: 9 }]);
+  assert.ok(orphanTrack.some((t) => t.index === 9));
 });

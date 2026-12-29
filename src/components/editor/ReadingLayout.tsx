@@ -670,9 +670,9 @@ export const ReadingLayout: React.FC<ReadingLayoutProps> = ({
       aria-label="العودة إلى أعلى المسألة"
       aria-hidden={!showBackToTop}
       tabIndex={showBackToTop ? 0 : -1}
-      className={`absolute bottom-4 left-4 z-20 w-8 h-8 rounded-lg flex items-center justify-center border border-stone-200/90 bg-white/92 backdrop-blur-xs text-stone-600 hover:text-amber-800 hover:border-amber-300 hover:bg-amber-50/95 shadow-sm transition-[opacity,transform,visibility,color,background-color,border-color] duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600/40 ${
+      className={`absolute bottom-4 left-4 z-20 w-8 h-8 rounded-lg flex items-center justify-center border border-stone-200/90 bg-white/95 text-stone-600 hover:text-amber-800 hover:border-amber-300 hover:bg-amber-50 shadow-sm transition-[opacity,transform,visibility,color,background-color,border-color] duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600/40 ${
         showBackToTop
-          ? 'visible opacity-100 translate-y-0 pointer-events-auto'
+          ? 'visible opacity-100 translate-y-0 pointer-events-auto backdrop-blur-xs'
           : 'invisible opacity-0 translate-y-2 pointer-events-none'
       }`}
     >

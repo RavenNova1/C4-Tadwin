@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  acknowledgeReminderKeys,
   addDaysIso,
   buildCalendarIcsExport,
   buildCalendarMonthGrid,
   buildCalendarWeekGrid,
   buildDrawingSvgExport,
   checklistToPlainText,
+  collectDueCalendarReminders,
   compactDrawingElementForStorage,
   compactMiscStoreForStorage,
   countScratchpadStats,
@@ -26,9 +28,11 @@ import {
   getRelativeDayLabel,
   gregorianToHijri,
   hitTestDrawingElement,
+  makeReminderOccurrenceKey,
   rdpSimplifyPoints,
   resizeDrawingElementByDelta,
   sanitizeMiscStore,
+  seedTrialReminderEventsIfNeeded,
   simplifyStrokePoints,
   textLinesToChecklist,
   translateDrawingElement,
@@ -370,4 +374,79 @@ test('multi-line drawing text bounds/SVG export and Hijri day-30 / past once rec
       );
     }
   }
+});
+
+test('calendar reminder popup collects yesterday/today/tomorrow, respects Thank You ack per occurrence, and seeds trial once', () => {
+  const today = '2026-12-26';
+  const base = sanitizeMiscStore({});
+
+  // First call seeds 3 trial events (yesterday, today, tomorrow)
+  const seeded = seedTrialReminderEventsIfNeeded(base, today);
+  assert.equal(seeded.didSeed, true);
+  assert.equal(seeded.store.reminderTrialSeeded, true);
+  assert.equal(seeded.store.events.length, 3);
+
+  // Second call never re-seeds even if user deleted events
+  const emptied = { ...seeded.store, events: [] };
+  const seededAgain = seedTrialReminderEventsIfNeeded(emptied, today);
+  assert.equal(seededAgain.didSeed, false);
+  assert.equal(seededAgain.store.events.length, 0);
+
+  // Collect returns yesterday -> today -> tomorrow
+  const initialDue = collectDueCalendarReminders(
+    seeded.store.events,
+    today,
+    seeded.store.acknowledgedReminders || [],
+    0
+  );
+  assert.deepEqual(
+    initialDue.map((d) => d.bucket),
+    ['yesterday', 'today', 'tomorrow']
+  );
+
+  // Acknowledge only "today" ("Thank you") -> yesterday & tomorrow remain
+  const todayKey = makeReminderOccurrenceKey('trial_rem_today', today);
+  const afterAck = acknowledgeReminderKeys(seeded.store, [todayKey]);
+  const roundTripped = sanitizeMiscStore(afterAck);
+  assert.equal(roundTripped.reminderTrialSeeded, true);
+  assert.ok(roundTripped.acknowledgedReminders?.includes(todayKey));
+
+  const remaining = collectDueCalendarReminders(
+    roundTripped.events,
+    today,
+    roundTripped.acknowledgedReminders || [],
+    0
+  );
+  assert.deepEqual(
+    remaining.map((d) => d.bucket),
+    ['yesterday', 'tomorrow']
+  );
+
+  // Recurring event acknowledged on one date still reminds on the next occurrence
+  const weeklyStore = sanitizeMiscStore({
+    events: [
+      {
+        id: 'ev_weekly',
+        date: '2026-12-19',
+        title: 'مراجعة أسبوعية',
+        categoryId: 'study',
+        color: 'sky',
+        recurrence: 'weekly',
+        pinCountdown: false,
+        highlightCell: true,
+        isStarred: false,
+        isDone: false,
+      },
+    ],
+    acknowledgedReminders: [makeReminderOccurrenceKey('ev_weekly', '2026-12-19')],
+  });
+  const weeklyDue = collectDueCalendarReminders(
+    weeklyStore.events,
+    '2026-12-26',
+    weeklyStore.acknowledgedReminders || [],
+    0
+  );
+  assert.equal(weeklyDue.length, 1);
+  assert.equal(weeklyDue[0].bucket, 'today');
+  assert.equal(weeklyDue[0].occurrenceIso, '2026-12-26');
 });

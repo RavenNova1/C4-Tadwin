@@ -498,7 +498,7 @@ export const MiscDrawingView: React.FC<MiscDrawingViewProps> = ({
     setUndoMap((prev) => ({ ...prev, [activeBoard.id]: stack.slice(0, -1) }));
     setRedoMap((prev) => ({
       ...prev,
-      [activeBoard.id]: [...(prev[activeBoard.id] || []), activeBoard.elements],
+      [activeBoard.id]: [...(prev[activeBoard.id] || []).slice(-79), activeBoard.elements],
     }));
     setSelectedId(null);
     updateActiveBoard({ elements: previous });
@@ -512,7 +512,7 @@ export const MiscDrawingView: React.FC<MiscDrawingViewProps> = ({
     setRedoMap((prev) => ({ ...prev, [activeBoard.id]: stack.slice(0, -1) }));
     setUndoMap((prev) => ({
       ...prev,
-      [activeBoard.id]: [...(prev[activeBoard.id] || []), activeBoard.elements],
+      [activeBoard.id]: [...(prev[activeBoard.id] || []).slice(-79), activeBoard.elements],
     }));
     setSelectedId(null);
     updateActiveBoard({ elements: nextEls });
@@ -529,10 +529,20 @@ export const MiscDrawingView: React.FC<MiscDrawingViewProps> = ({
   const renderSceneRef = useRef<() => void>(() => {});
   const getCachedImage = useCallback((src: string): HTMLImageElement | null => {
     const existing = imageCacheRef.current.get(src);
-    if (existing) return existing;
+    if (existing) {
+      // Refresh insertion order for simple LRU eviction
+      imageCacheRef.current.delete(src);
+      imageCacheRef.current.set(src, existing);
+      return existing;
+    }
     const img = new Image();
+    img.decoding = 'async';
     img.onload = () => renderSceneRef.current();
     img.src = src;
+    if (imageCacheRef.current.size >= 60) {
+      const oldest = imageCacheRef.current.keys().next().value;
+      if (oldest) imageCacheRef.current.delete(oldest);
+    }
     imageCacheRef.current.set(src, img);
     return img;
   }, []);
@@ -1228,6 +1238,18 @@ export const MiscDrawingView: React.FC<MiscDrawingViewProps> = ({
     }
     const remaining = drawings.filter((b) => b.id !== boardId);
     const nextId = boardId === activeBoard?.id ? remaining[0]?.id : activeBoard?.id;
+    setUndoMap((prev) => {
+      if (!(boardId in prev)) return prev;
+      const next = { ...prev };
+      delete next[boardId];
+      return next;
+    });
+    setRedoMap((prev) => {
+      if (!(boardId in prev)) return prev;
+      const next = { ...prev };
+      delete next[boardId];
+      return next;
+    });
     onChangeDrawings(remaining, nextId, 'تم حذف لوحة الرسم');
   };
 
@@ -1240,9 +1262,11 @@ export const MiscDrawingView: React.FC<MiscDrawingViewProps> = ({
     const minY = bounds ? bounds.y - pad : 0;
     const w = bounds ? Math.max(400, Math.round(bounds.w + pad * 2)) : 1200;
     const h = bounds ? Math.max(300, Math.round(bounds.h + pad * 2)) : 800;
-    const dpr = 2;
-    canvas.width = w * dpr;
-    canvas.height = h * dpr;
+    const maxDim = 4096;
+    const maxPixels = 12_000_000;
+    const dpr = Math.min(2, maxDim / Math.max(w, h), Math.sqrt(maxPixels / Math.max(1, w * h)));
+    canvas.width = Math.max(1, Math.round(w * dpr));
+    canvas.height = Math.max(1, Math.round(h * dpr));
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
     ctx.scale(dpr, dpr);

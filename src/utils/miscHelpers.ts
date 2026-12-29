@@ -153,6 +153,22 @@ export interface MiscStoreData {
   drawings: MiscDrawingBoard[];
   activeDrawingId?: string;
   settings: MiscSettings;
+  /** Persistent `${eventId}@${occurrenceIso}` keys silenced via "Thank you" / "شكراً" */
+  acknowledgedReminders?: string[];
+  /** One-time guard so trial yesterday/today/tomorrow events are seeded only once */
+  reminderTrialSeeded?: boolean;
+}
+
+export const MISC_CACHE_KEY = 'aljami_misc_cache_v2';
+export const MISC_STORE_UPDATED_EVENT = 'aljami:misc-store-updated';
+
+export type DueReminderBucket = 'yesterday' | 'today' | 'tomorrow';
+
+export interface DueCalendarReminder {
+  key: string;
+  event: MiscCalendarEvent;
+  occurrenceIso: string;
+  bucket: DueReminderBucket;
 }
 
 export const DEFAULT_MISC_CATEGORIES: readonly MiscCategoryDef[] = [
@@ -1655,6 +1671,19 @@ export function sanitizeMiscStore(raw: unknown): MiscStoreData {
       ? src.activeDrawingId
       : drawings[0].id;
 
+  const acknowledgedReminders: string[] = [];
+  if (Array.isArray(src.acknowledgedReminders)) {
+    const seenAck = new Set<string>();
+    for (const k of src.acknowledgedReminders) {
+      if (typeof k !== 'string') continue;
+      const trimmed = k.trim();
+      if (!trimmed || seenAck.has(trimmed)) continue;
+      seenAck.add(trimmed);
+      acknowledgedReminders.push(trimmed);
+    }
+  }
+  const cappedAck = acknowledgedReminders.slice(-500);
+
   return {
     version: 1,
     events,
@@ -1664,5 +1693,141 @@ export function sanitizeMiscStore(raw: unknown): MiscStoreData {
     drawings,
     activeDrawingId,
     settings,
+    ...(cappedAck.length > 0 ? { acknowledgedReminders: cappedAck } : {}),
+    ...(src.reminderTrialSeeded === true ? { reminderTrialSeeded: true } : {}),
+  };
+}
+
+export function makeReminderOccurrenceKey(eventId: string, occurrenceIso: string): string {
+  return `${eventId}@${occurrenceIso}`;
+}
+
+/**
+ * Returns unacknowledged, undone calendar event occurrences for yesterday, today, and tomorrow.
+ * Recurring events (weekly, Gregorian/Hijri monthly/yearly) are matched accurately against each day.
+ */
+export function collectDueCalendarReminders(
+  events: MiscCalendarEvent[],
+  todayIso: string,
+  acknowledgedKeys: readonly string[] = [],
+  hijriOffsetDays: number = 0
+): DueCalendarReminder[] {
+  if (!Array.isArray(events) || !parseIsoDateParts(todayIso)) return [];
+  const ackSet = new Set(acknowledgedKeys);
+  const buckets: Array<{ bucket: DueReminderBucket; iso: string }> = [
+    { bucket: 'yesterday', iso: addDaysIso(todayIso, -1) },
+    { bucket: 'today', iso: todayIso },
+    { bucket: 'tomorrow', iso: addDaysIso(todayIso, 1) },
+  ];
+
+  const out: DueCalendarReminder[] = [];
+  for (const { bucket, iso } of buckets) {
+    const dayItems: DueCalendarReminder[] = [];
+    for (const ev of events) {
+      if (!ev || ev.isDone) continue;
+      if (!doesEventOccurOnDate(ev, iso, hijriOffsetDays)) continue;
+      const key = makeReminderOccurrenceKey(ev.id, iso);
+      if (ackSet.has(key)) continue;
+      dayItems.push({ key, event: ev, occurrenceIso: iso, bucket });
+    }
+    dayItems.sort((a, b) => {
+      const ta = a.event.time || '99:99';
+      const tb = b.event.time || '99:99';
+      if (ta !== tb) return ta.localeCompare(tb);
+      return a.event.title.localeCompare(b.event.title, 'ar');
+    });
+    out.push(...dayItems);
+  }
+  return out;
+}
+
+/**
+ * Permanently silences specific `(eventId@occurrenceIso)` reminders so they will not pop up again.
+ */
+export function acknowledgeReminderKeys(
+  store: MiscStoreData,
+  keysToAck: readonly string[]
+): MiscStoreData {
+  if (!keysToAck.length) return store;
+  const merged = new Set<string>(store.acknowledgedReminders || []);
+  for (const k of keysToAck) {
+    const trimmed = k.trim();
+    if (trimmed) merged.add(trimmed);
+  }
+  return {
+    ...store,
+    acknowledgedReminders: Array.from(merged).slice(-500),
+  };
+}
+
+/**
+ * Seeds one-time trial reminder events for yesterday, today, and tomorrow so the user
+ * can test the launch reminder popup ("Thank you" vs closing with X).
+ * Guarded by `store.reminderTrialSeeded` so once dismissed or deleted they never come back.
+ */
+export function seedTrialReminderEventsIfNeeded(
+  store: MiscStoreData,
+  todayIso: string
+): { store: MiscStoreData; didSeed: boolean } {
+  if (store.reminderTrialSeeded) {
+    return { store, didSeed: false };
+  }
+  const now = new Date().toISOString();
+  const existingIds = new Set(store.events.map((e) => e.id));
+  const candidates: MiscCalendarEvent[] = [
+    {
+      id: 'trial_rem_yesterday',
+      date: addDaysIso(todayIso, -1),
+      title: 'تجربة تذكير (أمس)',
+      note: 'مناسبة تجريبية لاختبار نافذة التذكير — اضغط «شكراً» لإسكاتها نهائياً، أو اضغط × لتظهر مجدداً عند إعادة فتح البرنامج.',
+      categoryId: 'note',
+      color: 'rose',
+      recurrence: 'once',
+      pinCountdown: false,
+      highlightCell: true,
+      isStarred: false,
+      isDone: false,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: 'trial_rem_today',
+      date: todayIso,
+      title: 'تجربة تذكير (اليوم)',
+      note: 'مناسبة تجريبية لليوم — جرّب إغلاق النافذة (×) وإعادة فتح البرنامج، أو اضغط «شكراً» لإخفائها للأبد.',
+      categoryId: 'note',
+      color: 'amber',
+      recurrence: 'once',
+      pinCountdown: true,
+      highlightCell: true,
+      isStarred: false,
+      isDone: false,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: 'trial_rem_tomorrow',
+      date: addDaysIso(todayIso, 1),
+      title: 'تجربة تذكير (غداً)',
+      note: 'مناسبة تجريبية للغد — يمكنك حذفها لاحقاً من التقويم في تبويب Misc.',
+      categoryId: 'note',
+      color: 'emerald',
+      recurrence: 'once',
+      pinCountdown: true,
+      highlightCell: true,
+      isStarred: false,
+      isDone: false,
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+  const toAdd = candidates.filter((c) => !existingIds.has(c.id));
+  return {
+    store: {
+      ...store,
+      events: [...store.events, ...toAdd],
+      reminderTrialSeeded: true,
+    },
+    didSeed: true,
   };
 }

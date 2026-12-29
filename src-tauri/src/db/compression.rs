@@ -12,11 +12,36 @@ pub const ZSTD_BLOB_MAGIC: &[u8] = b"AJZS1\0";
 pub const ZSTD_DICT_BLOB_MAGIC: &[u8] = b"AJZD2\0";
 const ZSTD_LEVEL: i32 = 11;
 const MIN_COMPRESS_BYTES: usize = 128;
+const MAX_DECOMPRESS_BYTES: usize = 64 * 1024 * 1024;
 
 const TIPTAP_DICT_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/tiptap_dict.bin"));
 
 static ENCODER_DICT: OnceLock<zstd::dict::EncoderDictionary<'static>> = OnceLock::new();
 static DECODER_DICT: OnceLock<zstd::dict::DecoderDictionary<'static>> = OnceLock::new();
+
+/// Scoped Zstd-11 compressor reused across all columns of a single save, then immediately dropped
+/// so zero working-memory buffers remain pinned between saves.
+#[derive(Default)]
+pub struct SaveCompressor {
+    plain: Option<zstd::bulk::Compressor<'static>>,
+    dict: Option<zstd::bulk::Compressor<'static>>,
+}
+
+impl SaveCompressor {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn compress_str(&mut self, raw: &str) -> SqlValue {
+        if raw.len() < MIN_COMPRESS_BYTES {
+            return SqlValue::Text(raw.to_string());
+        }
+        if let Some((blob, _)) = compress_bytes_best(raw.as_bytes(), &mut self.plain, &mut self.dict) {
+            return blob;
+        }
+        SqlValue::Text(raw.to_string())
+    }
+}
 
 fn encoder_dict() -> &'static zstd::dict::EncoderDictionary<'static> {
     ENCODER_DICT.get_or_init(|| zstd::dict::EncoderDictionary::copy(TIPTAP_DICT_BYTES, ZSTD_LEVEL))
@@ -43,13 +68,30 @@ fn decode_blob_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
             return None;
         }
         let payload = &bytes[ZSTD_DICT_BLOB_MAGIC.len()..];
+        if let Ok(Some(sz)) = zstd::zstd_safe::get_frame_content_size(payload) {
+            if (sz as usize) <= MAX_DECOMPRESS_BYTES {
+                if let Ok(mut dec) = zstd::bulk::Decompressor::with_prepared_dictionary(decoder_dict()) {
+                    if let Ok(out) = dec.decompress(payload, sz as usize) {
+                        return Some(out);
+                    }
+                }
+            }
+        }
         let mut dec = zstd::stream::Decoder::with_prepared_dictionary(payload, decoder_dict()).ok()?;
         let mut out = Vec::new();
         dec.read_to_end(&mut out).ok()?;
         return Some(out);
     }
     if bytes.starts_with(ZSTD_BLOB_MAGIC) {
-        return zstd::stream::decode_all(&bytes[ZSTD_BLOB_MAGIC.len()..]).ok();
+        let payload = &bytes[ZSTD_BLOB_MAGIC.len()..];
+        if let Ok(Some(sz)) = zstd::zstd_safe::get_frame_content_size(payload) {
+            if (sz as usize) <= MAX_DECOMPRESS_BYTES {
+                if let Ok(out) = zstd::bulk::decompress(payload, sz as usize) {
+                    return Some(out);
+                }
+            }
+        }
+        return zstd::stream::decode_all(payload).ok();
     }
     None
 }
@@ -108,12 +150,8 @@ fn compress_bytes_best(
 /// Compresses UTF-8 strings >= 128 bytes using Zstd-11 (picking plain `AJZS1\0` or
 /// TipTap-dictionary `AJZD2\0`, whichever is smallest) only when strictly smaller than raw text.
 pub fn compress_str_to_sqlite_val(raw: &str) -> SqlValue {
-    let mut plain_comp = None;
-    let mut dict_comp = None;
-    if let Some((blob, _)) = compress_bytes_best(raw.as_bytes(), &mut plain_comp, &mut dict_comp) {
-        return blob;
-    }
-    SqlValue::Text(raw.to_string())
+    let mut sc = SaveCompressor::new();
+    sc.compress_str(raw)
 }
 
 /// Compresses UTF-8 strings >= 128 bytes at an explicit Zstd level (clamped to 1..=19),

@@ -18,11 +18,13 @@ import {
 import { hubApi } from '../../services/hubApi';
 import { QuranDataset } from '../../utils/quranHelpers';
 import {
+  DEFAULT_TILAWA_TRACKS,
   evaluateClipCloudSyncStatus,
   normalizeRecitationStyle,
   TILAWA_RECITATION_STYLE_META,
   TilawaClip,
   TilawaCloudSyncLedgerEntry,
+  TilawaTrackDef,
 } from '../../utils/tilawaHelpers';
 
 export interface TilawaCloudItemSummary {
@@ -37,6 +39,9 @@ export interface TilawaCloudItemSummary {
   title?: string;
   note?: string;
   trackIndex?: number;
+  trackLabel?: string;
+  trackPurpose?: string;
+  trackColor?: string;
   hifzStatus?: string;
   recitationStyle?: string;
   durationSec?: number | null;
@@ -54,6 +59,7 @@ interface TilawaCloudModalProps {
   surahName: string;
   surahClips: TilawaClip[];
   allClips: TilawaClip[];
+  tracks?: TilawaTrackDef[];
   dataset: QuranDataset | null;
   onClose: () => void;
   onSyncStateUpdated: (configured: boolean, syncedIds: Set<string>) => void;
@@ -77,6 +83,7 @@ export const TilawaCloudModal: React.FC<TilawaCloudModalProps> = ({
   surahName,
   surahClips,
   allClips,
+  tracks = DEFAULT_TILAWA_TRACKS as unknown as TilawaTrackDef[],
   dataset,
   onClose,
   onSyncStateUpdated,
@@ -91,6 +98,7 @@ export const TilawaCloudModal: React.FC<TilawaCloudModalProps> = ({
   const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(null);
   const [singleUploadingId, setSingleUploadingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   const [items, setItems] = useState<TilawaCloudItemSummary[]>([]);
@@ -160,6 +168,7 @@ export const TilawaCloudModal: React.FC<TilawaCloudModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     setStatusMsg(null);
+    setConfirmDeleteId(null);
     setConfirmBulkDelete(false);
     setSelectedUploadIds(new Set());
     setSelectedDeleteIds(new Set());
@@ -266,6 +275,7 @@ export const TilawaCloudModal: React.FC<TilawaCloudModalProps> = ({
     const sName = surahNameLookup.get(c.surahNumber) || '';
     const ayahTotal = surahAyahLookup.get(c.surahNumber);
     const isFull = Boolean(ayahTotal && c.ayahStart <= 1 && c.ayahEnd >= ayahTotal);
+    const trDef = tracks.find((t) => t.index === c.trackIndex);
     const res = await hubApi.uploadTilawaClipToCloud({
       id: c.id,
       surahNumber: c.surahNumber,
@@ -276,6 +286,9 @@ export const TilawaCloudModal: React.FC<TilawaCloudModalProps> = ({
       title: c.title,
       note: c.note,
       trackIndex: c.trackIndex,
+      trackLabel: trDef?.label || '',
+      trackPurpose: trDef?.purpose || 'standard',
+      trackColor: trDef?.color || 'default',
       hifzStatus: c.hifzStatus,
       recitationStyle: normalizeRecitationStyle(c.recitationStyle),
       color: c.color,
@@ -387,6 +400,7 @@ export const TilawaCloudModal: React.FC<TilawaCloudModalProps> = ({
 
   const handleDeleteCloudItem = async (id: string) => {
     if (isBusy) return;
+    setConfirmDeleteId(null);
     setDeletingId(id);
     setStatusMsg(null);
     try {
@@ -1050,23 +1064,52 @@ export const TilawaCloudModal: React.FC<TilawaCloudModalProps> = ({
                           </div>
                         </div>
 
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleDeleteCloudItem(item.id);
-                          }}
-                          title="حذف هذا الملف من السيرفر"
-                          className="h-7 px-2.5 rounded-lg bg-white hover:bg-rose-50 border border-stone-300 text-rose-700 text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
-                        >
-                          {deletingId === item.id ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <Trash2 className="w-3 h-3" />
-                          )}
-                          <span>حذف</span>
-                        </button>
+                        {confirmDeleteId === item.id ? (
+                          <div
+                            className="flex items-center gap-1 shrink-0"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleDeleteCloudItem(item.id)}
+                              className="h-7 px-2.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            >
+                              {deletingId === item.id ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Trash2 className="w-3 h-3" />
+                              )}
+                              <span>تأكيد</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="h-7 px-2 rounded-lg bg-white hover:bg-stone-100 border border-stone-300 text-stone-700 text-[11px] font-semibold cursor-pointer"
+                            >
+                              تراجع
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmDeleteId(item.id);
+                            }}
+                            title="حذف هذا الملف من السيرفر"
+                            className="h-7 px-2.5 rounded-lg bg-white hover:bg-rose-50 border border-stone-300 text-rose-700 text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+                          >
+                            {deletingId === item.id ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Trash2 className="w-3 h-3" />
+                            )}
+                            <span>حذف</span>
+                          </button>
+                        )}
                       </div>
                     );
                   })}

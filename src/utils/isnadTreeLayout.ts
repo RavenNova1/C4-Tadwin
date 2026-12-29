@@ -23,17 +23,25 @@ export interface ComputedTreeLayout {
   edges: PositionedTreeEdge[];
 }
 
-const NODE_W_RTL = 192;
-const NODE_H_RTL = 58;
-const LAYER_GAP_RTL = 264;
-const ROW_GAP_RTL = 76;
+const MIN_NODE_W_RTL = 228;
+const MAX_NODE_W_RTL = 340;
+const NODE_H_RTL = 66;
+const EDGE_GAP_RTL = 82;
+const ROW_GAP_RTL = 86;
 
-const NODE_W_VERT = 176;
-const NODE_H_VERT = 60;
-const LAYER_GAP_VERT = 128;
-const COL_GAP_VERT = 198;
+const NODE_W_VERT = 236;
+const NODE_H_VERT = 68;
+const LAYER_GAP_VERT = 140;
+const COL_GAP_VERT = 260;
 
 const PADDING = 48;
+
+function estimateRtlNodeWidth(shortName: string): number {
+  const len = shortName.trim().length;
+  // Arabic bold text (~13px) + generous side padding + tier accent strip
+  const estimated = Math.ceil(len * 7.6) + 52;
+  return Math.max(MIN_NODE_W_RTL, Math.min(MAX_NODE_W_RTL, estimated));
+}
 
 /**
  * Arranges a merged multi-chain Isnad DAG using layered barycenter crossing minimization
@@ -108,24 +116,32 @@ export function computeIsnadTreeLayout(
   const maxBucketLen = buckets.reduce((m, b) => Math.max(m, b.length), 1);
 
   if (orientation === 'rtl') {
-    const width = PADDING * 2 + maxLayer * LAYER_GAP_RTL + NODE_W_RTL;
+    const layerWidths = buckets.map((b) =>
+      b.reduce((mx, n) => Math.max(mx, estimateRtlNodeWidth(n.shortName)), MIN_NODE_W_RTL)
+    );
+    const totalColsWidth =
+      layerWidths.reduce((sum, w) => sum + w, 0) + Math.max(0, maxLayer) * EDGE_GAP_RTL;
+    const width = PADDING * 2 + totalColsWidth;
     const height = PADDING * 2 + Math.max(1, maxBucketLen - 1) * ROW_GAP_RTL + NODE_H_RTL;
 
     const posMap = new Map<number, PositionedTreeNode>();
     const nodes: PositionedTreeNode[] = [];
 
+    // In RTL, layer 0 (Sahabah) sits on the far right, advancing leftward
+    let rightCursor = width - PADDING;
     for (let l = 0; l <= maxLayer; l++) {
       const b = buckets[l];
+      const colW = layerWidths[l];
       const bucketHeight = (b.length - 1) * ROW_GAP_RTL + NODE_H_RTL;
       const startY = (height - bucketHeight) / 2;
-      // In RTL, layer 0 (Sahabah) sits on the far right, advancing leftward
-      const x = width - PADDING - NODE_W_RTL - l * LAYER_GAP_RTL;
+      const x = rightCursor - colW;
       b.forEach((n, i) => {
         const y = startY + i * ROW_GAP_RTL;
-        const placed: PositionedTreeNode = { ...n, x, y, width: NODE_W_RTL, height: NODE_H_RTL };
+        const placed: PositionedTreeNode = { ...n, x, y, width: colW, height: NODE_H_RTL };
         posMap.set(n.id, placed);
         nodes.push(placed);
       });
+      rightCursor = x - EDGE_GAP_RTL;
     }
 
     const edges: PositionedTreeEdge[] = [];

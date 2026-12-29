@@ -1,4 +1,8 @@
 import { normalizeArabicForLink } from './crossLinkHelpers';
+import { formatTimeRangeBadge, normalizeMediaTimestampNotes } from './mediaCommentHelpers';
+import { extractCommentDocPlainText, stripRichCommentMarkup } from './exportMediaHelpers';
+import { normalizeMediaMarkers } from './mediaHelpers';
+import { formatMediaTimestamp } from './timestampHelpers';
 
 export interface DocumentSectionSummary {
   title: string;
@@ -271,13 +275,20 @@ export function sliceSectionNodes(
 
 export interface LinkableBlockItem {
   blockIndex: number;
-  kind: 'heading' | 'toggle' | 'paragraph' | 'quote' | 'verse' | 'listItem';
+  kind: 'heading' | 'toggle' | 'paragraph' | 'quote' | 'verse' | 'listItem' | 'mediaCard' | 'mediaComment';
   text: string;
   shortLabel: string;
   sectionContext?: string;
   level?: number;
   toggleId?: string;
   bodyPreview?: string;
+  /** Accurate deep-link metadata for video/audio cards and their timestamp comments/markers */
+  commentId?: string;
+  mediaUrl?: string;
+  mediaTitle?: string;
+  timeLabel?: string;
+  timeSeconds?: number;
+  tags?: string[];
 }
 
 export interface BlockContextPreview {
@@ -312,7 +323,18 @@ export function extractLinkableBlocks(doc: any, maxBlocks = 200): LinkableBlockI
   const pushBlock = (
     kind: LinkableBlockItem['kind'],
     rawText: string,
-    extra?: { level?: number; sectionContext?: string; toggleId?: string; bodyPreview?: string }
+    extra?: {
+      level?: number;
+      sectionContext?: string;
+      toggleId?: string;
+      bodyPreview?: string;
+      commentId?: string;
+      mediaUrl?: string;
+      mediaTitle?: string;
+      timeLabel?: string;
+      timeSeconds?: number;
+      tags?: string[];
+    }
   ) => {
     if (items.length >= maxBlocks) return;
     const text = rawText.replace(/\s+/g, ' ').trim();
@@ -321,11 +343,20 @@ export function extractLinkableBlocks(doc: any, maxBlocks = 200): LinkableBlockI
       blockIndex: items.length,
       kind,
       text,
-      shortLabel: buildShortBlockLabel(text, 48),
+      shortLabel: buildShortBlockLabel(
+        extra?.timeLabel && kind === 'mediaComment' ? `${extra.timeLabel} · ${text}` : text,
+        52
+      ),
       sectionContext: extra?.sectionContext || currentSection || undefined,
       level: extra?.level,
       ...(extra?.toggleId ? { toggleId: extra.toggleId } : {}),
       ...(extra?.bodyPreview ? { bodyPreview: extra.bodyPreview } : {}),
+      ...(extra?.commentId ? { commentId: extra.commentId } : {}),
+      ...(extra?.mediaUrl ? { mediaUrl: extra.mediaUrl } : {}),
+      ...(extra?.mediaTitle ? { mediaTitle: extra.mediaTitle } : {}),
+      ...(extra?.timeLabel ? { timeLabel: extra.timeLabel } : {}),
+      ...(typeof extra?.timeSeconds === 'number' ? { timeSeconds: extra.timeSeconds } : {}),
+      ...(extra?.tags && extra.tags.length > 0 ? { tags: extra.tags } : {}),
     });
   };
 
@@ -391,6 +422,97 @@ export function extractLinkableBlocks(doc: any, maxBlocks = 200): LinkableBlockI
         if (title) pushBlock('paragraph', `📎 ${title}${pagePart}`);
         continue;
       }
+      if (node.type === 'bookmarkBlock' || node.type === 'embedBlock') {
+        const mediaUrl = String(node.attrs?.url || '').trim();
+        const mediaTitle = String(node.attrs?.title || node.attrs?.siteName || mediaUrl || 'فيديو / مرجع').trim();
+        const desc = String(node.attrs?.description || '').trim();
+        const caption = String(node.attrs?.caption || '').trim();
+        const notes = normalizeMediaTimestampNotes(node.attrs?.bookmarks);
+        const cardPreviewParts: string[] = [];
+        if (desc) cardPreviewParts.push(desc);
+        if (caption) cardPreviewParts.push(caption);
+        if (notes.length > 0) cardPreviewParts.push(`${notes.length} تعليق زمني`);
+        pushBlock('mediaCard', mediaTitle, {
+          mediaUrl: mediaUrl || undefined,
+          mediaTitle,
+          bodyPreview: cardPreviewParts.join(' · ').slice(0, 150) || undefined,
+        });
+        for (const n of notes) {
+          if (items.length >= maxBlocks) break;
+          const timeLabel = formatTimeRangeBadge(n.time, n.endTime);
+          const bodyPlain = (
+            n.doc ? extractCommentDocPlainText(n.doc) : stripRichCommentMarkup(n.label)
+          )
+            .replace(/\s+/g, ' ')
+            .trim();
+          const titleClean = (n.title || '').trim();
+          const primaryText = titleClean || bodyPlain || `تعليق عند ${timeLabel}`;
+          const bodyPreview =
+            titleClean && bodyPlain
+              ? bodyPlain.slice(0, 160)
+              : bodyPlain.length > 72
+                ? bodyPlain.slice(0, 160)
+                : undefined;
+          pushBlock('mediaComment', primaryText, {
+            sectionContext: mediaTitle,
+            bodyPreview,
+            commentId: n.id,
+            mediaUrl: mediaUrl || undefined,
+            mediaTitle,
+            timeLabel,
+            timeSeconds: n.time,
+            tags: n.tags,
+          });
+        }
+        continue;
+      }
+      if (node.type === 'videoBlock' || node.type === 'audioBlock') {
+        const mediaUrl = String(node.attrs?.src || '').trim();
+        const mediaTitle = String(
+          node.attrs?.title || node.attrs?.filename || (node.type === 'audioBlock' ? 'ملف صوتي' : 'فيديو محلي')
+        ).trim();
+        const source = String(node.attrs?.source || '').trim();
+        const markers = normalizeMediaMarkers(node.attrs?.markers);
+        const cardParts: string[] = [];
+        if (source) cardParts.push(source);
+        if (markers.length > 0) cardParts.push(`${markers.length} علامة زمنية`);
+        pushBlock('mediaCard', mediaTitle, {
+          mediaUrl: mediaUrl || undefined,
+          mediaTitle,
+          bodyPreview: cardParts.join(' · ').slice(0, 150) || undefined,
+        });
+        for (const mk of markers) {
+          if (items.length >= maxBlocks) break;
+          const timeLabel = formatMediaTimestamp(mk.time);
+          const label = String(mk.label || '').replace(/\s+/g, ' ').trim() || `علامة عند ${timeLabel}`;
+          pushBlock('mediaComment', label, {
+            sectionContext: mediaTitle,
+            commentId: mk.id,
+            mediaUrl: mediaUrl || undefined,
+            mediaTitle,
+            timeLabel,
+            timeSeconds: mk.time,
+          });
+        }
+        continue;
+      }
+      if (node.type === 'subPaperDeck' && Array.isArray(node.attrs?.items)) {
+        const deckTitle = String(node.attrs?.title || '').trim();
+        for (const it of node.attrs.items) {
+          if (!it || typeof it !== 'object' || items.length >= maxBlocks) continue;
+          const itTitle = String(it.title || '').trim();
+          const itBody = it.content
+            ? collectPlainTextQuick(it.content).replace(/\s+/g, ' ').trim()
+            : '';
+          if (itTitle || itBody) {
+            pushBlock('paragraph', itTitle || itBody, {
+              sectionContext: deckTitle || 'صفحات فرعية',
+              bodyPreview: itTitle && itBody ? itBody.slice(0, 140) : undefined,
+            });
+          }
+        }
+        continue;
+      }
       if (node.type === 'paragraph') {
         pushBlock('paragraph', collectPlainTextQuick(node));
         continue;
@@ -417,12 +539,14 @@ export function extractBlockContextPreview(
     targetBlockIndex?: number;
     targetBlockText?: string;
     targetToggleId?: string;
+    targetCommentId?: string;
   }
 ): BlockContextPreview | null {
   if (!doc || !Array.isArray(doc.content)) return null;
   const blocks = extractLinkableBlocks(doc, 300);
   if (blocks.length === 0) return null;
 
+  const cleanCommentId = (opts.targetCommentId || '').trim();
   const cleanToggleId = (opts.targetToggleId || '').trim();
   const targetQuery = normalizeArabicForLink(opts.targetBlockText || opts.targetLabel || '');
   const idxHint =
@@ -432,7 +556,11 @@ export function extractBlockContextPreview(
 
   let matchedIdx = -1;
 
-  if (cleanToggleId) {
+  if (cleanCommentId) {
+    matchedIdx = blocks.findIndex((b) => b.commentId === cleanCommentId);
+  }
+
+  if (matchedIdx === -1 && cleanToggleId) {
     matchedIdx = blocks.findIndex((b) => b.toggleId === cleanToggleId);
   }
 
@@ -580,6 +708,14 @@ export function extractDocumentFootnotes(doc: any): ExtractedDocumentFootnote[] 
         id: String(node.attrs?.id || `fn_${footnotes.length + 1}`),
         note: String(node.attrs?.note || '').trim(),
       });
+      return;
+    }
+    if (node.type === 'subPaperDeck' && Array.isArray(node.attrs?.items)) {
+      for (const it of node.attrs.items) {
+        if (it && typeof it === 'object' && it.content) {
+          walk(it.content);
+        }
+      }
       return;
     }
     if (Array.isArray(node.content)) {

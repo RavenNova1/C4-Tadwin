@@ -11,6 +11,9 @@ import {
   Pilcrow,
   Quote,
   BookOpen,
+  PlaySquare,
+  MessageSquareText,
+  Timer,
 } from 'lucide-react';
 import { MasalaLinkCandidate, normalizeArabicForLink } from '../../utils/crossLinkHelpers';
 import {
@@ -19,7 +22,7 @@ import {
   LinkableBlockItem,
 } from '../../utils/sectionTransclusionHelpers';
 
-export type WikiTargetPickerTab = 'all' | 'sections' | 'blocks';
+export type WikiTargetPickerTab = 'all' | 'sections' | 'blocks' | 'media';
 
 interface MasalaLinkPopoverProps {
   isOpen: boolean;
@@ -78,8 +81,17 @@ export const MasalaLinkPopover: React.FC<MasalaLinkPopoverProps> = ({
 
   const inSectionMode = Boolean(activeSectionMasala);
   const activeIdx = inSectionMode ? sectionSelectedIndex : selectedIndex;
-  const shownSections = !isEmbedMode && targetTab === 'blocks' ? [] : sections;
-  const shownBlocks = isEmbedMode || targetTab === 'sections' ? [] : blocks;
+  const mediaBlocksCount = blocks.filter(
+    (b) => b.kind === 'mediaCard' || b.kind === 'mediaComment'
+  ).length;
+  const shownSections =
+    !isEmbedMode && (targetTab === 'blocks' || targetTab === 'media') ? [] : sections;
+  const shownBlocks =
+    isEmbedMode || targetTab === 'sections'
+      ? []
+      : targetTab === 'media'
+        ? blocks.filter((b) => b.kind === 'mediaCard' || b.kind === 'mediaComment')
+        : blocks;
   const totalPickerCount = 1 + shownSections.length + shownBlocks.length;
 
   useEffect(() => {
@@ -182,12 +194,15 @@ export const MasalaLinkPopover: React.FC<MasalaLinkPopoverProps> = ({
         </div>
       </div>
 
-      {/* Filter Pills for Link Target Mode (Sections vs Exact Lines) */}
+      {/* Filter Pills for Link Target Mode (Sections vs Exact Lines vs Video Comments) */}
       {inSectionMode && !isEmbedMode && onChangeTargetTab && (
-        <div className="px-3 py-1.5 bg-stone-50/60 border-b border-stone-200/60 flex items-center gap-1 text-[10.5px]">
+        <div className="px-3 py-1.5 bg-stone-50/60 border-b border-stone-200/60 flex flex-wrap items-center gap-1 text-[10.5px]">
           {(
             [
               { id: 'all', label: `الكل (${sections.length + blocks.length})` },
+              ...(mediaBlocksCount > 0
+                ? [{ id: 'media' as const, label: `تعليقات وفيديو (${mediaBlocksCount})` }]
+                : []),
               { id: 'blocks', label: `الأسطر والفقرات (${blocks.length})` },
               { id: 'sections', label: `الأقسام والعناوين (${sections.length})` },
             ] as const
@@ -339,31 +354,41 @@ export const MasalaLinkPopover: React.FC<MasalaLinkPopoverProps> = ({
                             normalizeArabicForLink(blk.text)
                           ))
                     );
+                    const isMediaComment = blk.kind === 'mediaComment';
+                    const isMediaCard = blk.kind === 'mediaCard';
                     const KindIcon =
-                      blk.kind === 'quote'
-                        ? Quote
-                        : blk.kind === 'verse'
-                          ? BookOpen
-                          : blk.kind === 'heading'
-                            ? Heading2
-                            : blk.kind === 'toggle'
-                              ? ChevronDownSquare
-                              : Pilcrow;
-                    const kindArabic =
-                      blk.kind === 'toggle'
-                        ? 'مطوية'
-                        : blk.kind === 'heading'
-                          ? 'عنوان'
+                      isMediaComment
+                        ? MessageSquareText
+                        : isMediaCard
+                          ? PlaySquare
                           : blk.kind === 'quote'
-                            ? 'نقل'
+                            ? Quote
                             : blk.kind === 'verse'
-                              ? 'آية'
-                              : blk.kind === 'listItem'
-                                ? 'عنصر'
-                                : 'فقرة';
+                              ? BookOpen
+                              : blk.kind === 'heading'
+                                ? Heading2
+                                : blk.kind === 'toggle'
+                                  ? ChevronDownSquare
+                                  : Pilcrow;
+                    const kindArabic =
+                      isMediaComment
+                        ? 'تعليق زمني'
+                        : isMediaCard
+                          ? 'فيديو / مرجع'
+                          : blk.kind === 'toggle'
+                            ? 'مطوية'
+                            : blk.kind === 'heading'
+                              ? 'عنوان'
+                              : blk.kind === 'quote'
+                                ? 'نقل'
+                                : blk.kind === 'verse'
+                                  ? 'آية'
+                                  : blk.kind === 'listItem'
+                                    ? 'عنصر'
+                                    : 'فقرة';
                     return (
                       <button
-                        key={`blk-${blk.blockIndex}`}
+                        key={`blk-${blk.blockIndex}-${blk.commentId || ''}`}
                         type="button"
                         data-idx={idx}
                         data-testid={`masala-block-option-${bIdx}`}
@@ -377,7 +402,11 @@ export const MasalaLinkPopover: React.FC<MasalaLinkPopoverProps> = ({
                               : 'bg-emerald-50/85 border-emerald-300/85 hover:bg-emerald-100/75'
                             : isSelected
                               ? 'bg-amber-50/90 border-amber-400'
-                              : 'bg-[#FFFEFC] border-stone-200/75 hover:bg-stone-50/90'
+                              : isMediaComment
+                                ? 'bg-[#FDF9F0] border-[#DFD2BC] hover:bg-[#F7EFE0]'
+                                : isMediaCard
+                                  ? 'bg-[#FAF4E8] border-[#D8CBB4] hover:bg-[#F2E9D7]'
+                                  : 'bg-[#FFFEFC] border-stone-200/75 hover:bg-stone-50/90'
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
@@ -392,9 +421,24 @@ export const MasalaLinkPopover: React.FC<MasalaLinkPopoverProps> = ({
                           >
                             <KindIcon
                               className={`w-3.5 h-3.5 mt-1 shrink-0 ${
-                                isExactDocMatch ? 'text-emerald-700' : 'text-amber-700/80'
+                                isExactDocMatch
+                                  ? 'text-emerald-700'
+                                  : isMediaComment
+                                    ? 'text-[#8A4A1F]'
+                                    : isMediaCard
+                                      ? 'text-[#A64444]'
+                                      : 'text-amber-700/80'
                               }`}
                             />
+                            {isMediaComment && blk.timeLabel && (
+                              <span
+                                dir="ltr"
+                                className="inline-flex items-center gap-0.5 mt-0.5 px-1.5 py-0 rounded border border-[#D5B883] bg-[#F6EBD3] text-[#7B4911] font-mono text-[10px] font-bold shrink-0"
+                              >
+                                <Timer className="w-2.5 h-2.5" />
+                                {blk.timeLabel}
+                              </span>
+                            )}
                             <span>{blk.text}</span>
                           </div>
                           <div className="flex items-center gap-1 shrink-0">
@@ -403,24 +447,43 @@ export const MasalaLinkPopover: React.FC<MasalaLinkPopoverProps> = ({
                                 مطابق هنا
                               </span>
                             )}
-                            <span className="px-1.5 py-0.5 rounded-md bg-stone-100 text-stone-600 text-[10px] font-semibold">
+                            <span
+                              className={`px-1.5 py-0.5 rounded-md text-[10px] font-semibold ${
+                                isMediaComment
+                                  ? 'bg-[#F5EBD6] text-[#7A4416]'
+                                  : isMediaCard
+                                    ? 'bg-[#F5E4E1] text-[#7C2D2D]'
+                                    : 'bg-stone-100 text-stone-600'
+                              }`}
+                            >
                               {kindArabic}
                             </span>
                           </div>
                         </div>
 
-                        {(blk.bodyPreview || blk.sectionContext) && (
+                        {(blk.bodyPreview || blk.sectionContext || (blk.tags && blk.tags.length > 0)) && (
                           <div className="pr-5 space-y-0.5">
                             {blk.bodyPreview && (
                               <p className="text-[11px] text-stone-600 leading-relaxed line-clamp-2">
                                 {blk.bodyPreview}
                               </p>
                             )}
-                            {blk.sectionContext && (
-                              <p className="text-[10.5px] font-medium text-stone-400 truncate">
-                                في قسم: {blk.sectionContext}
-                              </p>
-                            )}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {blk.sectionContext && (
+                                <p className="text-[10.5px] font-medium text-stone-400 truncate">
+                                  {isMediaComment ? `في فيديو: ${blk.sectionContext}` : `في قسم: ${blk.sectionContext}`}
+                                </p>
+                              )}
+                              {blk.tags &&
+                                blk.tags.map((tg) => (
+                                  <span
+                                    key={tg}
+                                    className="px-1 rounded bg-[#EFE7D8] text-[#665441] text-[9.5px] font-bold"
+                                  >
+                                    #{tg}
+                                  </span>
+                                ))}
+                            </div>
                           </div>
                         )}
                       </button>

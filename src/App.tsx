@@ -105,6 +105,7 @@ const VibeVaultWorkspace = lazy(() =>
 const MiscWorkspace = lazy(() =>
   import('./modules/misc/MiscWorkspace').then((m) => ({ default: m.MiscWorkspace }))
 );
+import { CalendarReminderHost } from './modules/misc/CalendarReminderHost';
 const QuranTadabburWorkspace = lazy(() =>
   import('./modules/quran/QuranTadabburWorkspace').then((m) => ({ default: m.QuranTadabburWorkspace }))
 );
@@ -407,6 +408,7 @@ export default function App() {
 
   const [isBulkExportOpen, setIsBulkExportOpen] = useState(false);
   const [isImportOpen, setIsImportOpen] = useState(false);
+  const [dueRemindersCount, setDueRemindersCount] = useState(0);
   const [lightbox, setLightbox] = useState<LightboxState>({
     isOpen: false,
     imageUrl: '',
@@ -530,11 +532,12 @@ export default function App() {
         secondaryMasalaIdRef.current,
       ]);
 
-      // 3. Clear hover quick-peek cache & stale closed Spotlight search results
+      // 3. Clear hover quick-peek cache & stale closed search results
       masalaQuickPeekCache.clear();
       if (!isSpotlightOpenRef.current) {
         setSpotlightDiskResults(null);
       }
+      setSidebarDiskResults(null);
 
       // 4. Persist remembered scroll positions safely (bounded LRU across restarts)
       if (scrollMemoryRef.current) {
@@ -1827,6 +1830,13 @@ export default function App() {
     [handleUpdateMasala]
   );
 
+  const handleToggleFinishedFromDrawer = useCallback(
+    (id: string, nextFinished: boolean) => {
+      void handleUpdateMasala({ isFinished: nextFinished }, id, { preserveUpdatedAt: true });
+    },
+    [handleUpdateMasala]
+  );
+
   const handleDeleteMasala = useCallback(
     async (id: string, permanent?: boolean) => {
       // Flush any unsaved edits before moving to Trash so restoring from Trash preserves latest work
@@ -2528,6 +2538,15 @@ export default function App() {
                       }`}
                     />
                     <span dir={tab.ltrLabel ? 'ltr' : undefined}>{tab.label}</span>
+                    {tabId === 'misc' && dueRemindersCount > 0 && (
+                      <span
+                        data-testid="misc-reminders-badge"
+                        title={`${dueRemindersCount} تذكير تقويم بحاجة للمراجعة`}
+                        className="min-w-[16px] h-[16px] px-1 rounded-full bg-amber-500 text-stone-950 font-mono text-[9.5px] font-extrabold inline-flex items-center justify-center leading-none"
+                      >
+                        {dueRemindersCount}
+                      </span>
+                    )}
                     {isActive && (
                       <span
                         aria-hidden="true"
@@ -2639,6 +2658,7 @@ export default function App() {
                     onMoveMasalaToFolder={handleMoveMasalaToFolder}
                     onToggleSecondaryFolder={handleToggleMasalaSecondaryFolder}
                     onToggleFavorite={handleToggleFavoriteFromDrawer}
+                    onToggleFinished={handleToggleFinishedFromDrawer}
                     onRestoreMasala={handleRestoreMasala}
                     onPermanentDeleteMasala={handlePermanentDeleteMasala}
                     onReorderMasail={handleReorderMasail}
@@ -3356,6 +3376,12 @@ export default function App() {
           />
         )}
       </Suspense>
+
+      {/* Launch Calendar Reminder Popup (yesterday / today / tomorrow) */}
+      <CalendarReminderHost
+        onOpenCalendar={() => setActiveTab('misc')}
+        onDueCountChange={setDueRemindersCount}
+      />
     </div>
   );
 }

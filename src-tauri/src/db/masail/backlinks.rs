@@ -161,6 +161,30 @@ pub fn extract_plain_text_from_doc_json(node: Option<&Value>) -> String {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string(),
+        "subPaperDeck" => {
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(title) = n.get("attrs").and_then(|a| a.get("title")).and_then(|v| v.as_str()) {
+                if !title.trim().is_empty() {
+                    parts.push(title.trim().to_string());
+                }
+            }
+            if let Some(items) = n.get("attrs").and_then(|a| a.get("items")).and_then(|v| v.as_array()) {
+                for item in items {
+                    if let Some(t) = item.get("title").and_then(|v| v.as_str()) {
+                        if !t.trim().is_empty() {
+                            parts.push(t.trim().to_string());
+                        }
+                    }
+                    if let Some(doc_val) = item.get("content") {
+                        let inner = extract_plain_text_from_doc_json(Some(doc_val));
+                        if !inner.trim().is_empty() {
+                            parts.push(inner);
+                        }
+                    }
+                }
+            }
+            parts.join("\n")
+        }
         _ => {
             let Some(arr) = n.get("content").and_then(|v| v.as_array()) else {
                 return String::new();
@@ -258,6 +282,16 @@ fn collect_leaf_blocks<'a>(node: &'a Value, out: &mut Vec<&'a Value>) {
         out.push(node);
         return;
     }
+    if ntype == "subPaperDeck" {
+        if let Some(items) = node.get("attrs").and_then(|a| a.get("items")).and_then(|v| v.as_array()) {
+            for item in items {
+                if let Some(doc_val) = item.get("content") {
+                    collect_leaf_blocks(doc_val, out);
+                }
+            }
+        }
+        return;
+    }
     if let Some(arr) = node.get("content").and_then(|v| v.as_array()) {
         for c in arr {
             collect_leaf_blocks(c, out);
@@ -330,6 +364,16 @@ fn block_links_to_target(block: &Value, target_id: &str, target_norm_title: &str
             }
             return;
         }
+        if nt == "subPaperDeck" {
+            if let Some(items) = n.get("attrs").and_then(|a| a.get("items")).and_then(|v| v.as_array()) {
+                for item in items {
+                    if let Some(doc_val) = item.get("content") {
+                        walk(doc_val, target_id, target_norm, count);
+                    }
+                }
+            }
+            return;
+        }
         if let Some(arr) = n.get("content").and_then(|v| v.as_array()) {
             for c in arr {
                 walk(c, target_id, target_norm, count);
@@ -387,6 +431,34 @@ pub fn sync_masala_link_titles_in_doc(node: &mut Value, target_id: &str, new_tit
                 {
                     attrs.insert("title".into(), Value::String(new_title.to_string()));
                     *changed = true;
+                }
+            }
+            return;
+        }
+        if matches!(nt.as_str(), "bookmarkBlock" | "embedBlock") {
+            if let Some(bms) = n
+                .get_mut("attrs")
+                .and_then(|a| a.get_mut("bookmarks"))
+                .and_then(|v| v.as_array_mut())
+            {
+                for bm in bms {
+                    if let Some(doc_val) = bm.get_mut("doc") {
+                        walk(doc_val, target_id, new_title, changed);
+                    }
+                }
+            }
+            return;
+        }
+        if nt == "subPaperDeck" {
+            if let Some(items) = n
+                .get_mut("attrs")
+                .and_then(|a| a.get_mut("items"))
+                .and_then(|v| v.as_array_mut())
+            {
+                for item in items {
+                    if let Some(doc_val) = item.get_mut("content") {
+                        walk(doc_val, target_id, new_title, changed);
+                    }
                 }
             }
             return;
@@ -586,6 +658,16 @@ pub fn get_backlinks_for_masala_in_db(db: &Connection, masala_id: &str) -> ApiRe
                             out.push((None, ttl));
                         }
                     });
+                }
+            }
+            return;
+        }
+        if nt == "subPaperDeck" {
+            if let Some(items) = n.get("attrs").and_then(|a| a.get("items")).and_then(|v| v.as_array()) {
+                for item in items {
+                    if let Some(doc_val) = item.get("content") {
+                        collect_out_links(doc_val, out, seen);
+                    }
                 }
             }
             return;

@@ -255,3 +255,51 @@ test('Git-style snapshot delta storage shrinks incremental edits and survives ba
     await fs.remove(tmpVault);
   }
 });
+
+test('extractSnapshotParagraphs renders video cards, timestamp comments, local markers, and drafts even when plainText is empty', () => {
+  const blocks = extractSnapshotParagraphs({
+    plainText: '',
+    draftPlainText: 'ملاحظات المسودة الجانبية',
+    content: {
+      type: 'doc',
+      content: [
+        {
+          type: 'bookmarkBlock',
+          attrs: {
+            url: 'https://www.youtube.com/watch?v=abc',
+            title: 'شرح مفيد المستفيد 2',
+            bookmarks: [
+              {
+                id: 'c1',
+                time: 4380,
+                endTime: 4440,
+                title: 'نقل ابن تيمية',
+                pinned: true,
+                tags: ['إيمان'],
+                label: '**الكفر** هو عدم الإيمان',
+              },
+            ],
+          },
+        },
+        {
+          type: 'audioBlock',
+          attrs: {
+            title: 'تسجيل صوتي',
+            markers: [{ id: 'm1', time: 15, label: 'دليل' }],
+          },
+        },
+      ],
+    },
+  });
+
+  assert.equal(blocks.length, 3);
+  assert.equal(blocks[0].kind, 'media');
+  assert.equal(blocks[0].text, 'شرح مفيد المستفيد 2');
+  assert.equal(blocks[0].meta?.comments?.[0]?.timeLabel, '01:13:00 – 01:14:00');
+  assert.equal(blocks[0].meta?.comments?.[0]?.body, 'الكفر هو عدم الإيمان');
+  assert.equal(blocks[0].meta?.comments?.[0]?.pinned, true);
+  assert.equal(blocks[1].kind, 'media');
+  assert.equal(blocks[1].meta?.comments?.[0]?.body, 'دليل');
+  assert.equal(blocks[2].kind, 'draft');
+  assert.equal(blocks[2].text, 'ملاحظات المسودة الجانبية');
+});

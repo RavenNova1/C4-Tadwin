@@ -9,6 +9,7 @@ export interface MasalaLinkTargetAnchor {
   targetBlockIndex?: number | null;
   targetBlockText?: string;
   targetToggleId?: string;
+  targetCommentId?: string;
 }
 
 export function scheduleMasalaTargetJump(
@@ -17,6 +18,7 @@ export function scheduleMasalaTargetJump(
 ): void {
   if (typeof window === 'undefined' || !masalaId || !anchor) return;
   const hasTarget =
+    Boolean(anchor.targetCommentId && anchor.targetCommentId.trim()) ||
     Boolean(anchor.targetToggleId && anchor.targetToggleId.trim()) ||
     Boolean(anchor.targetBlockText && anchor.targetBlockText.trim()) ||
     Boolean(anchor.targetLabel && anchor.targetLabel.trim()) ||
@@ -31,6 +33,7 @@ export function scheduleMasalaTargetJump(
       typeof anchor.targetBlockIndex === 'number' ? anchor.targetBlockIndex : undefined,
     targetBlockText: anchor.targetBlockText || '',
     targetToggleId: anchor.targetToggleId || '',
+    targetCommentId: anchor.targetCommentId || '',
     ts: Date.now(),
   };
   (window as any).__aljamiPendingBlockJump = payload;

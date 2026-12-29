@@ -77,15 +77,20 @@ export const FootnotesPanel: React.FC<FootnotesPanelProps> = ({
     scanFootnotes();
     if (!editor) return;
 
-    // Refresh when doc mutates (including programmatic setContent({ emitUpdate: false }) on Masala switch)
+    // Refresh when doc mutates (debounced during rapid typing; immediate for programmatic resets)
+    let timer: number | null = null;
     const handleTransaction = ({ transaction }: { transaction: { docChanged?: boolean } }) => {
-      if (transaction.docChanged) {
+      if (!transaction.docChanged) return;
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
         scanFootnotes();
-      }
+      }, 130);
     };
 
     editor.on('transaction', handleTransaction);
     return () => {
+      if (timer !== null) window.clearTimeout(timer);
       editor.off('transaction', handleTransaction);
     };
   }, [editor, isOpen]);

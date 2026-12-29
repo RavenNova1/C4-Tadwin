@@ -87,21 +87,64 @@ function ensure_storage_ready(): void {
     }
 }
 
+function sanitize_tracks_list($rawTracks): array {
+    $allowedColors = ['default', 'sage', 'emerald', 'amber', 'sky', 'indigo', 'rose', 'teal'];
+    $defaults = [
+        ['index' => 0, 'label' => 'مسار ١', 'purpose' => 'standard', 'color' => 'default', 'isBuiltIn' => true],
+        ['index' => 1, 'label' => 'مسار ٢', 'purpose' => 'standard', 'color' => 'default', 'isBuiltIn' => true],
+        ['index' => 2, 'label' => 'مسار ٣', 'purpose' => 'standard', 'color' => 'default', 'isBuiltIn' => true],
+        ['index' => 3, 'label' => 'بصوتي للحفظ', 'purpose' => 'self_voice', 'color' => 'sage', 'isBuiltIn' => true],
+    ];
+    $byIndex = [];
+    foreach ($defaults as $def) {
+        $byIndex[$def['index']] = $def;
+    }
+    if (is_array($rawTracks)) {
+        foreach ($rawTracks as $t) {
+            if (!is_array($t)) {
+                continue;
+            }
+            $idx = isset($t['index']) && is_numeric($t['index']) ? (int) $t['index'] : -1;
+            if ($idx < 0 || $idx > 999) {
+                continue;
+            }
+            $purpose = (($t['purpose'] ?? 'standard') === 'self_voice') ? 'self_voice' : 'standard';
+            $colorRaw = strtolower(trim((string) ($t['color'] ?? '')));
+            $color = in_array($colorRaw, $allowedColors, true) ? $colorRaw : ($purpose === 'self_voice' ? 'sage' : 'default');
+            $label = mb_substr(trim((string) ($t['label'] ?? '')), 0, 48);
+            if ($label === '') {
+                $label = $byIndex[$idx]['label'] ?? ('مسار ' . ($idx + 1));
+            }
+            $byIndex[$idx] = [
+                'index' => $idx,
+                'label' => $label,
+                'purpose' => $purpose,
+                'color' => $color,
+                'isBuiltIn' => isset($byIndex[$idx]['isBuiltIn']) && $byIndex[$idx]['isBuiltIn'] === true,
+            ];
+        }
+    }
+    ksort($byIndex);
+    return array_values($byIndex);
+}
+
 function load_manifest(): array {
+    $defaultTracks = sanitize_tracks_list([]);
     if (!file_exists(QAUDIO_MANIFEST_PATH)) {
-        return ['version' => 1, 'updatedAt' => gmdate('c'), 'items' => []];
+        return ['version' => 2, 'updatedAt' => gmdate('c'), 'tracks' => $defaultTracks, 'items' => []];
     }
     $raw = @file_get_contents(QAUDIO_MANIFEST_PATH);
     if ($raw === false || trim($raw) === '') {
-        return ['version' => 1, 'updatedAt' => gmdate('c'), 'items' => []];
+        return ['version' => 2, 'updatedAt' => gmdate('c'), 'tracks' => $defaultTracks, 'items' => []];
     }
     $decoded = json_decode($raw, true);
     if (!is_array($decoded) || !isset($decoded['items']) || !is_array($decoded['items'])) {
-        return ['version' => 1, 'updatedAt' => gmdate('c'), 'items' => []];
+        return ['version' => 2, 'updatedAt' => gmdate('c'), 'tracks' => $defaultTracks, 'items' => []];
     }
     return [
-        'version' => 1,
+        'version' => 2,
         'updatedAt' => (string) ($decoded['updatedAt'] ?? gmdate('c')),
+        'tracks' => sanitize_tracks_list($decoded['tracks'] ?? []),
         'items' => array_values($decoded['items']),
     ];
 }
@@ -121,7 +164,8 @@ function save_manifest_atomic(array $manifest): void {
         return strcmp((string) ($b['uploadedAt'] ?? ''), (string) ($a['uploadedAt'] ?? ''));
     });
 
-    $manifest['version'] = 1;
+    $manifest['version'] = 2;
+    $manifest['tracks'] = sanitize_tracks_list($manifest['tracks'] ?? []);
     $manifest['updatedAt'] = gmdate('c');
     $json = json_encode($manifest, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT);
     if ($json === false) {
@@ -191,8 +235,9 @@ if ($action === 'ping') {
     send_json(200, [
         'ok' => true,
         'service' => 'aljami-qaudio',
-        'version' => 1,
+        'version' => 2,
         'count' => count($manifest['items']),
+        'tracks' => $manifest['tracks'],
         'updatedAt' => $manifest['updatedAt'],
     ]);
 }
@@ -201,10 +246,32 @@ if ($action === 'list') {
     $manifest = load_manifest();
     send_json(200, [
         'ok' => true,
-        'version' => 1,
+        'version' => 2,
         'updatedAt' => $manifest['updatedAt'],
         'count' => count($manifest['items']),
+        'tracks' => $manifest['tracks'],
         'items' => $manifest['items'],
+    ]);
+}
+
+if ($action === 'save_tracks') {
+    if ($method !== 'POST') {
+        send_json(405, ['ok' => false, 'error' => 'Method not allowed']);
+    }
+    $bodyRaw = file_get_contents('php://input');
+    $body = is_string($bodyRaw) ? json_decode($bodyRaw, true) : null;
+    if (!is_array($body) || !isset($body['tracks']) || !is_array($body['tracks'])) {
+        send_json(400, ['ok' => false, 'error' => 'Missing tracks array']);
+    }
+    $savedTracks = with_manifest_lock(static function () use ($body): array {
+        $manifest = load_manifest();
+        $manifest['tracks'] = sanitize_tracks_list($body['tracks']);
+        save_manifest_atomic($manifest);
+        return $manifest['tracks'];
+    });
+    send_json(200, [
+        'ok' => true,
+        'tracks' => $savedTracks,
     ]);
 }
 
@@ -338,6 +405,19 @@ if ($action === 'upload') {
     $rawStyle = strtolower(trim((string) ($meta['recitationStyle'] ?? '')));
     $recitationStyle = in_array($rawStyle, ['murattal', 'mujawwad', 'gold'], true) ? $rawStyle : '';
 
+    $trackIndex = max(0, min(999, (int) ($meta['trackIndex'] ?? 0)));
+    $rawPurpose = strtolower(trim((string) ($meta['trackPurpose'] ?? '')));
+    $trackPurpose = ($rawPurpose === 'self_voice') ? 'self_voice' : 'standard';
+    $trackLabel = mb_substr(trim((string) ($meta['trackLabel'] ?? '')), 0, 48);
+    if ($trackLabel === '') {
+        $trackLabel = ($trackPurpose === 'self_voice') ? 'بصوتي للحفظ' : ('مسار ' . ($trackIndex + 1));
+    }
+    $allowedTrackColors = ['default', 'sage', 'emerald', 'amber', 'sky', 'indigo', 'rose', 'teal'];
+    $rawTrackColor = strtolower(trim((string) ($meta['trackColor'] ?? '')));
+    $trackColor = in_array($rawTrackColor, $allowedTrackColors, true)
+        ? $rawTrackColor
+        : ($trackPurpose === 'self_voice' ? 'sage' : 'default');
+
     $entry = [
         'id' => $id,
         'kind' => $kind,
@@ -349,7 +429,10 @@ if ($action === 'upload') {
         'reciter' => mb_substr(trim((string) ($meta['reciter'] ?? 'قارئ غير محدد')), 0, 120),
         'title' => mb_substr(trim((string) ($meta['title'] ?? '')), 0, 200),
         'note' => mb_substr(trim((string) ($meta['note'] ?? '')), 0, 500),
-        'trackIndex' => max(0, min(2, (int) ($meta['trackIndex'] ?? 0))),
+        'trackIndex' => $trackIndex,
+        'trackLabel' => $trackLabel,
+        'trackPurpose' => $trackPurpose,
+        'trackColor' => $trackColor,
         'hifzStatus' => (string) ($meta['hifzStatus'] ?? 'memorizing'),
         'recitationStyle' => $recitationStyle,
         'color' => (string) ($meta['color'] ?? 'emerald'),
@@ -365,8 +448,28 @@ if ($action === 'upload') {
         $entry['segmentsSummary'] = array_slice($meta['segmentsSummary'], 0, 50);
     }
 
-    with_manifest_lock(static function () use ($entry, $id, $destName): void {
+    with_manifest_lock(static function () use ($entry, $id, $destName, $trackIndex, $trackLabel, $trackPurpose, $trackColor): void {
         $manifest = load_manifest();
+        // Auto-register any new custom track into manifest.tracks so Android discovers it immediately
+        $hasTrack = false;
+        foreach ($manifest['tracks'] as $ti => $tr) {
+            if ((int) ($tr['index'] ?? -1) === $trackIndex) {
+                $hasTrack = true;
+                $manifest['tracks'][$ti]['label'] = $trackLabel;
+                $manifest['tracks'][$ti]['purpose'] = $trackPurpose;
+                $manifest['tracks'][$ti]['color'] = $trackColor;
+                break;
+            }
+        }
+        if (!$hasTrack) {
+            $manifest['tracks'][] = [
+                'index' => $trackIndex,
+                'label' => $trackLabel,
+                'purpose' => $trackPurpose,
+                'color' => $trackColor,
+                'isBuiltIn' => false,
+            ];
+        }
         $nextItems = [];
         foreach ($manifest['items'] as $existing) {
             if (($existing['id'] ?? '') === $id) {

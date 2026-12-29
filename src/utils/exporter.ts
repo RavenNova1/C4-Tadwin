@@ -13,6 +13,18 @@ import {
   sliceSectionNodes,
 } from './sectionTransclusionHelpers';
 import { isSuperBoldParagraph } from './editorHelpers';
+import { buildYouTubeUrlWithTimestamp } from './timestampHelpers';
+import {
+  formatEdgeBookmarkExportTag,
+  renderEdgeBookmarkHtmlBadge,
+  renderLocalMediaMarkersHtml,
+  renderLocalMediaMarkersMarkdown,
+  renderLocalMediaMarkersPlainText,
+  renderMediaCommentsHtml,
+  renderMediaCommentsMarkdown,
+  renderMediaCommentsPlainText,
+} from './exportMediaHelpers';
+import { normalizeSubPaperItems } from './subPaperDeckHelpers';
 
 function escapeHtml(str: string): string {
   if (!str) return '';
@@ -188,7 +200,7 @@ function renderRoadmapHtml(chapters: ExportChapter[], prefix = ''): string {
             <a href="#${prefix}chap-${c.id}" style="color: ${c.kind === 'toggle' ? '#075985' : '#92400E'}; text-decoration: none; font-weight: 600; font-size: 0.95em; display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;">
               <span style="line-height: 1.3;">${c.kind === 'toggle' ? '▾' : '•'}</span>
               <span style="line-height: 1.5;">${escapeHtml(c.title)}</span>
-              ${c.kind === 'toggle' ? `<span class="pdf-badge" style="font-size: 0.75em; background: #F0F9FF; color: #0369A1; border: 1px solid #BAE6FD; padding: 1px 7px; border-radius: 6px; display: inline-block; line-height: 1.35; vertical-align: middle;">قائمة مطوية</span>` : ''}
+              ${c.kind === 'toggle' ? `<span class="pdf-badge" style="font-size: 0.72em; color: #78716C; background: transparent; border: 1px solid #E7E5E4; padding: 0 6px; border-radius: 5px; display: inline-block; line-height: 1.4; vertical-align: middle; white-space: nowrap;">مطوية</span>` : ''}
             </a>
           </li>
         `
@@ -274,7 +286,9 @@ export function masalaToPlainText(
       return ` «${node.attrs?.title || 'مسألة'}» `;
     }
     if (node.type === 'mediaTimestamp') {
-      return ` [${node.attrs?.label || '00:00'}] `;
+      const lbl = node.attrs?.label || '00:00';
+      const mt = node.attrs?.mediaTitle ? ` · ${node.attrs.mediaTitle}` : '';
+      return ` [${lbl}${mt}] `;
     }
     if (node.type === 'dateChip') {
       return ` ${node.attrs?.label || node.attrs?.isoDate || ''} `;
@@ -378,21 +392,27 @@ export function masalaToPlainText(
       res += `\n[صورة توثيقية] ${caption || node.attrs?.alt || node.attrs?.src || ''}\n`;
     } else if (node.type === 'audioBlock') {
       const title = node.attrs?.title || node.attrs?.filename || 'تسجيل صوتي';
-      res += `\n[ملف صوتي] ${title}${node.attrs?.source ? ` — ${node.attrs.source}` : ''}\n`;
+      const mk = renderLocalMediaMarkersPlainText(node.attrs);
+      res += `\n[ملف صوتي] ${title}${node.attrs?.source ? ` — ${node.attrs.source}` : ''}${mk ? `\n${mk}` : ''}\n`;
     } else if (node.type === 'videoBlock') {
       const title = node.attrs?.title || node.attrs?.filename || 'مقطع فيديو';
-      res += `\n[فيديو محلي] ${title}${node.attrs?.source ? ` — ${node.attrs.source}` : ''}\n`;
+      const mk = renderLocalMediaMarkersPlainText(node.attrs);
+      res += `\n[فيديو محلي] ${title}${node.attrs?.source ? ` — ${node.attrs.source}` : ''}${mk ? `\n${mk}` : ''}\n`;
     } else if (node.type === 'embedBlock') {
       const title = node.attrs?.title || 'محتوى مضمّن';
       const url = node.attrs?.url || '';
       const caption = typeof node.attrs?.caption === 'string' ? node.attrs.caption.trim() : '';
-      res += `\n[تضمين] ${title}${url ? ` — ${url}` : ''}${caption ? `\n(${caption})` : ''}\n`;
+      const bmTag = formatEdgeBookmarkExportTag(node.attrs?.edgeBookmark);
+      const comments = renderMediaCommentsPlainText(node.attrs?.bookmarks);
+      res += `\n[تضمين]${bmTag ? ` [${bmTag}]` : ''} ${title}${url ? ` — ${url}` : ''}${caption ? `\n(${caption})` : ''}${comments ? `\n${comments}` : ''}\n`;
     } else if (node.type === 'bookmarkBlock') {
       const title = node.attrs?.title || node.attrs?.url || 'بطاقة مرجعية';
       const url = node.attrs?.url || '';
       const desc = typeof node.attrs?.description === 'string' ? node.attrs.description.trim() : '';
       const caption = typeof node.attrs?.caption === 'string' ? node.attrs.caption.trim() : '';
-      res += `\n[بطاقة مرجعية] ${title}${url ? ` — ${url}` : ''}${desc ? `\n${desc}` : ''}${caption ? `\n(${caption})` : ''}\n`;
+      const bmTag = formatEdgeBookmarkExportTag(node.attrs?.edgeBookmark);
+      const comments = renderMediaCommentsPlainText(node.attrs?.bookmarks);
+      res += `\n[بطاقة مرجعية]${bmTag ? ` [${bmTag}]` : ''} ${title}${url ? ` — ${url}` : ''}${desc ? `\n${desc}` : ''}${caption ? `\n(${caption})` : ''}${comments ? `\n${comments}` : ''}\n`;
     } else if (
       node.type === 'linkMention' ||
       node.type === 'masalaLink' ||
@@ -424,6 +444,17 @@ export function masalaToPlainText(
         }
       }
       res += `\n[قسم مضمّن: ${header}]\n`;
+    } else if (node.type === 'subPaperDeck') {
+      const deckTitle = typeof node.attrs?.title === 'string' ? node.attrs.title.trim() : '';
+      const bmTag = formatEdgeBookmarkExportTag(node.attrs?.edgeBookmark);
+      const items = normalizeSubPaperItems(node.attrs?.items);
+      if (deckTitle || bmTag) {
+        res += `\n[بطاقات صفحات فرعية${bmTag ? ` · ${bmTag}` : ''}]${deckTitle ? ` ${deckTitle}` : ''}\n`;
+      }
+      for (const it of items) {
+        const body = it.content ? extractText(it.content, listDepth).trim() : '';
+        res += `\n--- (${it.title}) ---\n${body}\n`;
+      }
     } else if (node.content && Array.isArray(node.content)) {
       res += node.content.map((c: any) => extractText(c, listDepth)).join('');
     }
@@ -472,6 +503,8 @@ function nodeToMd(node: any, state: MdRenderState, toggleDepth = 0): string {
       for (const mark of node.marks) {
         if (mark.type === 'bold' || mark.type === 'superBold') text = `**${text}**`;
         if (mark.type === 'italic') text = `*${text}*`;
+        if (mark.type === 'underline') text = `<u>${text}</u>`;
+        if (mark.type === 'highlight') text = `==${text}==`;
         if (mark.type === 'strike') text = `~~${text}~~`;
         if (mark.type === 'code') text = `\`${text}\``;
         if (mark.type === 'link' && mark.attrs?.href) text = `[${text}](${mark.attrs.href})`;
@@ -480,11 +513,35 @@ function nodeToMd(node: any, state: MdRenderState, toggleDepth = 0): string {
     return text;
   }
 
+  const skipEagerMdInner = new Set([
+    'footnote',
+    'bulletList',
+    'orderedList',
+    'table',
+    'toggle',
+    'toggleBlock',
+    'horizontalRule',
+    'divider',
+    'image',
+    'audioBlock',
+    'videoBlock',
+    'embedBlock',
+    'bookmarkBlock',
+    'externalFile',
+    'linkMention',
+    'masalaLink',
+    'sectionTransclusion',
+    'subPaperDeck',
+    'mediaTimestamp',
+    'dateChip',
+    'quranVerse',
+  ]);
   const nextDepth =
     node.type === 'toggle' || node.type === 'toggleBlock' ? toggleDepth + 1 : toggleDepth;
-  const inner = node.content
-    ? node.content.map((c: any) => nodeToMd(c, state, nextDepth)).join('')
-    : '';
+  const inner =
+    !skipEagerMdInner.has(node.type) && Array.isArray(node.content)
+      ? node.content.map((c: any) => nodeToMd(c, state, nextDepth)).join('')
+      : '';
 
   switch (node.type) {
     case 'footnote': {
@@ -630,34 +687,44 @@ function nodeToMd(node: any, state: MdRenderState, toggleDepth = 0): string {
       const title = node.attrs?.title || node.attrs?.filename || 'تسجيل صوتي (MP3)';
       const src = node.attrs?.src || '';
       const source = typeof node.attrs?.source === 'string' ? node.attrs.source.trim() : '';
-      return source
-        ? `\n> 🔊 **ملف صوتي:** [${title}](${src})\n> *${source}*\n\n`
-        : `\n> 🔊 **ملف صوتي:** [${title}](${src})\n\n`;
+      const mk = renderLocalMediaMarkersMarkdown(node.attrs, '> ');
+      const parts = [`> 🔊 **ملف صوتي:** [${title}](${src})`];
+      if (source) parts.push(`> *${source}*`);
+      if (mk) parts.push(mk);
+      return `\n${parts.join('\n')}\n\n`;
     }
     case 'videoBlock': {
       const title = node.attrs?.title || node.attrs?.filename || 'مقطع فيديو (MP4)';
       const src = node.attrs?.src || '';
       const source = typeof node.attrs?.source === 'string' ? node.attrs.source.trim() : '';
-      return source
-        ? `\n> 🎬 **فيديو محلي:** [${title}](${src})\n> *${source}*\n\n`
-        : `\n> 🎬 **فيديو محلي:** [${title}](${src})\n\n`;
+      const mk = renderLocalMediaMarkersMarkdown(node.attrs, '> ');
+      const parts = [`> 🎬 **فيديو محلي:** [${title}](${src})`];
+      if (source) parts.push(`> *${source}*`);
+      if (mk) parts.push(mk);
+      return `\n${parts.join('\n')}\n\n`;
     }
     case 'embedBlock': {
       const title = node.attrs?.title || 'محتوى مضمّن';
-      const url = node.attrs?.url || '';
+      const url = String(node.attrs?.url || '');
       const caption = typeof node.attrs?.caption === 'string' ? node.attrs.caption.trim() : '';
-      return caption
-        ? `\n> 📺 **تضمين:** [${title}](${url})\n> *${caption}*\n\n`
-        : `\n> 📺 **تضمين:** [${title}](${url})\n\n`;
+      const bmTag = formatEdgeBookmarkExportTag(node.attrs?.edgeBookmark);
+      const comments = renderMediaCommentsMarkdown(node.attrs?.bookmarks, url, '> ');
+      const parts = [`> 📺 **تضمين:** [${title}](${url})${bmTag ? ` — \`${bmTag}\`` : ''}`];
+      if (caption) parts.push(`> *${caption}*`);
+      if (comments) parts.push(comments);
+      return `\n${parts.join('\n')}\n\n`;
     }
     case 'bookmarkBlock': {
       const title = node.attrs?.title || node.attrs?.url || 'بطاقة مرجعية';
-      const url = node.attrs?.url || '';
+      const url = String(node.attrs?.url || '');
       const desc = typeof node.attrs?.description === 'string' ? node.attrs.description.trim() : '';
       const caption = typeof node.attrs?.caption === 'string' ? node.attrs.caption.trim() : '';
-      const parts = [`> 🔖 **بطاقة مرجعية:** [${title}](${url})`];
+      const bmTag = formatEdgeBookmarkExportTag(node.attrs?.edgeBookmark);
+      const comments = renderMediaCommentsMarkdown(node.attrs?.bookmarks, url, '> ');
+      const parts = [`> 🔖 **بطاقة مرجعية:** [${title}](${url})${bmTag ? ` — \`${bmTag}\`` : ''}`];
       if (desc) parts.push(`> ${desc}`);
       if (caption) parts.push(`> *${caption}*`);
+      if (comments) parts.push(comments);
       return `\n${parts.join('\n')}\n\n`;
     }
     case 'externalFile': {
@@ -706,9 +773,33 @@ function nodeToMd(node: any, state: MdRenderState, toggleDepth = 0): string {
       }
       return `\n![[${refLabel}]]\n\n`;
     }
+    case 'subPaperDeck': {
+      const deckTitle = typeof node.attrs?.title === 'string' ? node.attrs.title.trim() : '';
+      const bmTag = formatEdgeBookmarkExportTag(node.attrs?.edgeBookmark);
+      const items = normalizeSubPaperItems(node.attrs?.items);
+      const parts: string[] = [];
+      if (deckTitle || bmTag) {
+        parts.push(`### ${deckTitle || 'صفحات فرعية'}${bmTag ? ` — \`${bmTag}\`` : ''}`);
+      }
+      for (const it of items) {
+        const bodyMd = it.content?.content
+          ? it.content.content
+              .map((c: any) => nodeToMd(c, state, toggleDepth))
+              .join('')
+              .trim()
+          : '';
+        parts.push(`#### ${it.title}\n\n${bodyMd || ''}`);
+      }
+      return `\n${parts.join('\n\n')}\n\n`;
+    }
     case 'mediaTimestamp': {
       const label = node.attrs?.label || '00:00';
-      return `[${label}]`;
+      const mediaTitle = typeof node.attrs?.mediaTitle === 'string' ? node.attrs.mediaTitle.trim() : '';
+      const mediaSrc = typeof node.attrs?.mediaSrc === 'string' ? node.attrs.mediaSrc : '';
+      const sec = typeof node.attrs?.seconds === 'number' ? node.attrs.seconds : 0;
+      const ytUrl = mediaSrc ? buildYouTubeUrlWithTimestamp(mediaSrc, sec) : null;
+      const display = mediaTitle ? `⏱ ${label} · ${mediaTitle}` : `⏱ ${label}`;
+      return ytUrl ? `[${display}](${ytUrl})` : `[${display}]`;
     }
     case 'dateChip': {
       const label = node.attrs?.label || node.attrs?.isoDate || '';
@@ -764,6 +855,7 @@ export interface SingleExportOptions {
   folderName?: string | null;
   showBismillahHeader?: boolean;
   authorName?: string;
+  masailMap?: Map<string, Masala>;
 }
 
 export function masalaToMarkdown(masala: Masala, options: SingleExportOptions = {}): string {
@@ -782,6 +874,7 @@ export function masalaToMarkdown(masala: Masala, options: SingleExportOptions = 
     if (options.folderName) md += `folder: "${escapeYamlStr(options.folderName)}"\n`;
     if (yamlTags) md += `tags: [${yamlTags}]\n`;
     md += `word_count: ${words}\n`;
+    if (masala.isFinished) md += `finished: true\n`;
     md += `updated: "${masala.updatedAt}"\n`;
     md += `source: "جامع المسائل"\n`;
     md += `---\n\n`;
@@ -810,6 +903,8 @@ export function masalaToMarkdown(masala: Masala, options: SingleExportOptions = 
     chapterQueues: buildChapterQueues(chapters),
     prefix: '',
     toggleCounter: 0,
+    masailMap: options.masailMap,
+    transclusionStack: [makeTransclusionCycleKey(masala.id, '')],
   };
 
   if (masala.content && masala.content.content) {
@@ -911,7 +1006,31 @@ function nodeToHtml(node: any, state: HtmlRenderState): string {
     return t;
   }
 
-  const inner = node.content ? node.content.map((c: any) => nodeToHtml(c, state)).join('') : '';
+  const skipEagerHtmlInner = new Set([
+    'footnote',
+    'table',
+    'toggle',
+    'toggleBlock',
+    'horizontalRule',
+    'divider',
+    'image',
+    'audioBlock',
+    'videoBlock',
+    'embedBlock',
+    'bookmarkBlock',
+    'externalFile',
+    'linkMention',
+    'masalaLink',
+    'sectionTransclusion',
+    'subPaperDeck',
+    'mediaTimestamp',
+    'dateChip',
+    'quranVerse',
+  ]);
+  const inner =
+    !skipEagerHtmlInner.has(node.type) && Array.isArray(node.content)
+      ? node.content.map((c: any) => nodeToHtml(c, state)).join('')
+      : '';
 
   switch (node.type) {
     case 'footnote': {
@@ -919,7 +1038,7 @@ function nodeToHtml(node: any, state: HtmlRenderState): string {
       const fnId = node.attrs?.id || `fn_${num}`;
       const note = node.attrs?.note || '';
       state.footnotes.push({ id: fnId, number: num, note });
-      return `<a href="#${state.prefix}fn-${fnId}" id="${state.prefix}fnref-${fnId}" class="footnote-ref pdf-badge" title="حاشية [${num}]: ${escapeHtml(note || 'بدون توثيق')}" style="color:#b45309; text-decoration:none; font-weight:bold; font-size:0.75em; vertical-align:middle; display:inline-block; line-height:1.25; margin:0 2px; padding:1px 5px; background:#fef3c7; border-radius:4px; border:1px solid #fde68a; font-family:monospace;">[${num}]</a>`;
+      return `<a href="#${state.prefix}fn-${fnId}" id="${state.prefix}fnref-${fnId}" class="footnote-ref pdf-badge" title="حاشية [${num}]: ${escapeHtml(note || 'بدون توثيق')}" style="color:#b45309; text-decoration:none; font-weight:bold; font-size:0.75em; vertical-align:middle; display:inline-block; line-height:1.25; margin:0 2px; padding:1px 5px; background:#fef3c7; border-radius:4px; border:1px solid #fde68a; font-family:monospace; scroll-margin-top:120px;">[${num}]</a>`;
     }
     case 'heading': {
       const text = (node.content || []).map((c: any) => c.text || '').join('').trim();
@@ -929,7 +1048,8 @@ function nodeToHtml(node: any, state: HtmlRenderState): string {
       const safeAlign = sanitizeCssValue(node.attrs?.textAlign, /^(left|right|center|justify|start|end)$/i);
       const alignCss = safeAlign ? `text-align:${safeAlign};` : '';
       const dirAttr = node.attrs?.dir ? ` dir="${escapeHtml(node.attrs.dir)}"` : '';
-      return `<h${lvl}${idAttr}${dirAttr} style="margin-top:1.5em;margin-bottom:0.5em;font-weight:bold;color:#111827;scroll-margin-top:72px;${alignCss}">${inner}</h${lvl}>`;
+      const bmBadge = renderEdgeBookmarkHtmlBadge(node.attrs?.edgeBookmark, escapeHtml);
+      return `<h${lvl}${idAttr}${dirAttr} style="margin-top:1.5em;margin-bottom:0.5em;font-weight:bold;color:#111827;scroll-margin-top:72px;${alignCss}">${inner}${bmBadge}</h${lvl}>`;
     }
     case 'paragraph': {
       const text = (node.content || []).map((c: any) => c.text || '').join('').trim();
@@ -939,7 +1059,8 @@ function nodeToHtml(node: any, state: HtmlRenderState): string {
       const alignCss = safeAlign ? `text-align:${safeAlign};` : '';
       const dirAttr = node.attrs?.dir ? ` dir="${escapeHtml(node.attrs.dir)}"` : '';
       const marginCss = state.inSuperBoldGroup ? 'margin-top:0;margin-bottom:0.32em;' : 'margin-bottom:1em;';
-      return `<p${idAttr}${dirAttr} style="${marginCss}line-height:1.8;scroll-margin-top:72px;${alignCss}">${inner || '<br>'}</p>`;
+      const bmBadge = renderEdgeBookmarkHtmlBadge(node.attrs?.edgeBookmark, escapeHtml);
+      return `<p${idAttr}${dirAttr} style="${marginCss}line-height:1.8;scroll-margin-top:72px;${alignCss}">${inner || '<br>'}${bmBadge}</p>`;
     }
     case 'bulletList':
       return `<ul style="list-style-type:disc;padding-right:24px;margin-bottom:1em;">${inner}</ul>`;
@@ -1012,12 +1133,12 @@ function nodeToHtml(node: any, state: HtmlRenderState): string {
       const bodyNodes = extractToggleBodyNodes(node);
       const renderedBodyHtml = renderHtmlBlockList(bodyNodes, state);
       return `
-        <details${idAttr} style="margin:0.85em 0;background:#FFFDF9;border:1px solid #FDE68A;border-right:4px solid #D97706;border-radius:8px;overflow:hidden;scroll-margin-top:24px;" open>
-          <summary style="font-weight:700;cursor:pointer;color:#78350F;background:#FEF3C7;padding:8px 14px;list-style:none;display:flex;align-items:center;gap:8px;">
-            <span>▾</span>
-            <span>${renderedTitleHtml}</span>
+        <details${idAttr} class="scholarly-toggle-export" style="margin:0.35em 0;background:transparent;border:0;scroll-margin-top:76px;" open>
+          <summary class="scholarly-toggle-summary" style="font-weight:700;cursor:pointer;color:inherit;background:transparent;padding:3px 4px;list-style:none;display:flex;align-items:baseline;gap:7px;">
+            <span class="toggle-arrow" aria-hidden="true" style="display:inline-block;font-size:0.8em;color:#8E7B64;transition:transform 140ms ease;flex-shrink:0;">▾</span>
+            <span class="toggle-title-text" style="min-width:0;flex:1;">${renderedTitleHtml}</span>
           </summary>
-          <div style="padding:12px 18px 8px;border-top:1px solid #FDE68A;">${renderedBodyHtml}</div>
+          <div class="scholarly-toggle-body" style="margin:2px 9px 6px 0;padding:2px 14px 2px 0;border-right:1.5px solid #DFD2BC;">${renderedBodyHtml}</div>
         </details>
       `;
     }
@@ -1037,18 +1158,20 @@ function nodeToHtml(node: any, state: HtmlRenderState): string {
     case 'audioBlock': {
       const title = escapeHtml(node.attrs?.title || node.attrs?.filename || 'تسجيل صوتي (MP3)');
       const source = typeof node.attrs?.source === 'string' ? node.attrs.source.trim() : '';
-      return `<div style="margin:1.1em 0;padding:10px 14px;background:#FAF9F5;border:1px solid #E7E5E4;border-radius:8px;font-size:0.92em;color:#44403C;"><div>🔊 <strong>ملف صوتي مرفق:</strong> ${title}</div>${
+      const markersHtml = renderLocalMediaMarkersHtml(node.attrs, escapeHtml);
+      return `<div style="margin:1.1em 0;padding:10px 14px;background:#FBF6EC;border:1px solid #DFD2BC;border-right:3px solid #8A4A1F;border-radius:10px;font-size:0.92em;color:#2E241B;page-break-inside:avoid;"><div>🔊 <strong>ملف صوتي مرفق:</strong> ${title}</div>${markersHtml}${
         source
-          ? `<div style="margin-top:5px;padding-top:5px;border-top:1px solid #E7E5E4;font-size:0.82em;color:#78716C;">${escapeHtml(source)}</div>`
+          ? `<div style="margin-top:6px;padding-top:5px;border-top:1px solid #E5D9C4;font-size:0.82em;color:#6B5946;">${escapeHtml(source)}</div>`
           : ''
       }</div>`;
     }
     case 'videoBlock': {
       const title = escapeHtml(node.attrs?.title || node.attrs?.filename || 'مقطع فيديو (MP4)');
       const source = typeof node.attrs?.source === 'string' ? node.attrs.source.trim() : '';
-      return `<div style="margin:1.1em 0;padding:10px 14px;background:#FAF9F5;border:1px solid #E7E5E4;border-radius:8px;font-size:0.92em;color:#44403C;"><div>🎬 <strong>مقطع فيديو مرفق:</strong> ${title}</div>${
+      const markersHtml = renderLocalMediaMarkersHtml(node.attrs, escapeHtml);
+      return `<div style="margin:1.1em 0;padding:10px 14px;background:#FBF6EC;border:1px solid #DFD2BC;border-right:3px solid #8A4A1F;border-radius:10px;font-size:0.92em;color:#2E241B;page-break-inside:avoid;"><div>🎬 <strong>مقطع فيديو مرفق:</strong> ${title}</div>${markersHtml}${
         source
-          ? `<div style="margin-top:5px;padding-top:5px;border-top:1px solid #E7E5E4;font-size:0.82em;color:#78716C;">${escapeHtml(source)}</div>`
+          ? `<div style="margin-top:6px;padding-top:5px;border-top:1px solid #E5D9C4;font-size:0.82em;color:#6B5946;">${escapeHtml(source)}</div>`
           : ''
       }</div>`;
     }
@@ -1058,13 +1181,20 @@ function nodeToHtml(node: any, state: HtmlRenderState): string {
       const urlHref = sanitizeSafeExportUrl(rawUrl);
       const urlText = escapeHtml(rawUrl);
       const caption = typeof node.attrs?.caption === 'string' ? node.attrs.caption.trim() : '';
-      return `<div style="margin:1.2em 0;padding:12px 16px;background:#FAF9F5;border:1px solid #E7E5E4;border-right:4px solid #B45309;border-radius:10px;font-size:0.92em;color:#292524;"><div>📺 <strong>تضمين:</strong> <a href="${urlHref}" target="_blank" rel="noopener noreferrer" style="color:#92400E;text-decoration:underline;">${title}</a></div>${
-        urlText ? `<div dir="ltr" style="margin-top:4px;font-size:0.78em;color:#78716C;font-family:monospace;word-break:break-all;">${urlText}</div>` : ''
+      const commentsHtml = renderMediaCommentsHtml(
+        node.attrs?.bookmarks,
+        rawUrl,
+        escapeHtml,
+        (u) => sanitizeSafeExportUrl(u)
+      );
+      const bmBadge = renderEdgeBookmarkHtmlBadge(node.attrs?.edgeBookmark, escapeHtml);
+      return `<div class="media-card-export" style="margin:1.2em 0;padding:12px 16px;background:#FBF6EC;border:1px solid #DFD2BC;border-right:3px solid #8A4A1F;border-radius:12px;font-size:0.92em;color:#2E241B;"><div>📺 <strong>تضمين:</strong> <a href="${urlHref}" target="_blank" rel="noopener noreferrer" style="color:#7A4416;text-decoration:underline;">${title}</a>${bmBadge}</div>${
+        urlText ? `<div dir="ltr" style="margin-top:4px;font-size:0.78em;color:#7A6854;font-family:monospace;word-break:break-all;">${urlText}</div>` : ''
       }${
         caption
-          ? `<div style="margin-top:6px;padding-top:6px;border-top:1px solid #E7E5E4;font-size:0.82em;color:#78716C;">${escapeHtml(caption)}</div>`
+          ? `<div style="margin-top:6px;padding-top:6px;border-top:1px solid #E5D9C4;font-size:0.82em;color:#6B5946;">${escapeHtml(caption)}</div>`
           : ''
-      }</div>`;
+      }${commentsHtml}</div>`;
     }
     case 'bookmarkBlock': {
       const title = escapeHtml(node.attrs?.title || node.attrs?.url || 'بطاقة مرجعية');
@@ -1073,15 +1203,22 @@ function nodeToHtml(node: any, state: HtmlRenderState): string {
       const urlText = escapeHtml(rawUrl);
       const desc = typeof node.attrs?.description === 'string' ? node.attrs.description.trim() : '';
       const caption = typeof node.attrs?.caption === 'string' ? node.attrs.caption.trim() : '';
-      return `<div style="margin:1.2em 0;padding:12px 16px;background:#FFFFFF;border:1px solid #E5E7EB;border-right:4px solid #047857;border-radius:10px;font-size:0.92em;color:#1F2937;"><div>🔖 <strong><a href="${urlHref}" target="_blank" rel="noopener noreferrer" style="color:#0F172A;text-decoration:none;">${title}</a></strong></div>${
-        desc ? `<div style="margin-top:4px;font-size:0.86em;color:#4B5563;">${escapeHtml(desc)}</div>` : ''
+      const commentsHtml = renderMediaCommentsHtml(
+        node.attrs?.bookmarks,
+        rawUrl,
+        escapeHtml,
+        (u) => sanitizeSafeExportUrl(u)
+      );
+      const bmBadge = renderEdgeBookmarkHtmlBadge(node.attrs?.edgeBookmark, escapeHtml);
+      return `<div class="media-card-export" style="margin:1.2em 0;padding:12px 16px;background:#FBF6EC;border:1px solid #DFD2BC;border-right:3px solid #8A4A1F;border-radius:12px;font-size:0.92em;color:#2E241B;"><div>🔖 <strong><a href="${urlHref}" target="_blank" rel="noopener noreferrer" style="color:#2E241B;text-decoration:none;">${title}</a></strong>${bmBadge}</div>${
+        desc ? `<div style="margin-top:4px;font-size:0.86em;color:#6B5946;">${escapeHtml(desc)}</div>` : ''
       }${
-        urlText ? `<div dir="ltr" style="margin-top:5px;font-size:0.76em;color:#6B7280;font-family:monospace;word-break:break-all;">${urlText}</div>` : ''
+        urlText ? `<div dir="ltr" style="margin-top:5px;font-size:0.76em;color:#8E7B64;font-family:monospace;word-break:break-all;">${urlText}</div>` : ''
       }${
         caption
-          ? `<div style="margin-top:6px;padding-top:6px;border-top:1px solid #F3F4F6;font-size:0.82em;color:#78716C;">${escapeHtml(caption)}</div>`
+          ? `<div style="margin-top:6px;padding-top:6px;border-top:1px solid #E5D9C4;font-size:0.82em;color:#6B5946;">${escapeHtml(caption)}</div>`
           : ''
-      }</div>`;
+      }${commentsHtml}</div>`;
     }
     case 'externalFile': {
       const title = escapeHtml(node.attrs?.displayName || node.attrs?.fileName || 'ملف خارجي');
@@ -1125,9 +1262,45 @@ function nodeToHtml(node: any, state: HtmlRenderState): string {
         : escapeHtml(mTitle);
       return `<div class="transclusion-export" style="margin:14px 0;padding:12px 16px;background:#FAF9F6;border:1px solid #E7E5E4;border-right:4px solid #0F766E;border-radius:10px;page-break-inside:avoid;"><div style="font-size:0.88em;font-weight:800;color:#0F766E;margin-bottom:${innerHtml ? '8px' : '0'};">📑 ${headerLabel}</div>${innerHtml}</div>`;
     }
+    case 'subPaperDeck': {
+      const deckTitle = typeof node.attrs?.title === 'string' ? node.attrs.title.trim() : '';
+      const bmBadge = renderEdgeBookmarkHtmlBadge(node.attrs?.edgeBookmark, escapeHtml);
+      const items = normalizeSubPaperItems(node.attrs?.items);
+      const headerHtml =
+        deckTitle || bmBadge
+          ? `<div class="sub-paper-deck-head" data-keep-with-next="true" style="font-size:0.98em;font-weight:800;color:#6F3E13;padding:6px 10px;margin:6px 0 8px;border-bottom:1.5px solid #DFD2BC;">${escapeHtml(deckTitle || 'صفحات فرعية')}${bmBadge}</div>`
+          : '';
+      const itemsHtml = items
+        .map((it) => {
+          const safeColor =
+            sanitizeCssValue(it.color || '#8A4A1F', /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/) ||
+            '#8A4A1F';
+          const bodyHtml = it.content?.content
+            ? it.content.content
+                .filter((c: any) => {
+                  if (!c) return false;
+                  if (c.type === 'paragraph' && (!c.content || c.content.length === 0)) return false;
+                  return true;
+                })
+                .map((c: any) => nodeToHtml(c, state))
+                .join('')
+            : '';
+          return `<div class="sub-paper-item-export" data-accent="${safeColor}" style="margin:10px 0;padding:12px 16px;background:#FFFDF8;border:1px solid #E5D9C4;border-right:4px solid ${safeColor};border-radius:10px;page-break-inside:avoid;break-inside:avoid;"><div class="sub-paper-item-head" data-keep-with-next="true" style="font-size:0.95em;font-weight:800;color:${safeColor};padding-bottom:${bodyHtml ? '5px' : '0'};margin-bottom:${bodyHtml ? '8px' : '0'};border-bottom:${bodyHtml ? '1px dashed #EADFCB' : 'none'};">${escapeHtml(it.title)}</div>${bodyHtml ? `<div class="sub-paper-item-body">${bodyHtml}</div>` : ''}</div>`;
+        })
+        .join('');
+      return `<div class="sub-paper-deck-export" style="margin:12px 0;">${headerHtml}${itemsHtml}</div>`;
+    }
     case 'mediaTimestamp': {
       const label = escapeHtml(node.attrs?.label || '00:00');
-      return `<span dir="ltr" class="pdf-badge" style="display:inline-block;padding:0px 6px;margin:0 2px;background:#FFFBEB;border:1px solid #FDE68A;border-radius:5px;color:#B45309;font-family:monospace;font-size:0.84em;font-weight:700;line-height:1.35;vertical-align:middle;">[${label}]</span>`;
+      const mediaTitle = typeof node.attrs?.mediaTitle === 'string' ? node.attrs.mediaTitle.trim() : '';
+      const mediaSrc = typeof node.attrs?.mediaSrc === 'string' ? node.attrs.mediaSrc : '';
+      const sec = typeof node.attrs?.seconds === 'number' ? node.attrs.seconds : 0;
+      const ytUrl = mediaSrc ? buildYouTubeUrlWithTimestamp(mediaSrc, sec) : null;
+      const innerChip = `⏱ ${label}${mediaTitle ? `<span dir="rtl" style="font-family:inherit;font-size:0.88em;font-weight:600;border-right:1px solid #D4B98A;padding-right:5px;margin-right:4px;">${escapeHtml(mediaTitle)}</span>` : ''}`;
+      if (ytUrl) {
+        return `<a href="${sanitizeSafeExportUrl(ytUrl)}" target="_blank" rel="noopener noreferrer" dir="ltr" class="pdf-badge" style="display:inline-block;padding:1px 7px;margin:0 2px;background:#F5EBD6;border:1px solid #D4B98A;border-radius:6px;color:#7A4416;font-family:monospace;font-size:0.84em;font-weight:700;line-height:1.35;vertical-align:middle;text-decoration:none;">${innerChip}</a>`;
+      }
+      return `<span dir="ltr" class="pdf-badge" style="display:inline-block;padding:1px 7px;margin:0 2px;background:#F5EBD6;border:1px solid #D4B98A;border-radius:6px;color:#7A4416;font-family:monospace;font-size:0.84em;font-weight:700;line-height:1.35;vertical-align:middle;">${innerChip}</span>`;
     }
     case 'dateChip': {
       const label = escapeHtml(node.attrs?.label || node.attrs?.isoDate || '');
@@ -1164,6 +1337,8 @@ export function masalaToPrintableHtml(
     chapterQueues: buildChapterQueues(chapters),
     prefix: '',
     toggleCounter: 0,
+    masailMap: options.masailMap,
+    transclusionStack: [makeTransclusionCycleKey(masala.id, '')],
   };
 
   let bodyHtml = '';

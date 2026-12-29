@@ -152,3 +152,13 @@ test('pruneRecordKeys drops closed-tab entries and computeDynamicWindowTitle for
   assert.equal(releaseQuranDatasetCache(), false);
   assert.equal(getCachedQuranDataset(), null);
 });
+
+test('toMasalaSummary preserves isFinished when true and omits when false', () => {
+  const finished = makeMasala('done1');
+  finished.isFinished = true;
+  assert.equal(toMasalaSummary(finished).isFinished, true);
+
+  const active = makeMasala('act1');
+  active.isFinished = false;
+  assert.equal(toMasalaSummary(active).isFinished, undefined);
+});

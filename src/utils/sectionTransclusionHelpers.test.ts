@@ -307,4 +307,96 @@ describe('Obsidian-Style Section Transclusion & Wiki # Triggers', () => {
     assert.equal(byContentMatches[0].masalaId, 'm_other_2');
     assert.equal(byContentMatches[0].matchReason, 'exact_content');
   });
+
+  it('indexes video cards, legacy & rich TipTap timestamp comments, and local media markers accurately', () => {
+    const mediaDoc = {
+      type: 'doc',
+      content: [
+        {
+          type: 'bookmarkBlock',
+          attrs: {
+            url: 'https://www.youtube.com/watch?v=beNYuQk4BMI',
+            title: 'شرح مفيد المستفيد 1',
+            bookmarks: [
+              {
+                id: 'c_legacy',
+                time: 600,
+                endTime: 660,
+                title: 'قول ابن تيمية',
+                tags: ['الإيمان'],
+                label: '**المقصود** هنا أنه ينبغي للمسلم أن يقدر قدر كلام الله',
+              },
+              {
+                id: 'c_rich',
+                time: 2400,
+                label: '',
+                doc: {
+                  type: 'doc',
+                  content: [
+                    {
+                      type: 'toggle',
+                      attrs: { open: true },
+                      content: [
+                        { type: 'toggleTitle', content: [{ type: 'text', text: 'طية داخل الفيديو' }] },
+                        {
+                          type: 'toggleBody',
+                          content: [
+                            {
+                              type: 'paragraph',
+                              content: [{ type: 'text', text: 'نقل نفيس من تفسير الطبري' }],
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        },
+        {
+          type: 'audioBlock',
+          attrs: {
+            src: '/api/attachments/lesson.opus',
+            title: 'تسجيل الدرس الصوتي',
+            markers: [{ id: 'mk_1', time: 95, label: 'بداية الدليل' }],
+          },
+        },
+      ],
+    };
+
+    const blocks = extractLinkableBlocks(mediaDoc, 50);
+    assert.equal(blocks.length, 5);
+    assert.equal(blocks[0].kind, 'mediaCard');
+    assert.equal(blocks[0].text, 'شرح مفيد المستفيد 1');
+
+    assert.equal(blocks[1].kind, 'mediaComment');
+    assert.equal(blocks[1].commentId, 'c_legacy');
+    assert.equal(blocks[1].timeLabel, '10:00 – 11:00');
+    assert.equal(blocks[1].sectionContext, 'شرح مفيد المستفيد 1');
+    assert.ok(blocks[1].bodyPreview?.includes('ينبغي للمسلم'));
+    assert.deepEqual(blocks[1].tags, ['الإيمان']);
+
+    assert.equal(blocks[2].kind, 'mediaComment');
+    assert.equal(blocks[2].commentId, 'c_rich');
+    assert.equal(blocks[2].timeLabel, '40:00');
+    assert.ok(blocks[2].text.includes('طية داخل الفيديو'));
+    assert.ok(blocks[2].text.includes('تفسير الطبري'));
+
+    assert.equal(blocks[3].kind, 'mediaCard');
+    assert.equal(blocks[4].kind, 'mediaComment');
+    assert.equal(blocks[4].commentId, 'mk_1');
+    assert.equal(blocks[4].timeLabel, '01:35');
+
+    const preview = extractBlockContextPreview(mediaDoc, {
+      targetKind: 'block',
+      targetCommentId: 'c_rich',
+      targetLabel: '40:00',
+    });
+    assert.ok(preview);
+    assert.equal(preview?.kind, 'mediaComment');
+    assert.equal(preview?.sectionTitle, 'شرح مفيد المستفيد 1');
+    assert.ok(preview?.matchedLine.includes('تفسير الطبري'));
+  });
 });

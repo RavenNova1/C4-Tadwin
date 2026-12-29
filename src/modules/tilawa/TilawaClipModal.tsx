@@ -5,9 +5,11 @@ import {
   FileAudio,
   FileVideo,
   FolderOpen,
+  Headphones,
   Loader2,
   Scissors,
   Sparkles,
+  Square,
   X,
   Youtube,
 } from 'lucide-react';
@@ -15,7 +17,9 @@ import { fileApi } from '../../services/fileApi';
 import { hubApi } from '../../services/hubApi';
 import { getSurahAyatFromDataset, QuranDataset, QuranSurahMeta } from '../../utils/quranHelpers';
 import {
+  buildTilawaPreviewUrl,
   clampAyahRange,
+  DEFAULT_TILAWA_TRACKS,
   detectMediaKindFromExt,
   formatTimeMMSS,
   inferAyahRangeFromFilename,
@@ -29,10 +33,12 @@ import {
   TILAWA_HIFZ_STATUS_META,
   TILAWA_RECITATION_STYLE_META,
   TILAWA_RECITATION_STYLE_ORDER,
+  TILAWA_TRACK_COLOR_STYLES,
   TilawaClip,
   TilawaClipColor,
   TilawaHifzStatus,
   TilawaRecitationStyle,
+  TilawaTrackDef,
   TilawaTrackIndex,
   normalizeRecitationStyle,
 } from '../../utils/tilawaHelpers';
@@ -134,6 +140,8 @@ interface TilawaClipModalProps {
   isOpen: boolean;
   dataset: QuranDataset;
   existingClips: TilawaClip[];
+  tracks?: TilawaTrackDef[];
+  onAddTrack?: (purpose?: 'standard' | 'self_voice') => TilawaTrackDef | void;
   recentReciters: string[];
   initialSurahNumber: number;
   initialSourceMode?: TilawaModalSourceMode;
@@ -154,6 +162,8 @@ export const TilawaClipModal: React.FC<TilawaClipModalProps> = ({
   isOpen,
   dataset,
   existingClips,
+  tracks = DEFAULT_TILAWA_TRACKS as unknown as TilawaTrackDef[],
+  onAddTrack,
   recentReciters,
   initialSurahNumber,
   initialSourceMode = 'local',
@@ -170,6 +180,11 @@ export const TilawaClipModal: React.FC<TilawaClipModalProps> = ({
   const [youtubeUrl, setYoutubeUrl] = useState('');
   const [ytDlpAvailable, setYtDlpAvailable] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewLabel, setPreviewLabel] = useState<string>('');
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
 
   const [surahNumber, setSurahNumber] = useState(initialSurahNumber);
   const [ayahStart, setAyahStart] = useState(1);
@@ -228,6 +243,10 @@ export const TilawaClipModal: React.FC<TilawaClipModalProps> = ({
     setErrorMsg(null);
     setDownloading(false);
     setYoutubeUrl('');
+    setPreviewUrl(null);
+    setPreviewLabel('');
+    setPreviewLoading(false);
+    setPreviewError(null);
     if (editingClip) {
       setSourceMode('local');
       setSurahNumber(editingClip.surahNumber);
@@ -350,6 +369,50 @@ export const TilawaClipModal: React.FC<TilawaClipModalProps> = ({
     () => reciterPresets.find((p) => p.id === selectedPresetId) || reciterPresets[0],
     [reciterPresets, selectedPresetId]
   );
+
+  // Stop any running preview when parameters change
+  useEffect(() => {
+    if (previewUrl) {
+      const nextUrl = buildTilawaPreviewUrl({
+        reciterId: selectedPreset?.id || selectedPresetId,
+        surahNumber,
+        ayahStart: clampedPreview.ayahStart,
+        ayahEnd: clampedPreview.ayahEnd,
+      });
+      if (nextUrl !== previewUrl) {
+        if (previewAudioRef.current) previewAudioRef.current.pause();
+        setPreviewUrl(null);
+        setPreviewError(null);
+      }
+    }
+  }, [selectedPresetId, selectedPreset?.id, surahNumber, clampedPreview.ayahStart, clampedPreview.ayahEnd]);
+
+  const handleTogglePreview = () => {
+    if (!selectedPreset) return;
+    if (previewUrl) {
+      if (previewAudioRef.current) previewAudioRef.current.pause();
+      setPreviewUrl(null);
+      setPreviewLoading(false);
+      setPreviewError(null);
+      return;
+    }
+    const range = clampAyahRange(ayahStart, ayahEnd, surahMeta.ayahCount);
+    const cappedEnd = Math.min(range.ayahEnd, range.ayahStart + 14);
+    const url = buildTilawaPreviewUrl({
+      reciterId: selectedPreset.id,
+      surahNumber,
+      ayahStart: range.ayahStart,
+      ayahEnd: cappedEnd,
+    });
+    setPreviewError(null);
+    setPreviewLoading(true);
+    setPreviewLabel(
+      selectedPreset.supportsExactAyat
+        ? `${selectedPreset.reciterName} — ${surahMeta.name} (${range.ayahStart}–${cappedEnd})${range.ayahEnd > cappedEnd ? ' • أول ١٥ آية' : ''}`
+        : `${selectedPreset.reciterName} — عينة ٣٠ ثانية من سورة ${surahMeta.name}`
+    );
+    setPreviewUrl(url);
+  };
 
   if (!isOpen) return null;
 
@@ -765,6 +828,69 @@ export const TilawaClipModal: React.FC<TilawaClipModalProps> = ({
                 </div>
               </div>
 
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-emerald-200/80">
+                <button
+                  type="button"
+                  disabled={downloading || !selectedPreset}
+                  onClick={handleTogglePreview}
+                  className={`h-8 px-3 rounded-lg text-[11.5px] font-bold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50 ${
+                    previewUrl
+                      ? 'bg-stone-900 hover:bg-stone-800 text-white'
+                      : 'bg-white hover:bg-emerald-100 border border-emerald-300 text-emerald-900'
+                  }`}
+                >
+                  {previewLoading ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : previewUrl ? (
+                    <Square className="w-3 h-3 fill-current" />
+                  ) : (
+                    <Headphones className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {previewLoading
+                      ? 'جاري تجهيز المعاينة...'
+                      : previewUrl
+                        ? 'إيقاف المعاينة'
+                        : 'استماع للمعاينة قبل التحميل'}
+                  </span>
+                </button>
+                <span className="text-[10.5px] text-emerald-900/80">
+                  {selectedPreset?.supportsExactAyat === false
+                    ? 'عينة ٣٠ ثانية من بداية السورة'
+                    : 'معاينة فورية دون حفظ أو استهلاك مساحة'}
+                </span>
+              </div>
+
+              {previewUrl && (
+                <div className="p-2.5 rounded-xl bg-white border border-emerald-300/90 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-emerald-950">
+                    <span className="truncate">{previewLabel}</span>
+                    {previewLoading && (
+                      <span className="text-[10px] text-emerald-700 font-semibold shrink-0">
+                        جاري البث...
+                      </span>
+                    )}
+                  </div>
+                  <audio
+                    ref={previewAudioRef}
+                    key={previewUrl}
+                    src={previewUrl}
+                    controls
+                    autoPlay
+                    onCanPlay={() => setPreviewLoading(false)}
+                    onPlaying={() => setPreviewLoading(false)}
+                    onError={() => {
+                      setPreviewLoading(false);
+                      setPreviewError('تعذر تشغيل معاينة هذا القارئ حالياً — تحقق من الاتصال أو FFmpeg.');
+                    }}
+                    className="w-full h-8"
+                  />
+                  {previewError && (
+                    <p className="text-[11px] text-rose-700 font-semibold">{previewError}</p>
+                  )}
+                </div>
+              )}
+
               <p className="text-[11px] text-emerald-900/85 leading-relaxed">
                 {selectedPreset?.supportsExactAyat === false
                   ? 'ملاحظة: مصحف قصر المنفصل متاح على الإنترنت سورةً كاملة فقط (بدون تقسيم آيات آلي)؛ يمكنك تحديد وقت البداية/النهاية أدناه أو قصّه لاحقاً من المشغل.'
@@ -1016,22 +1142,48 @@ export const TilawaClipModal: React.FC<TilawaClipModalProps> = ({
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-bold text-stone-700 mb-1">المسار على الخط الزمني</label>
-                <div className="grid grid-cols-3 gap-1.5 mb-2">
-                  {([0, 1, 2] as TilawaTrackIndex[]).map((tIdx) => (
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-bold text-stone-700">المسار على الخط الزمني</label>
+                  {onAddTrack && (
                     <button
-                      key={tIdx}
                       type="button"
-                      onClick={() => setTrackIndex(tIdx)}
-                      className={`h-7 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
-                        trackIndex === tIdx
-                          ? 'bg-stone-900 text-white border-stone-900'
-                          : 'bg-white hover:bg-stone-100 text-stone-700 border-stone-300'
-                      }`}
+                      onClick={() => {
+                        const created = onAddTrack('standard');
+                        if (created && typeof created.index === 'number') {
+                          setTrackIndex(created.index);
+                        }
+                      }}
+                      className="text-[10.5px] font-bold text-amber-800 hover:text-amber-950 cursor-pointer"
                     >
-                      مسار {tIdx === 0 ? '١' : tIdx === 1 ? '٢' : '٣'}
+                      + إضافة مسار
                     </button>
-                  ))}
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5 mb-2 max-h-20 overflow-y-auto">
+                  {tracks.map((tr) => {
+                    const isSelf = tr.purpose === 'self_voice';
+                    const trStyle =
+                      TILAWA_TRACK_COLOR_STYLES[tr.color] || TILAWA_TRACK_COLOR_STYLES.default;
+                    return (
+                      <button
+                        key={tr.index}
+                        type="button"
+                        onClick={() => setTrackIndex(tr.index)}
+                        className={`h-7 px-2.5 rounded-lg border text-[11px] font-bold transition cursor-pointer inline-flex items-center gap-1 ${
+                          trackIndex === tr.index
+                            ? isSelf
+                              ? 'bg-[#3F6347] text-white border-[#2F5336]'
+                              : 'bg-stone-900 text-white border-stone-900'
+                            : isSelf
+                              ? trStyle.badgeCls
+                              : 'bg-white hover:bg-stone-100 text-stone-700 border-stone-300'
+                        }`}
+                      >
+                        {isSelf && <span>🎙</span>}
+                        <span>{tr.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
                 <label className="block text-xs font-bold text-stone-700 mb-1">لون المقطع</label>
                 <div className="flex items-center gap-2">

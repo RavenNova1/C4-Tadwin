@@ -557,7 +557,7 @@ async fn download_backup_file(
     if !file_path.is_file() {
         return Err(AppError::not_found("ملف النسخة الاحتياطية غير موجود"));
     }
-    let data = fs::read(&file_path)?;
+    let file_len = fs::metadata(&file_path)?.len();
     let lower = filename.to_ascii_lowercase();
     let content_type = if lower.ends_with(".zip") {
         "application/zip"
@@ -578,11 +578,12 @@ async fn download_backup_file(
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, content_type)
+        .header(header::CONTENT_LENGTH, file_len.to_string())
         .header(
             header::CONTENT_DISPOSITION,
             format!("attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{encoded_name}"),
         )
-        .body(Body::from(data))
+        .body(crate::media::stream_file_range_body(file_path, 0, file_len))
         .map_err(|e| AppError::internal(e.to_string()))
 }
 

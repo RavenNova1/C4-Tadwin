@@ -37,6 +37,32 @@ export function parseMediaTimestamp(input: string): number | null {
   return h * 3600 + m * 60 + s;
 }
 
+export function buildYouTubeUrlWithTimestamp(rawUrl: string, seconds: number): string | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  try {
+    const u = new URL(rawUrl);
+    const host = u.hostname.toLowerCase();
+    const isYt =
+      host === 'youtu.be' ||
+      host.includes('youtube.com') ||
+      host.includes('youtube-nocookie.com');
+    if (!isYt) return null;
+    const safeSec = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
+    if (host.includes('youtube-nocookie.com') && u.pathname.startsWith('/embed/')) {
+      const vid = u.pathname.split('/embed/')[1]?.split('/')[0];
+      if (vid) return `https://www.youtube.com/watch?v=${vid}&t=${safeSec}s`;
+    }
+    if (u.pathname.startsWith('/embed/')) {
+      const vid = u.pathname.split('/embed/')[1]?.split('/')[0];
+      if (vid) return `https://www.youtube.com/watch?v=${vid}&t=${safeSec}s`;
+    }
+    u.searchParams.set('t', `${safeSec}s`);
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
 export function ensureYouTubeJsApiUrl(
   embedUrl: string,
   options?: { startSeconds?: number; autoplay?: boolean }
@@ -65,9 +91,11 @@ export interface RegisteredMediaPlayer {
   id: string;
   paneId: string;
   src: string;
+  title?: string;
   kind: 'audio' | 'video' | 'youtube';
   getCurrentTime: () => number;
   seekAndPlay: (seconds: number) => void;
+  expand?: () => void;
   getElement: () => HTMLElement | null;
   lastActiveAt: number;
 }
@@ -95,7 +123,11 @@ class MediaPlayerRegistry {
     }
   }
 
-  getActiveOrNearest(paneId: string): { seconds: number; mediaSrc: string; kind: string } | null {
+  listPlayers(paneId: string): RegisteredMediaPlayer[] {
+    return Array.from(this.players.values()).filter((p) => p.paneId === paneId);
+  }
+
+  getActiveOrNearest(paneId: string): { seconds: number; mediaSrc: string; mediaTitle?: string; kind: string } | null {
     const list = Array.from(this.players.values()).filter((p) => p.paneId === paneId);
     if (list.length === 0) return null;
     list.sort((a, b) => b.lastActiveAt - a.lastActiveAt);
@@ -103,6 +135,7 @@ class MediaPlayerRegistry {
     return {
       seconds: Math.max(0, Math.floor(chosen.getCurrentTime() || 0)),
       mediaSrc: chosen.src,
+      mediaTitle: chosen.title,
       kind: chosen.kind,
     };
   }
@@ -117,15 +150,25 @@ class MediaPlayerRegistry {
     const panePlayers = Array.from(this.players.values()).filter((p) => p.paneId === paneId);
     if (panePlayers.length === 0) return false;
 
+    const triggerTarget = (target: RegisteredMediaPlayer) => {
+      target.lastActiveAt = Date.now();
+      target.expand?.();
+      window.setTimeout(() => {
+        target.seekAndPlay(safeSec);
+        target.getElement()?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 30);
+    };
+
     // 1. Exact mediaSrc match
     if (mediaSrc) {
       const exact = panePlayers.find((p) => p.src === mediaSrc);
       if (exact) {
-        exact.lastActiveAt = Date.now();
-        exact.seekAndPlay(safeSec);
-        exact.getElement()?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        triggerTarget(exact);
         return true;
       }
+      // If chip explicitly targets a specific video/YouTube URL that isn't mounted (e.g. a Bookmark card),
+      // do NOT hijack a different unrelated player! Let the caller open it externally in browser.
+      return false;
     }
 
     // 2. Nearest preceding media player in DOM order relative to clicked timestamp
@@ -140,30 +183,43 @@ class MediaPlayerRegistry {
         }
       }
       if (preceding.length > 0) {
-        const nearest = preceding[preceding.length - 1];
-        nearest.lastActiveAt = Date.now();
-        nearest.seekAndPlay(safeSec);
-        nearest.getElement()?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        triggerTarget(preceding[preceding.length - 1]);
         return true;
       }
     }
 
     // 3. Fallback: most recently active player in this pane
     panePlayers.sort((a, b) => b.lastActiveAt - a.lastActiveAt);
-    const fallback = panePlayers[0];
-    fallback.lastActiveAt = Date.now();
-    fallback.seekAndPlay(safeSec);
-    fallback.getElement()?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    triggerTarget(panePlayers[0]);
     return true;
   }
 }
 
 export const mediaPlayerRegistry = new MediaPlayerRegistry();
 
+export interface MediaCommentInsertItem {
+  seconds: number;
+  endTime?: number;
+  comment?: string;
+  commentTitle?: string;
+  commentDoc?: any;
+  colorKey?: string;
+  asToggle?: boolean;
+}
+
 export function dispatchInsertTimestampEvent(detail: {
   paneId: string;
   seconds: number;
+  endTime?: number;
   mediaSrc?: string;
+  mediaTitle?: string;
+  sourceNodePos?: number;
+  comment?: string;
+  commentTitle?: string;
+  commentDoc?: any;
+  colorKey?: string;
+  asToggle?: boolean;
+  batch?: MediaCommentInsertItem[];
 }) {
   if (typeof window === 'undefined') return;
   window.dispatchEvent(

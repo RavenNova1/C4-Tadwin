@@ -2,7 +2,7 @@ use super::backlinks::{
     extract_plain_text_from_doc_json, find_normalized_substring_range_opts,
     normalize_arabic_for_link, sync_masala_link_titles_in_doc,
 };
-use crate::db::compression::{compress_str_to_sqlite_val, decode_col};
+use crate::db::compression::{decode_col, SaveCompressor};
 use crate::error::ApiResult;
 use crate::media::extract_base64_images_from_doc;
 use crate::state::{hex_encode_lower, now_iso, now_millis, random_bytes};
@@ -248,8 +248,9 @@ pub fn upsert_masala_in_open_db(db: &Connection, masala: &Value) -> ApiResult<()
                 .collect()
         })
         .unwrap_or_default();
+    let mut sc = SaveCompressor::new();
     let tags_json_raw = serde_json::to_string(&tags).unwrap_or_else(|_| "[]".to_string());
-    let tags_json_val = compress_str_to_sqlite_val(&tags_json_raw);
+    let tags_json_val = sc.compress_str(&tags_json_raw);
     let tags_text = tags.join(" ");
     let is_favorite = if map.get("isFavorite").and_then(|v| v.as_bool()) == Some(true) { 1 } else { 0 };
     let is_archived = if map.get("isArchived").and_then(|v| v.as_bool()) == Some(true) { 1 } else { 0 };
@@ -284,19 +285,20 @@ pub fn upsert_masala_in_open_db(db: &Connection, masala: &Value) -> ApiResult<()
         Some(serde_json::to_string(&Value::Object(extra)).unwrap_or_else(|_| "{}".to_string()))
     };
 
-    let plain_text_val = compress_str_to_sqlite_val(plain_text);
+    let plain_text_val = sc.compress_str(plain_text);
     let content_json_val = content_json
         .as_deref()
-        .map(compress_str_to_sqlite_val)
+        .map(|s| sc.compress_str(s))
         .unwrap_or(rusqlite::types::Value::Null);
     let extra_json_val = extra_json
         .as_deref()
-        .map(compress_str_to_sqlite_val)
+        .map(|s| sc.compress_str(s))
         .unwrap_or(rusqlite::types::Value::Null);
     let summary_json_val = serde_json::to_string(&extract_masala_summary(masala))
         .ok()
-        .map(|s| compress_str_to_sqlite_val(&s))
+        .map(|s| sc.compress_str(&s))
         .unwrap_or(rusqlite::types::Value::Null);
+    drop(sc);
 
     let prev_fts_src: Option<(String, String, String, Option<String>)> = db
         .query_row(
@@ -420,8 +422,18 @@ pub fn upsert_masala_in_open_db(db: &Connection, masala: &Value) -> ApiResult<()
     Ok(())
 }
 
-/// Collects structured node text (footnotes, toggles, Quran verses, sources, transclusions) for full-text indexing.
+/// Collects structured node text (footnotes, toggles, Quran verses, sources, transclusions, media comments & markers) for full-text indexing.
 fn append_fts_extra_text(node: &Value, out: &mut String) {
+    let push_non_empty = |buf: &mut String, s: &str| {
+        let t = s.trim();
+        if !t.is_empty() {
+            if !buf.is_empty() {
+                buf.push(' ');
+            }
+            buf.push_str(t);
+        }
+    };
+
     let ntype = node.get("type").and_then(|v| v.as_str()).unwrap_or("");
     if let Some(attrs) = node.get("attrs").and_then(|v| v.as_object()) {
         let keys: &[&str] = match ntype {
@@ -431,16 +443,77 @@ fn append_fts_extra_text(node: &Value, out: &mut String) {
             "quranVerse" => &["surahName", "text"],
             "sectionTransclusion" => &["masalaTitle", "sectionTitle"],
             "linkMention" | "bookmarkBlock" | "embedBlock" => &["title", "description", "caption"],
+            "audioBlock" | "videoBlock" => &["title", "source"],
+            "mediaTimestamp" => &["mediaTitle"],
+            "subPaperDeck" => &["title"],
             _ => &[],
         };
         for key in keys {
             if let Some(val) = attrs.get(*key).and_then(|v| v.as_str()) {
-                let t = val.trim();
-                if !t.is_empty() {
-                    if !out.is_empty() {
-                        out.push(' ');
+                push_non_empty(out, val);
+            }
+        }
+        // Index sub-paper deck titles, rich TipTap contents, and nested footnotes/toggles/quotes
+        if ntype == "subPaperDeck" {
+            if let Some(items) = attrs.get("items").and_then(|v| v.as_array()) {
+                for item in items {
+                    if let Some(title) = item.get("title").and_then(|v| v.as_str()) {
+                        push_non_empty(out, title);
                     }
-                    out.push_str(t);
+                    if let Some(doc_val) = item.get("content") {
+                        let doc_plain = extract_plain_text_from_doc_json(Some(doc_val));
+                        push_non_empty(out, &doc_plain);
+                        append_fts_extra_text(doc_val, out);
+                    }
+                }
+            }
+        }
+        // Index sticking-out edge bookmark labels on any block
+        if let Some(bm_label) = attrs
+            .get("edgeBookmark")
+            .and_then(|eb| eb.get("label"))
+            .and_then(|v| v.as_str())
+        {
+            push_non_empty(out, bm_label);
+        }
+        // Index rich timestamp comments inside YouTube bookmark/embed cards
+        if matches!(ntype, "bookmarkBlock" | "embedBlock") {
+            if let Some(bookmarks) = attrs.get("bookmarks").and_then(|v| v.as_array()) {
+                for bm in bookmarks {
+                    if let Some(title) = bm.get("title").and_then(|v| v.as_str()) {
+                        push_non_empty(out, title);
+                    }
+                    if let Some(label) = bm.get("label").and_then(|v| v.as_str()) {
+                        push_non_empty(out, label);
+                    }
+                    if let Some(doc_val) = bm.get("doc") {
+                        let doc_plain = extract_plain_text_from_doc_json(Some(doc_val));
+                        push_non_empty(out, &doc_plain);
+                    }
+                    if let Some(eb_label) = bm
+                        .get("edgeBookmark")
+                        .and_then(|eb| eb.get("label"))
+                        .and_then(|v| v.as_str())
+                    {
+                        push_non_empty(out, eb_label);
+                    }
+                    if let Some(tags) = bm.get("tags").and_then(|v| v.as_array()) {
+                        for tag in tags {
+                            if let Some(ts) = tag.as_str() {
+                                push_non_empty(out, ts);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Index timestamp marker labels inside local audio/video blocks
+        if matches!(ntype, "audioBlock" | "videoBlock") {
+            if let Some(markers) = attrs.get("markers").and_then(|v| v.as_array()) {
+                for mk in markers {
+                    if let Some(label) = mk.get("label").and_then(|v| v.as_str()) {
+                        push_non_empty(out, label);
+                    }
                 }
             }
         }
@@ -760,8 +833,12 @@ pub fn search_masail_in_db(db: &Connection, query: &str, include_archived: bool)
         };
         if let Ok(mut stmt) = db.prepare(sql) {
             if let Ok(mapped) = stmt.query_map(params![fts_q], |r| {
-                let raw_plain = decode_col(r, 2)?.unwrap_or_default();
                 let summary = hydrate_masala_row(r, false, true)?;
+                let raw_plain = summary
+                    .get("plainText")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 Ok(attach_search_highlight(summary, &raw_plain, q))
             }) {
                 rows = mapped.filter_map(|r| r.ok()).collect();
@@ -793,8 +870,14 @@ pub fn search_masail_in_db(db: &Connection, query: &str, include_archived: bool)
                 || raw_plain.to_lowercase().contains(&needle)
                 || tags_json.to_lowercase().contains(&needle)
             {
-                let summary = hydrate_masala_row(r, false, true)?;
-                Ok(Some(attach_search_highlight(summary, &raw_plain, q)))
+                let mut summary = hydrate_masala_row(r, false, true)?;
+                let highlight_src = summary
+                    .get("plainText")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| raw_plain.clone());
+                summary = attach_search_highlight(summary, &highlight_src, q);
+                Ok(Some(summary))
             } else {
                 Ok(None)
             }

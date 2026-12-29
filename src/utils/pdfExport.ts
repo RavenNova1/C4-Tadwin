@@ -205,8 +205,18 @@ function isHeadingOrHeaderEl(el: HTMLElement): boolean {
   const tag = el.tagName.toLowerCase();
   if (/^h[1-6]$/.test(tag)) return true;
   if (el.classList.contains('masala-entry-header')) return true;
+  if (el.classList.contains('sub-paper-deck-head')) return true;
+  if (el.classList.contains('sub-paper-item-head')) return true;
   if (el.getAttribute('data-keep-with-next') === 'true') return true;
   return false;
+}
+
+function isVisuallyEmptyBlock(el: HTMLElement): boolean {
+  const tag = el.tagName.toLowerCase();
+  if (['img', 'hr', 'svg', 'table', 'iframe', 'video', 'audio'].includes(tag)) return false;
+  if (el.querySelector('img, hr, svg, table, iframe, video, audio')) return false;
+  const text = (el.textContent || '').replace(/[\u00A0\u200B\s]+/g, '');
+  return text.length === 0;
 }
 
 /**
@@ -394,15 +404,16 @@ function collectAtomicPrintBlocks(
       return;
     }
 
-    // 2. Tall <details> toggle block
-    if (tag === 'details' && rectHeight > maxPageBodyHeight * 0.76) {
+    // 2. <details> toggle block -> unpack header + non-empty child blocks cleanly
+    // whenever it's tall enough to cause awkward page gaps or clipping.
+    if (tag === 'details' && rectHeight > maxPageBodyHeight * 0.28) {
       const summary = el.querySelector(':scope > summary') as HTMLElement | null;
       const bodyDiv = el.querySelector(':scope > div') as HTMLElement | null;
 
       if (summary) {
         const headerCard = doc.createElement('div');
         headerCard.setAttribute('data-keep-with-next', 'true');
-        headerCard.style.cssText = `margin: 12px 0 6px; background: ${palette.accentBg}; border: 1px solid ${palette.accentBorder}; border-right: 4px solid ${palette.accent}; border-radius: 8px; padding: 9px 14px; font-weight: 700; color: ${palette.accent}; display: flex; align-items: center; gap: 8px; direction: rtl;`;
+        headerCard.style.cssText = `margin: 8px 0 3px; padding: 3px 4px; font-weight: 700; color: ${palette.textMain}; display: flex; align-items: baseline; gap: 7px; direction: rtl;`;
         headerCard.innerHTML = summary.innerHTML;
         if (forcePageBreakBefore) headerCard.setAttribute('data-page-break-before', 'true');
         result.push(headerCard);
@@ -412,19 +423,90 @@ function collectAtomicPrintBlocks(
         const innerChildren = Array.from(bodyDiv.children) as HTMLElement[];
         if (innerChildren.length > 0) {
           innerChildren.forEach((child) => {
+            if (isVisuallyEmptyBlock(child)) return;
+            const childTag = child.tagName.toLowerCase();
+            if (childTag === 'details' || child.classList.contains('sub-paper-deck-export')) {
+              processElement(child, false);
+              return;
+            }
             const wrapped = doc.createElement('div');
-            wrapped.style.cssText = `margin: 4px 0; padding: 6px 16px; background: ${palette.headerBg}; border-right: 3px solid ${palette.accent}; border-radius: 4px; direction: rtl;`;
-            wrapped.appendChild(child.cloneNode(true));
+            wrapped.style.cssText = `margin: 0 9px 0 0; padding: 2px 13px 2px 0; border-right: 1.5px solid ${palette.borderSoft}; direction: rtl;`;
+            const cloned = child.cloneNode(true) as HTMLElement;
+            cloned.style.marginTop = '2px';
+            cloned.style.marginBottom = '4px';
+            wrapped.appendChild(cloned);
             result.push(wrapped);
           });
-        } else {
+        } else if (!isVisuallyEmptyBlock(bodyDiv)) {
           const wrapped = doc.createElement('div');
-          wrapped.style.cssText = `margin: 4px 0; padding: 8px 16px; background: ${palette.headerBg}; border-right: 3px solid ${palette.accent}; border-radius: 4px; direction: rtl;`;
+          wrapped.style.cssText = `margin: 0 9px 0 0; padding: 2px 13px 2px 0; border-right: 1.5px solid ${palette.borderSoft}; direction: rtl;`;
           wrapped.innerHTML = bodyDiv.innerHTML;
           result.push(wrapped);
         }
       }
       return;
+    }
+
+    // 2.25. Sub-Paper Deck -> ALWAYS unpack so individual cards flow cleanly across pages with zero slicing!
+    if (el.classList.contains('sub-paper-deck-export')) {
+      const children = Array.from(el.children) as HTMLElement[];
+      children.forEach((child, idx) => {
+        if (isVisuallyEmptyBlock(child)) return;
+        processElement(child, forcePageBreakBefore && idx === 0);
+      });
+      return;
+    }
+
+    // 2.3. Individual Sub-Paper card -> keep together when it fits, or unpack cleanly if very tall!
+    if (el.classList.contains('sub-paper-item-export')) {
+      if (isVisuallyEmptyBlock(el)) return;
+      if (rectHeight > maxPageBodyHeight * 0.72) {
+        const accentColor = el.getAttribute('data-accent') || palette.accent;
+        const head = el.querySelector(':scope > .sub-paper-item-head') as HTMLElement | null;
+        const body = el.querySelector(':scope > .sub-paper-item-body') as HTMLElement | null;
+        if (head) {
+          const headClone = head.cloneNode(true) as HTMLElement;
+          headClone.setAttribute('data-keep-with-next', 'true');
+          headClone.style.cssText = `margin: 10px 0 0; padding: 8px 14px; background: #FFFDF8; border: 1px solid #E5D9C4; border-bottom: 1px dashed #EADFCB; border-right: 4px solid ${accentColor}; border-radius: 8px 8px 0 0; font-size: 0.95em; font-weight: 800; color: ${accentColor}; direction: rtl;`;
+          if (forcePageBreakBefore) headClone.setAttribute('data-page-break-before', 'true');
+          result.push(headClone);
+        }
+        if (body) {
+          const bodyChildren = Array.from(body.children) as HTMLElement[];
+          bodyChildren.forEach((child) => {
+            if (isVisuallyEmptyBlock(child)) return;
+            const childWrap = doc.createElement('div');
+            childWrap.style.cssText = `margin: 0; padding: 5px 14px; background: #FFFDF8; border-right: 4px solid ${accentColor}; border-left: 1px solid #E5D9C4; direction: rtl;`;
+            const cloned = child.cloneNode(true) as HTMLElement;
+            cloned.style.marginTop = '2px';
+            cloned.style.marginBottom = '4px';
+            childWrap.appendChild(cloned);
+            result.push(childWrap);
+          });
+        }
+        return;
+      }
+      if (forcePageBreakBefore) el.setAttribute('data-page-break-before', 'true');
+      result.push(el);
+      return;
+    }
+
+    // 2.5. Tall media card with timestamp comments -> keep header together and unpack each comment card cleanly
+    if (el.classList.contains('media-card-export') && rectHeight > maxPageBodyHeight * 0.65) {
+      const commentsBox = el.querySelector(':scope > .media-comments-export') as HTMLElement | null;
+      if (commentsBox) {
+        const cardHead = el.cloneNode(true) as HTMLElement;
+        cardHead.querySelector(':scope > .media-comments-export')?.remove();
+        cardHead.setAttribute('data-keep-with-next', 'true');
+        if (forcePageBreakBefore) cardHead.setAttribute('data-page-break-before', 'true');
+        result.push(cardHead);
+        const commentItems = Array.from(commentsBox.children) as HTMLElement[];
+        commentItems.forEach((ci) => {
+          ci.style.marginRight = '10px';
+          result.push(ci);
+        });
+        return;
+      }
     }
 
     // 3. Tall TOC / Roadmap / Footnotes sections -> unpack per entry
@@ -575,7 +657,7 @@ export async function exportHtmlToPdf(
   const marginCfg = getMarginConfig(opts.margins);
   const canvasScale = getCanvasScale(opts.quality);
   const pageDim = resolvePdfPageDimensions(opts.pageSize);
-  const headerFooterReserve = opts.includeHeaderFooter ? 48 : 8;
+  const headerFooterReserve = opts.includeHeaderFooter ? 74 : 12;
   const maxPageBodyHeight =
     pageDim.heightPx - marginCfg.top - marginCfg.bottom - headerFooterReserve;
 
@@ -776,7 +858,7 @@ export async function exportHtmlToPdf(
       topBarEl.appendChild(leftTitle);
 
       const bodyEl = doc.createElement('div');
-      bodyEl.style.cssText = 'flex: 1; overflow: hidden; direction: rtl;';
+      bodyEl.style.cssText = 'flex: 1; min-height: 0; overflow: hidden; padding: 0 3px; direction: rtl;';
 
       const footerBarEl = doc.createElement('div');
       footerBarEl.style.cssText = showChrome
@@ -796,7 +878,6 @@ export async function exportHtmlToPdf(
     const pages: SheetRecord[] = [];
     let currentPage = createBlankA4Page(false);
     pages.push(currentPage);
-    let currentUsedHeight = 0;
 
     for (let bIdx = 0; bIdx < atomicBlocks.length; bIdx++) {
       const block = atomicBlocks[bIdx];
@@ -808,34 +889,59 @@ export async function exportHtmlToPdf(
       if ((wantsBreak || isCoverBlock) && currentPage.bodyEl.children.length > 0) {
         currentPage = createBlankA4Page(isCoverBlock);
         pages.push(currentPage);
-        currentUsedHeight = 0;
       } else if (isCoverBlock && currentPage.bodyEl.children.length === 0) {
         currentPage.isCover = true;
         currentPage.topBarEl.style.display = 'none';
         currentPage.footerBarEl.style.display = 'none';
       }
 
-      currentPage.bodyEl.appendChild(block);
-      const blockHeight = block.offsetHeight + 10;
+      if (isVisuallyEmptyBlock(block)) {
+        // Avoid pushing empty paragraphs/spacers to the top of a new page or stacking empty gaps
+        if (currentPage.bodyEl.children.length === 0) continue;
+        const prev = currentPage.bodyEl.lastElementChild as HTMLElement | null;
+        if (prev && isVisuallyEmptyBlock(prev)) continue;
+      }
 
-      // Heading orphan protection: never leave a heading stranded at page bottom
-      const remainingAfter = maxPageBodyHeight - (currentUsedHeight + blockHeight);
+      currentPage.bodyEl.appendChild(block);
+
+      // CRITICAL: Measure ACTUAL rendered DOM overflow (includes all margins, borders,
+      // padding, line-heights, and Amiri font metrics) so nothing is EVER clipped mid-line!
+      const availH = currentPage.bodyEl.clientHeight || maxPageBodyHeight;
+      const usedH = currentPage.bodyEl.scrollHeight;
+      const overflows = usedH > availH + 1;
+      const remainingAfter = availH - usedH;
+
+      // Heading / card-header keep-with-next protection
       const shouldPushHeadingToNextPage =
         isHeadingOrHeaderEl(block) &&
-        remainingAfter < 85 &&
+        remainingAfter < 110 &&
         currentPage.bodyEl.children.length > 1;
 
-      if (
-        (currentUsedHeight + blockHeight > maxPageBodyHeight || shouldPushHeadingToNextPage) &&
-        currentPage.bodyEl.children.length > 1
-      ) {
+      if ((overflows || shouldPushHeadingToNextPage) && currentPage.bodyEl.children.length > 1) {
         currentPage.bodyEl.removeChild(block);
+        // Pull any stranded keep-with-next header (heading / card head / toggle summary)
+        // along with its first body block so headers never stay orphaned at page bottom.
+        const trailingKeepHeader =
+          currentPage.bodyEl.children.length > 1
+            ? (currentPage.bodyEl.lastElementChild as HTMLElement | null)
+            : null;
+        const pullHeader =
+          trailingKeepHeader &&
+          !isCoverBlock &&
+          isHeadingOrHeaderEl(trailingKeepHeader) &&
+          !isHeadingOrHeaderEl(block);
+        if (pullHeader && trailingKeepHeader) {
+          currentPage.bodyEl.removeChild(trailingKeepHeader);
+        }
+
         currentPage = createBlankA4Page(isCoverBlock);
         pages.push(currentPage);
-        currentPage.bodyEl.appendChild(block);
-        currentUsedHeight = block.offsetHeight + 10;
-      } else {
-        currentUsedHeight += blockHeight;
+        if (pullHeader && trailingKeepHeader) {
+          currentPage.bodyEl.appendChild(trailingKeepHeader);
+        }
+        if (!isVisuallyEmptyBlock(block)) {
+          currentPage.bodyEl.appendChild(block);
+        }
       }
 
       // If this was a full cover block, force next content block onto a new page

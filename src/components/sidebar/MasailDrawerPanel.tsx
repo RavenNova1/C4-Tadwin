@@ -73,6 +73,7 @@ interface MasailDrawerPanelProps {
   onMoveMasalaToFolder?: (masalaId: string, folderId: string | null) => void;
   onToggleSecondaryFolder?: (masalaId: string, folderId: string) => void;
   onToggleFavorite?: (masalaId: string, nextFav: boolean) => void;
+  onToggleFinished?: (masalaId: string, nextFinished: boolean) => void;
   onRestoreMasala: (id: string) => void;
   onPermanentDeleteMasala: (id: string) => void;
   onReorderMasail?: (scopeKey: string, orderedIds: string[]) => void;
@@ -102,6 +103,7 @@ export const MasailDrawerPanel: React.FC<MasailDrawerPanelProps> = React.memo(({
   onMoveMasalaToFolder,
   onToggleSecondaryFolder,
   onToggleFavorite,
+  onToggleFinished,
   onRestoreMasala,
   onPermanentDeleteMasala,
   onReorderMasail,
@@ -166,10 +168,13 @@ export const MasailDrawerPanel: React.FC<MasailDrawerPanelProps> = React.memo(({
   const drawerCardPadPx = settings?.drawerCardPadding !== undefined ? settings.drawerCardPadding : 15;
   const drawerCardGapPx = settings?.drawerCardGap !== undefined ? settings.drawerCardGap : 10;
 
-  const { folderMap } = useMemo(() => buildFolderMaps(folders), [folders]);
+  const { folderMap } = useMemo(
+    () => (isOpen ? buildFolderMaps(folders) : { folderMap: new Map<string, Folder>() }),
+    [isOpen, folders]
+  );
 
   const activeBreadcrumb = useMemo(() => {
-    if (activeView !== 'folder' || !selectedFolderId) return [];
+    if (!isOpen || activeView !== 'folder' || !selectedFolderId) return [];
     const path: Folder[] = [];
     let curr = folderMap.get(selectedFolderId);
     while (curr) {
@@ -188,18 +193,20 @@ export const MasailDrawerPanel: React.FC<MasailDrawerPanelProps> = React.memo(({
 
   const filteredMasail = useMemo(
     () =>
-      filterAndSortMasail({
-        masail,
-        folders,
-        activeView,
-        selectedFolderId,
-        selectedTag,
-        searchQuery,
-        sortBy,
-        manualOrderIds,
-        diskSearchResults,
-      }),
-    [masail, folders, activeView, selectedFolderId, selectedTag, searchQuery, sortBy, manualOrderIds, diskSearchResults]
+      isOpen
+        ? filterAndSortMasail({
+            masail,
+            folders,
+            activeView,
+            selectedFolderId,
+            selectedTag,
+            searchQuery,
+            sortBy,
+            manualOrderIds,
+            diskSearchResults,
+          })
+        : [],
+    [isOpen, masail, folders, activeView, selectedFolderId, selectedTag, searchQuery, sortBy, manualOrderIds, diskSearchResults]
   );
 
   const canDragMasail = activeView !== 'trash' && activeView !== 'recent';
@@ -383,7 +390,7 @@ export const MasailDrawerPanel: React.FC<MasailDrawerPanelProps> = React.memo(({
   };
 
   const recentBuckets = useMemo(() => {
-    if (activeView !== 'recent') return [];
+    if (!isOpen || activeView !== 'recent') return [];
     const grouped = groupMasailByEditBucket(filteredMasail);
     if (recentRangeFilter === 'today') {
       return grouped.filter((g) => g.key === 'today');
@@ -398,7 +405,20 @@ export const MasailDrawerPanel: React.FC<MasailDrawerPanelProps> = React.memo(({
     setCollapsedRecentBuckets((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
+  React.useEffect(() => {
+    setFinishedFolderOpen(false);
+  }, [activeView, selectedFolderId]);
+
   if (!isOpen) return null;
+
+  const isFolderFinishedMode = activeView === 'folder' && Boolean(selectedFolderId) && !searchQuery.trim();
+  const finishedInFolder = isFolderFinishedMode
+    ? filteredMasail.filter((m) => Boolean(m.isFinished))
+    : [];
+  const activeInFolder = isFolderFinishedMode
+    ? filteredMasail.filter((m) => !m.isFinished)
+    : filteredMasail;
+  const showingFinishedList = isFolderFinishedMode && finishedFolderOpen && finishedInFolder.length > 0;
 
   const activeFolder = selectedFolderId ? folderMap.get(selectedFolderId) : undefined;
   const isViewingDraftFolder = activeView === 'folder' && isDraftFolder(activeFolder);
@@ -471,12 +491,40 @@ export const MasailDrawerPanel: React.FC<MasailDrawerPanelProps> = React.memo(({
                 {getHeaderTitle()}
               </h2>
               <span className="text-sm font-mono font-extrabold text-stone-500 tabular-nums shrink-0">
-                ({filteredMasail.length})
+                ({isFolderFinishedMode ? activeInFolder.length : filteredMasail.length})
               </span>
             </div>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {isFolderFinishedMode && finishedInFolder.length > 0 && (
+              <button
+                type="button"
+                data-testid="drawer-finished-folder-toggle"
+                onClick={() => setFinishedFolderOpen((o) => !o)}
+                aria-pressed={showingFinishedList}
+                title={
+                  showingFinishedList
+                    ? 'العودة إلى المسائل النشطة في هذا المجلد'
+                    : `عرض المسائل المنتهية (${finishedInFolder.length})`
+                }
+                className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-extrabold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  showingFinishedList
+                    ? 'bg-emerald-700 border-emerald-800 text-white shadow-xs'
+                    : 'bg-emerald-50 hover:bg-emerald-100 border-emerald-300/90 text-emerald-900'
+                }`}
+              >
+                <CheckCircle2
+                  size={13}
+                  className={showingFinishedList ? 'text-emerald-200' : 'text-emerald-700'}
+                />
+                <span>انتهى</span>
+                <span className="font-mono text-[11px] tabular-nums opacity-90">
+                  ({finishedInFolder.length})
+                </span>
+              </button>
+            )}
+
             {activeView !== 'trash' && (
               <button
                 type="button"
@@ -887,14 +935,6 @@ export const MasailDrawerPanel: React.FC<MasailDrawerPanelProps> = React.memo(({
             </div>
           )
         ) : (() => {
-          const isFolderMode = activeView === 'folder' && Boolean(selectedFolderId) && !searchQuery.trim();
-          const finishedInFolder = isFolderMode
-            ? filteredMasail.filter((m) => Boolean(m.isFinished))
-            : [];
-          const activeInFolder = isFolderMode
-            ? filteredMasail.filter((m) => !m.isFinished)
-            : filteredMasail;
-
           const renderCard = (m: Masala, cardIdx: number, listLen: number) => {
             const isSelected = currentMasalaId === m.id;
             const folder = m.folderId ? folderMap.get(m.folderId) : undefined;
@@ -1032,6 +1072,21 @@ export const MasailDrawerPanel: React.FC<MasailDrawerPanelProps> = React.memo(({
                         ) : (
                           <Layers size={13} />
                         )}
+                      </button>
+                    )}
+
+                    {onToggleFinished && activeView !== 'trash' && Boolean(m.isFinished) && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleFinished(m.id, false);
+                        }}
+                        aria-label="إرجاع للمسائل النشطة"
+                        title="إرجاع للمسائل النشطة (إلغاء علامة انتهى)"
+                        className="p-0.5 rounded text-emerald-700 hover:text-emerald-900 hover:bg-emerald-50 transition-colors cursor-pointer"
+                      >
+                        <CheckCircle2 size={14} className="fill-emerald-100" />
                       </button>
                     )}
 
@@ -1221,42 +1276,43 @@ export const MasailDrawerPanel: React.FC<MasailDrawerPanelProps> = React.memo(({
 
           return (
             <>
-              {finishedInFolder.length > 0 && (
-                <div className="mb-1 rounded-lg border border-stone-200/80 bg-stone-100/70 overflow-hidden">
+              {showingFinishedList ? (
+                <>
+                  <div className="mb-1 px-2.5 py-2 rounded-xl border border-emerald-300/80 bg-emerald-50/85 flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-xs font-extrabold text-emerald-900">
+                      <CheckCircle2 size={14} className="text-emerald-700" />
+                      <span>المسائل المنتهية ({finishedInFolder.length})</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setFinishedFolderOpen(false)}
+                      className="px-2 py-0.5 rounded-md bg-white hover:bg-emerald-100 border border-emerald-300 text-[11px] font-bold text-emerald-900 cursor-pointer"
+                    >
+                      العودة للنشطة ({activeInFolder.length})
+                    </button>
+                  </div>
+                  {finishedInFolder.map((m, idx) =>
+                    renderCard(m, idx, finishedInFolder.length)
+                  )}
+                </>
+              ) : activeInFolder.length > 0 ? (
+                activeInFolder.map((m, idx) => renderCard(m, idx, activeInFolder.length))
+              ) : finishedInFolder.length > 0 ? (
+                <div className="flex flex-col items-center justify-center text-center py-10 px-4 gap-2.5 text-stone-600">
+                  <CheckCircle2 size={28} className="text-emerald-600/80" />
+                  <p className="text-sm font-extrabold text-stone-800">
+                    تم إنجاز كل المسائل في هذا المجلد
+                  </p>
                   <button
                     type="button"
-                    data-testid="drawer-finished-folder-toggle"
-                    onClick={() => setFinishedFolderOpen((o) => !o)}
-                    aria-expanded={finishedFolderOpen}
-                    className="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 text-right hover:bg-stone-200/60 transition-colors cursor-pointer"
+                    onClick={() => setFinishedFolderOpen(true)}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"
                   >
-                    <span className="flex items-center gap-1.5 text-[11.5px] font-bold text-stone-700">
-                      {finishedFolderOpen ? (
-                        <ChevronDown size={13} className="text-emerald-700" />
-                      ) : (
-                        <ChevronLeft size={13} className="text-stone-500" />
-                      )}
-                      <CheckCircle2 size={12.5} className="text-emerald-700" />
-                      <span>انتهى</span>
-                    </span>
-                    <span className="px-1.5 py-0.5 rounded bg-white/90 border border-stone-200 text-[10.5px] font-mono font-bold text-stone-600 tabular-nums">
-                      {finishedInFolder.length}
-                    </span>
+                    <CheckCircle2 size={13} />
+                    <span>عرض المسائل المنتهية ({finishedInFolder.length})</span>
                   </button>
-                  {finishedFolderOpen && (
-                    <div
-                      style={{ gap: `${drawerCardGapPx}px`, display: 'flex', flexDirection: 'column' }}
-                      className="p-2 pt-1 border-t border-stone-200/70 bg-stone-50/60"
-                    >
-                      {finishedInFolder.map((m, idx) =>
-                        renderCard(m, idx, finishedInFolder.length)
-                      )}
-                    </div>
-                  )}
                 </div>
-              )}
-
-              {activeInFolder.map((m, idx) => renderCard(m, idx, activeInFolder.length))}
+              ) : null}
             </>
           );
         })()}

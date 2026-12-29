@@ -57,6 +57,20 @@ pub fn tadabbur_page_range_for_surah(surah: i64) -> Option<(u16, u16)> {
     }
 }
 
+fn find_tadabbur_db_path(vault_path: &Path) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("tadabbur.db"));
+        }
+    }
+    candidates.push(vault_path.join("tadabbur.db"));
+    if let Some(desk) = dirs::desktop_dir() {
+        candidates.push(desk.join("جامع المسائل وحافظ الصحابة").join("tadabbur.db"));
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
 fn find_tadabbur_pages_dir(vault_path: &Path) -> Option<PathBuf> {
     let mut candidates = vec![vault_path.join("Tadabbur_Pages")];
     if let Ok(exe) = std::env::current_exe() {
@@ -68,6 +82,41 @@ fn find_tadabbur_pages_dir(vault_path: &Path) -> Option<PathBuf> {
         candidates.push(desk.join("جامع المسائل وحافظ الصحابة").join("Tadabbur_Pages"));
     }
     candidates.into_iter().find(|p| p.is_dir())
+}
+
+fn query_tadabbur_pages_range_in_db(db_path: &Path, start: u16, end: u16) -> Option<Vec<u16>> {
+    let conn = rusqlite::Connection::open_with_flags(
+        db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .ok()?;
+    let mut stmt = conn
+        .prepare("SELECT page_num FROM pages WHERE page_num BETWEEN ?1 AND ?2 ORDER BY page_num ASC")
+        .ok()?;
+    let rows = stmt
+        .query_map(rusqlite::params![start as i64, end as i64], |r| r.get::<_, i64>(0))
+        .ok()?;
+    let mut pages = Vec::new();
+    for p in rows.flatten() {
+        if (1..=604).contains(&p) {
+            pages.push(p as u16);
+        }
+    }
+    Some(pages)
+}
+
+fn read_tadabbur_page_blob_from_db(db_path: &Path, page: u16) -> Option<(String, Vec<u8>)> {
+    let conn = rusqlite::Connection::open_with_flags(
+        db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .ok()?;
+    conn.query_row(
+        "SELECT mime_type, data FROM pages WHERE page_num = ?1",
+        rusqlite::params![page as i64],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)),
+    )
+    .ok()
 }
 
 async fn get_tadabbur_pages_meta(
@@ -86,6 +135,19 @@ async fn get_tadabbur_pages_meta(
     };
 
     let vp = state.get_vault_path();
+    if let Some(db_path) = find_tadabbur_db_path(&vp) {
+        if let Some(pages) = query_tadabbur_pages_range_in_db(&db_path, start, end) {
+            return Ok(Json(json!({
+                "available": !pages.is_empty(),
+                "source": "db",
+                "surahNumber": num,
+                "pageStart": start,
+                "pageEnd": end,
+                "pages": pages,
+            })));
+        }
+    }
+
     let Some(dir) = find_tadabbur_pages_dir(&vp) else {
         return Ok(Json(json!({
             "available": false,
@@ -98,14 +160,14 @@ async fn get_tadabbur_pages_meta(
 
     let mut pages = Vec::new();
     for p in start..=end {
-        let fpath = dir.join(format!("{p:03}.webp"));
-        if fpath.is_file() {
+        if dir.join(format!("{p:03}.avif")).is_file() || dir.join(format!("{p:03}.webp")).is_file() {
             pages.push(p);
         }
     }
 
     Ok(Json(json!({
         "available": !pages.is_empty(),
+        "source": "folder",
         "surahNumber": num,
         "pageStart": start,
         "pageEnd": end,
@@ -121,16 +183,35 @@ async fn serve_tadabbur_page_image(
         return Err(AppError::bad_request("رقم الصفحة غير صالح"));
     }
     let vp = state.get_vault_path();
-    let dir = find_tadabbur_pages_dir(&vp)
-        .ok_or_else(|| AppError::not_found("مجلد صفحات التدبر غير موجود"))?;
-    let fpath = dir.join(format!("{page:03}.webp"));
-    if !fpath.is_file() {
-        return Err(AppError::not_found("صورة الصفحة غير موجودة"));
+
+    // Prefer single compressed tadabbur.db (right next to the exe, like hadith.db)
+    if let Some(db_path) = find_tadabbur_db_path(&vp) {
+        if let Some((mime_type, bytes)) = read_tadabbur_page_blob_from_db(&db_path, page) {
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, mime_type)
+                .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
+                .body(Body::from(bytes))
+                .map_err(|e| AppError::internal(format!("Failed to build image response: {e}")));
+        }
     }
+
+    // Fallback to loose Tadabbur_Pages/*.avif or *.webp
+    let dir = find_tadabbur_pages_dir(&vp)
+        .ok_or_else(|| AppError::not_found("ملف tadabbur.db أو مجلد صفحات التدبر غير موجود"))?;
+    let avif_path = dir.join(format!("{page:03}.avif"));
+    let webp_path = dir.join(format!("{page:03}.webp"));
+    let (fpath, mime) = if avif_path.is_file() {
+        (avif_path, "image/avif")
+    } else if webp_path.is_file() {
+        (webp_path, "image/webp")
+    } else {
+        return Err(AppError::not_found("صورة الصفحة غير موجودة"));
+    };
     let bytes = fs::read(&fpath)?;
     Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "image/webp")
+        .header(header::CONTENT_TYPE, mime)
         .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
         .body(Body::from(bytes))
         .map_err(|e| AppError::internal(format!("Failed to build image response: {e}")))
