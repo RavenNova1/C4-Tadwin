@@ -215,6 +215,8 @@ export const TilawaWorkspace: React.FC = () => {
   const mediaElRef = useRef<HTMLVideoElement | null>(null);
   const loadedClipKeyRef = useRef<string | null>(null);
   const pendingSeekRef = useRef<number | null>(null);
+  const pausedClipRef = useRef<{ key: string; time: number } | null>(null);
+  const playerMounted = !!dataset && !loadingDataset && !datasetError;
 
   const showToast = useCallback((text: string, kind: 'ok' | 'err' = 'ok') => {
     setToastMsg({ text, kind });
@@ -234,7 +236,10 @@ export const TilawaWorkspace: React.FC = () => {
     let reloadInFlight = false;
 
     const ensureDatasetLoaded = () => {
-      if (cancelled || reloadInFlight) return;
+      // App idle trimming clears the shared cache even during playback. Our local
+      // copy is still valid; showing the loading screen would detach the player.
+      if (cancelled || reloadInFlight || datasetRef.current) return;
+      setDatasetError(null);
       const cached = getCachedQuranDataset();
       if (cached) {
         setDataset((prev) => (prev === cached ? prev : cached));
@@ -268,9 +273,17 @@ export const TilawaWorkspace: React.FC = () => {
     }
 
     const releaseIfSafe = () => {
-      if (!cancelled && !isPlayingRef.current) {
-        setDataset(null);
+      const el = mediaElRef.current;
+      if (cancelled || isPlayingRef.current || (el && !el.paused)) return;
+      if (el && loadedClipKeyRef.current) {
+        pausedClipRef.current = {
+          key: loadedClipKeyRef.current,
+          time: pendingSeekRef.current ?? el.currentTime,
+        };
       }
+      // A resume event can arrive before React commits the release.
+      datasetRef.current = null;
+      setDataset(null);
     };
     const handleCacheReleased = () => {
       if (document.hidden) releaseIfSafe();
@@ -605,21 +618,27 @@ export const TilawaWorkspace: React.FC = () => {
       return;
     }
     const key = `${activeClip.id}:${activeClip.filePath}`;
-    if (loadedClipKeyRef.current === key) return;
+    const paused = pausedClipRef.current;
+    pausedClipRef.current = null;
+    if (loadedClipKeyRef.current === key && el.hasAttribute('src')) return;
     loadedClipKeyRef.current = key;
 
     const { startSec } = getEffectiveClipRangeSec(activeClip);
-    pendingSeekRef.current = startSec;
-    setCurrentTime(startSec);
+    const restoringPause = paused?.key === key;
+    const position = restoringPause ? Math.max(startSec, paused.time) : startSec;
+    pendingSeekRef.current = position;
+    setCurrentTime(position);
     setMediaDuration(activeClip.durationSec || 0);
 
     el.src = buildTilawaStreamUrl(activeClip.filePath);
     el.playbackRate = playbackRate;
     el.load();
-    if (shouldAutoPlayOnLoad) {
+    if (restoringPause) {
+      setShouldAutoPlayOnLoad(false);
+    } else if (shouldAutoPlayOnLoad) {
       void el.play().catch(() => setIsPlaying(false));
     }
-  }, [activeClip, playbackRate, shouldAutoPlayOnLoad]);
+  }, [activeClip, playbackRate, shouldAutoPlayOnLoad, playerMounted]);
 
   const incrementPlayCount = useCallback(
     (clipId: string) => {

@@ -434,6 +434,109 @@ pub fn initialize_schema(db: &Connection) -> ApiResult<()> {
     Ok(())
 }
 
+/// Strict WAL checkpoint that fails if `busy != 0` so uncheckpointed WAL pages are never dropped.
+pub fn checkpoint_wal_strict(conn: &Connection) -> ApiResult<()> {
+    let (busy, _log, _checkpointed): (i64, i64, i64) = conn.query_row(
+        "PRAGMA wal_checkpoint(TRUNCATE)",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    if busy != 0 {
+        return Err(AppError::internal(
+            "تعذر تصفية سجل WAL لوجود قارئ أو معاملة نشطة على قاعدة البيانات",
+        ));
+    }
+    Ok(())
+}
+
+/// Parses an ISO-8601 timestamp (`YYYY-MM-DD[THH:MM[:SS[.fff]]][Z|±HH:MM]`) into Unix epoch milliseconds.
+pub fn parse_iso_to_epoch_ms(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    if s.len() < 10 {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    let parse_u = |a: usize, b: usize| -> Option<i64> {
+        std::str::from_utf8(bytes.get(a..b)?).ok()?.parse::<i64>().ok()
+    };
+    let year = parse_u(0, 4)?;
+    if bytes.get(4) != Some(&b'-') {
+        return None;
+    }
+    let month = parse_u(5, 7)?;
+    if !(1..=12).contains(&month) || bytes.get(7) != Some(&b'-') {
+        return None;
+    }
+    let day = parse_u(8, 10)?;
+    if !(1..=31).contains(&day) {
+        return None;
+    }
+    let (mut hour, mut min, mut sec, mut ms, mut offset_sec) = (0i64, 0i64, 0i64, 0i64, 0i64);
+    if s.len() > 10 && matches!(bytes[10], b'T' | b't' | b' ') {
+        hour = parse_u(11, 13)?;
+        if bytes.get(13) == Some(&b':') {
+            min = parse_u(14, 16)?;
+            let mut idx = 16usize;
+            if bytes.get(idx) == Some(&b':') {
+                sec = parse_u(idx + 1, idx + 3)?;
+                idx += 3;
+            }
+            if bytes.get(idx) == Some(&b'.') {
+                idx += 1;
+                let frac_start = idx;
+                while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+                    idx += 1;
+                }
+                let digits = &s[frac_start..idx];
+                if !digits.is_empty() {
+                    let take = digits.len().min(3);
+                    let mut val: i64 = digits[..take].parse().ok()?;
+                    for _ in take..3 {
+                        val *= 10;
+                    }
+                    ms = val;
+                }
+            }
+            if idx < bytes.len() {
+                match bytes[idx] {
+                    b'Z' | b'z' => {}
+                    b'+' | b'-' => {
+                        let sign = if bytes[idx] == b'+' { 1 } else { -1 };
+                        let oh = parse_u(idx + 1, idx + 3)?;
+                        let om = if bytes.get(idx + 3) == Some(&b':') {
+                            parse_u(idx + 4, idx + 6)?
+                        } else if idx + 5 <= bytes.len() {
+                            parse_u(idx + 3, idx + 5)?
+                        } else {
+                            0
+                        };
+                        offset_sec = sign * (oh * 3600 + om * 60);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    // Howard Hinnant's days_from_civil (exact over proleptic Gregorian calendar).
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let m = month;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let secs = days * 86_400 + hour * 3600 + min * 60 + sec - offset_sec;
+    Some(secs.saturating_mul(1000).saturating_add(ms))
+}
+
+/// Compares two ISO timestamps accurately across timezone offsets and fractional precision.
+pub fn compare_timestamps(a: &str, b: &str) -> std::cmp::Ordering {
+    match (parse_iso_to_epoch_ms(a), parse_iso_to_epoch_ms(b)) {
+        (Some(ea), Some(eb)) => ea.cmp(&eb),
+        _ => a.cmp(b),
+    }
+}
+
 /// Atomically replaces a vault's `aljami.db` while holding `db_conns` mutex so no concurrent handler reopens it mid-copy.
 pub fn replace_vault_database(
     conns: &Mutex<HashMap<PathBuf, Connection>>,
@@ -448,15 +551,83 @@ pub fn replace_vault_database(
         .map_err(|_| AppError::internal("SQLite connection mutex poisoned"))?;
 
     if let Some(conn) = guard.remove(&canonical) {
-        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        let cp_res = checkpoint_wal_strict(&conn);
+        if let Err(e) = cp_res {
+            guard.insert(canonical, conn);
+            return Err(e);
+        }
         drop(conn);
     }
     fs::create_dir_all(&canonical)?;
     fs::create_dir_all(canonical.join("Attachments"))?;
     let live_db = canonical.join(ALJAMI_DB_FILENAME);
-    let _ = fs::remove_file(canonical.join("aljami.db-wal"));
-    let _ = fs::remove_file(canonical.join("aljami.db-shm"));
-    fs::copy(src_db_path, &live_db)?;
+    let wal_file = canonical.join(format!("{ALJAMI_DB_FILENAME}-wal"));
+    let shm_file = canonical.join(format!("{ALJAMI_DB_FILENAME}-shm"));
+    let tmp_swap = canonical.join(format!(
+        ".tmp_swap_{}_{}.db",
+        std::process::id(),
+        crate::state::random_u32()
+    ));
+    let copy_res = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut src_f = fs::File::open(src_db_path)?;
+        let mut dst_f = fs::File::create(&tmp_swap)?;
+        std::io::copy(&mut src_f, &mut dst_f)?;
+        dst_f.flush()?;
+        dst_f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = copy_res {
+        let _ = fs::remove_file(&tmp_swap);
+        return Err(e.into());
+    }
+    // Never delete live -wal/-shm BEFORE the replacement DB is atomically in place!
+    if fs::rename(&tmp_swap, &live_db).is_err() {
+        let suffix = format!("{}_{}", std::process::id(), crate::state::random_u32());
+        let bak_db = canonical.join(format!(".tmp_old_{suffix}.db"));
+        let bak_wal = canonical.join(format!(".tmp_old_{suffix}.db-wal"));
+        let bak_shm = canonical.join(format!(".tmp_old_{suffix}.db-shm"));
+        let moved_old = if live_db.exists() {
+            fs::rename(&live_db, &bak_db).is_ok()
+        } else {
+            false
+        };
+        let moved_wal = if wal_file.exists() {
+            fs::rename(&wal_file, &bak_wal).is_ok()
+        } else {
+            false
+        };
+        let moved_shm = if shm_file.exists() {
+            fs::rename(&shm_file, &bak_shm).is_ok()
+        } else {
+            false
+        };
+        if let Err(e) = fs::rename(&tmp_swap, &live_db) {
+            if moved_old {
+                let _ = fs::rename(&bak_db, &live_db);
+            }
+            if moved_wal {
+                let _ = fs::rename(&bak_wal, &wal_file);
+            }
+            if moved_shm {
+                let _ = fs::rename(&bak_shm, &shm_file);
+            }
+            let _ = fs::remove_file(&tmp_swap);
+            return Err(e.into());
+        }
+        if moved_old {
+            let _ = fs::remove_file(&bak_db);
+        }
+        if moved_wal {
+            let _ = fs::remove_file(&bak_wal);
+        }
+        if moved_shm {
+            let _ = fs::remove_file(&bak_shm);
+        }
+    } else {
+        let _ = fs::remove_file(&wal_file);
+        let _ = fs::remove_file(&shm_file);
+    }
     Ok(())
 }
 
@@ -652,6 +823,24 @@ pub fn get_kv_in_db(db: &Connection, key: &str) -> ApiResult<Option<Value>> {
     }
 }
 
+/// Strict variant used during backup imports so corrupt JSON in `kv_store` fails instead of becoming `Null`.
+pub fn get_kv_strict_in_db(db: &Connection, key: &str) -> ApiResult<Option<Value>> {
+    let raw: Option<String> = db
+        .query_row("SELECT value_json FROM kv_store WHERE key = ?1", params![key], |row| {
+            crate::db::compression::decode_col(row, 0)
+        })
+        .optional()?
+        .flatten();
+    match raw {
+        Some(s) => {
+            let parsed = serde_json::from_str::<Value>(&s)
+                .map_err(|e| AppError::bad_request(format!("بيانات الإعداد/المفتاح ({key}) تالفة داخل قاعدة البيانات: {e}")))?;
+            Ok(Some(parsed))
+        }
+        None => Ok(None),
+    }
+}
+
 pub fn default_ai_settings_json() -> Value {
     json!({
         "enabled": false,
@@ -718,6 +907,13 @@ pub fn sanitize_ai_settings_json(incoming: Option<&Value>, defaults: Option<&Val
         .and_then(|v| v.as_str())
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
+        .or_else(|| {
+            def_obj
+                .and_then(|o| o.get("endpoint"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+        })
         .unwrap_or(default_endpoint)
         .trim_end_matches('/')
         .to_string();
@@ -889,6 +1085,27 @@ pub fn merge_settings_in_db(
     incoming: Option<&Value>,
     replace: bool,
 ) -> ApiResult<(bool, Value)> {
+    merge_settings_in_db_impl(db, vault_path, incoming, replace, false)
+}
+
+/// Variant for backup/archive imports in Merge mode: never overwrites local `vaultPath`
+/// or wipes existing non-empty AI credentials/endpoint/model with blank incoming values.
+pub fn merge_import_settings_in_db(
+    db: &Connection,
+    vault_path: &Path,
+    incoming: Option<&Value>,
+    replace: bool,
+) -> ApiResult<(bool, Value)> {
+    merge_settings_in_db_impl(db, vault_path, incoming, replace, !replace)
+}
+
+fn merge_settings_in_db_impl(
+    db: &Connection,
+    vault_path: &Path,
+    incoming: Option<&Value>,
+    replace: bool,
+    protect_local_machine_fields: bool,
+) -> ApiResult<(bool, Value)> {
     let safe_vault = resolve_safe_vault_path(Some(&vault_path.to_string_lossy()));
     let existing = get_kv_in_db(db, "settings")?;
     let exists = existing.is_some();
@@ -907,27 +1124,38 @@ pub fn merge_settings_in_db(
     if let Some(Value::Object(inc_map)) = incoming {
         if let Some(out_map) = out.as_object_mut() {
             for (k, v) in inc_map {
-                if k != "ai" {
+                if k != "ai" && !(protect_local_machine_fields && k == "vaultPath") {
                     out_map.insert(k.clone(), v.clone());
                 }
             }
         }
     }
 
-    let safe_vault_str = incoming
-        .and_then(|v| v.get("vaultPath"))
-        .and_then(|v| v.as_str())
-        .or_else(|| {
-            if !replace {
-                existing.as_ref().and_then(|v| v.get("vaultPath")).and_then(|v| v.as_str())
-            } else {
-                None
-            }
-        })
-        .map(|s| s.trim())
-        .filter(|s| resolve_safe_vault_path(Some(s)).to_string_lossy() == *s)
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| safe_vault.to_string_lossy().to_string());
+    let safe_vault_str = if protect_local_machine_fields {
+        existing
+            .as_ref()
+            .and_then(|v| v.get("vaultPath"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .filter(|s| resolve_safe_vault_path(Some(s)).to_string_lossy() == *s)
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| safe_vault.to_string_lossy().to_string())
+    } else {
+        incoming
+            .and_then(|v| v.get("vaultPath"))
+            .and_then(|v| v.as_str())
+            .or_else(|| {
+                if !replace {
+                    existing.as_ref().and_then(|v| v.get("vaultPath")).and_then(|v| v.as_str())
+                } else {
+                    None
+                }
+            })
+            .map(|s| s.trim())
+            .filter(|s| resolve_safe_vault_path(Some(s)).to_string_lossy() == *s)
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| safe_vault.to_string_lossy().to_string())
+    };
 
     let ex_ai = if replace {
         None
@@ -935,8 +1163,56 @@ pub fn merge_settings_in_db(
         existing.as_ref().and_then(|v| v.get("ai"))
     };
     let merged_ex_ai = sanitize_ai_settings_json(ex_ai, None);
-    let inc_ai = incoming.and_then(|v| v.get("ai"));
-    let final_ai = sanitize_ai_settings_json(inc_ai, Some(&merged_ex_ai));
+    let inc_ai_owned: Option<Value> = if protect_local_machine_fields {
+        incoming.and_then(|v| v.get("ai")).and_then(|v| v.as_object()).map(|inc_obj| {
+            let mut filtered = inc_obj.clone();
+            for key in ["apiKey", "endpoint", "selectedModel", "systemPrompt"] {
+                let inc_empty = filtered
+                    .get(key)
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.trim().is_empty())
+                    .unwrap_or(true);
+                let ex_non_empty = merged_ex_ai
+                    .get(key)
+                    .and_then(|x| x.as_str())
+                    .is_some_and(|s| !s.trim().is_empty());
+                if inc_empty && ex_non_empty {
+                    filtered.remove(key);
+                }
+            }
+            if let Some(ex_key) = merged_ex_ai.get("apiKey").and_then(|x| x.as_str()).filter(|s| !s.trim().is_empty()) {
+                // In merge import, never replace an existing configured API key (or its matching provider/endpoint) with an imported one.
+                filtered.insert("apiKey".to_string(), Value::String(ex_key.to_string()));
+                if let Some(ex_prov) = merged_ex_ai.get("provider") {
+                    filtered.insert("provider".to_string(), ex_prov.clone());
+                }
+                if let Some(ex_ep) = merged_ex_ai.get("endpoint").and_then(|x| x.as_str()).filter(|s| !s.trim().is_empty()) {
+                    filtered.insert("endpoint".to_string(), Value::String(ex_ep.to_string()));
+                }
+            }
+            // Never disable an already-enabled local AI config or wipe non-empty availableModels on merge import.
+            if merged_ex_ai.get("enabled").and_then(|v| v.as_bool()) == Some(true)
+                && filtered.get("enabled").and_then(|v| v.as_bool()) == Some(false)
+            {
+                filtered.remove("enabled");
+            }
+            let ex_models_non_empty = merged_ex_ai
+                .get("availableModels")
+                .and_then(|v| v.as_array())
+                .is_some_and(|a| !a.is_empty());
+            let inc_models_empty = filtered
+                .get("availableModels")
+                .and_then(|v| v.as_array())
+                .is_some_and(|a| a.is_empty());
+            if ex_models_non_empty && inc_models_empty {
+                filtered.remove("availableModels");
+            }
+            Value::Object(filtered)
+        })
+    } else {
+        incoming.and_then(|v| v.get("ai")).cloned()
+    };
+    let final_ai = sanitize_ai_settings_json(inc_ai_owned.as_ref(), Some(&merged_ex_ai));
 
     if let Some(out_map) = out.as_object_mut() {
         out_map.insert("vaultPath".to_string(), Value::String(safe_vault_str));

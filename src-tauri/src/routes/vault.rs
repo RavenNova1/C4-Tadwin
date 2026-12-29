@@ -171,6 +171,7 @@ async fn save_masala(
     State(state): State<AppState>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     state.set_vault_path(target.clone());
     let att_dir = target.join("Attachments");
@@ -230,6 +231,7 @@ async fn delete_masala(
     AxumPath(id): AxumPath<String>,
     Query(q): Query<DeleteMasalaQuery>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let permanent = matches!(q.permanent.as_deref(), Some("1" | "true"));
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     let (found, was_perm, masala) =
@@ -248,6 +250,7 @@ async fn restore_masala(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     let restored = state.with_db(&target, |db| restore_masala_in_db(db, &id))?;
     match restored {
@@ -261,6 +264,7 @@ async fn create_masala_backup(
     AxumPath(id): AxumPath<String>,
     body_opt: Option<Json<Value>>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let body = body_opt.map(|b| b.0).unwrap_or_else(|| json!({}));
     let reason = body.get("reason").and_then(|v| v.as_str());
     let label = body.get("label").and_then(|v| v.as_str());
@@ -301,6 +305,7 @@ async fn update_masala_backup(
     AxumPath((id, filename)): AxumPath<(String, String)>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let label_opt = body.get("label").map(|v| v.as_str());
     let pinned_opt = body.get("pinned").and_then(|v| v.as_bool());
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
@@ -314,6 +319,7 @@ async fn delete_masala_backup(
     State(state): State<AppState>,
     AxumPath((id, filename)): AxumPath<(String, String)>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     let res = state.with_db(&target, |db| delete_masala_backup_in_db(db, &id, &filename))?;
     Ok(Json(res))
@@ -329,12 +335,23 @@ async fn save_draft_scratchpad(
     State(state): State<AppState>,
     Json(mut body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     let att_dir = target.join("Attachments");
+    let mut created_files = Vec::new();
     if let Some(doc_val) = body.get_mut("doc") {
-        crate::media::extract_base64_images_from_doc(doc_val, &att_dir);
+        crate::media::extract_base64_images_from_doc_tracked(
+            doc_val,
+            &att_dir,
+            &mut created_files,
+        );
     }
-    state.with_db(&target, |db| set_kv_in_db(db, "global_draft_scratchpad", &body))?;
+    if let Err(e) = state.with_db(&target, |db| set_kv_in_db(db, "global_draft_scratchpad", &body)) {
+        for p in created_files {
+            let _ = fs::remove_file(p);
+        }
+        return Err(e);
+    }
     Ok(Json(json!({ "success": true })))
 }
 
@@ -343,6 +360,7 @@ async fn restore_masala_backup(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let filename = body
         .get("backupFilename")
         .and_then(|v| v.as_str())
@@ -370,6 +388,7 @@ async fn link_mention(
     AxumPath(target_id): AxumPath<String>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let source_id = body
         .get("sourceMasalaId")
         .and_then(|v| v.as_str())
@@ -402,6 +421,7 @@ async fn save_folders(
     State(state): State<AppState>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let folders = if body.is_array() {
         body
     } else if let Some(arr) = body.get("folders").filter(|v| v.is_array()) {
@@ -505,20 +525,26 @@ async fn switch_path(
 }
 
 async fn create_vault_zip_backup(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
-    let backups_dir = target.join("Backups");
-    fs::create_dir_all(&backups_dir)?;
-
-    let bytes = build_zip_backup_bytes(&state, &target)?;
-    let ts = local_ymd_hms_now();
-    let filename = format!("aljami_backup_{ts}.zip");
-    let dest = backups_dir.join(&filename);
-    fs::write(&dest, &bytes)?;
+    let st = state.clone();
+    let (filename, bytes_len, dest) = tokio::task::spawn_blocking(move || -> ApiResult<(String, usize, PathBuf)> {
+        let backups_dir = target.join("Backups");
+        fs::create_dir_all(&backups_dir)?;
+        let bytes = build_zip_backup_bytes(&st, &target)?;
+        let ts = local_ymd_hms_now();
+        let filename = format!("aljami_backup_{ts}.zip");
+        let dest = backups_dir.join(&filename);
+        fs::write(&dest, &bytes)?;
+        Ok((filename, bytes.len(), dest))
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("تعذر إنشاء النسخة الاحتياطية: {e}")))??;
 
     Ok(Json(json!({
         "success": true,
         "filename": filename,
-        "bytes": bytes.len(),
+        "bytes": bytes_len,
         "downloadUrl": format!("/api/vault/download-backup/{filename}"),
         "fullPath": dest.to_string_lossy().to_string()
     })))
@@ -595,11 +621,17 @@ async fn import_vault_json(
     State(state): State<AppState>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let replace = body.get("mode").and_then(|v| v.as_str()) == Some("replace");
-    let payload = body.get("data").unwrap_or(&body);
+    let payload = body.get("data").unwrap_or(&body).clone();
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
+    let st = state.clone();
 
-    let (mc, fc, ac, sah, bk) = apply_vault_import_payload(&state, &target, payload, replace)?;
+    let (mc, fc, ac, sah, bk) = tokio::task::spawn_blocking(move || {
+        apply_vault_import_payload(&st, &target, &payload, replace)
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("تعذر تنفيذ الاستيراد: {e}")))??;
     Ok(Json(json!({
         "success": true,
         "importedMasailCount": mc,
@@ -611,6 +643,13 @@ async fn import_vault_json(
     })))
 }
 
+struct TempFileGuard(PathBuf);
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 #[derive(Deserialize)]
 struct ImportZipRawQuery {
     mode: Option<String>,
@@ -618,23 +657,38 @@ struct ImportZipRawQuery {
 
 async fn import_vault_zip_raw(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     Query(q): Query<ImportZipRawQuery>,
     body: Body,
 ) -> ApiResult<Json<Value>> {
-    use std::io::Write;
+    use tokio::io::AsyncWriteExt;
+    const MAX_STREAM_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+    if let Some(cl) = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())
+    {
+        if cl > MAX_STREAM_BYTES {
+            return Err(AppError::bad_request("حجم الأرشيف يتجاوز الحد المسموح (2 GB)"));
+        }
+    }
+    static STREAM_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = STREAM_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let replace = q.mode.as_deref() == Some("replace");
     let temp_path = std::env::temp_dir().join(format!(
-        "aljami_import_stream_{}_{}.bin",
+        "aljami_import_stream_{}_{}_{}.bin",
         std::process::id(),
-        crate::state::now_millis()
+        crate::state::now_millis(),
+        seq
     ));
+    // Share ownership with spawn_blocking so disconnect never unlinks the file while Rust is reading it.
+    let temp_guard = std::sync::Arc::new(TempFileGuard(temp_path.clone()));
 
-    let write_res: ApiResult<u64> = async {
-        let mut file = fs::File::create(&temp_path)?;
+    let total_bytes: u64 = {
+        let mut file = tokio::fs::File::create(&temp_path).await?;
         let stream = body.into_data_stream();
         let mut pinned = std::pin::pin!(stream);
-        let mut total_bytes: u64 = 0;
-        const MAX_STREAM_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+        let mut total: u64 = 0;
 
         loop {
             let next_item = std::future::poll_fn(|cx| {
@@ -644,28 +698,33 @@ async fn import_vault_zip_raw(
             let Some(chunk_res) = next_item else { break };
             let chunk = chunk_res
                 .map_err(|e| AppError::bad_request(format!("فشل استقبال بيانات الأرشيف: {e}")))?;
-            total_bytes = total_bytes.saturating_add(chunk.len() as u64);
-            if total_bytes > MAX_STREAM_BYTES {
+            total = total.saturating_add(chunk.len() as u64);
+            if total > MAX_STREAM_BYTES {
                 return Err(AppError::bad_request("حجم الأرشيف يتجاوز الحد المسموح (2 GB)"));
             }
-            file.write_all(&chunk)?;
+            file.write_all(&chunk).await?;
         }
-        file.flush()?;
-        Ok(total_bytes)
-    }
-    .await;
-
-    let result = match write_res {
-        Ok(total) if total == 0 => Err(AppError::bad_request("ملف الأرشيف فارغ")),
-        Ok(_) => {
-            let target = ensure_vault_subdirs(&state.get_vault_path())?;
-            import_zip_archive_path(&state, &target, &temp_path, replace)
-        }
-        Err(e) => Err(e),
+        file.flush().await?;
+        file.sync_all().await?;
+        total
     };
-    let _ = fs::remove_file(&temp_path);
 
-    let (mc, fc, ac, sah, bk) = result?;
+    if total_bytes == 0 {
+        return Err(AppError::bad_request("ملف الأرشيف فارغ"));
+    }
+
+    let _guard = state.settings_write_lock.lock().await;
+    let target = ensure_vault_subdirs(&state.get_vault_path())?;
+    let st = state.clone();
+    let tg_for_task = temp_guard.clone();
+    let (mc, fc, ac, sah, bk) = tokio::task::spawn_blocking(move || {
+        let res = import_zip_archive_path(&st, &target, &tg_for_task.0, replace);
+        drop(tg_for_task);
+        res
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("تعذر استخراج الأرشيف: {e}")))??;
+
     Ok(Json(json!({
         "success": true,
         "importedMasailCount": mc,
@@ -681,6 +740,7 @@ async fn import_vault_zip(
     State(state): State<AppState>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let replace = body.get("mode").and_then(|v| v.as_str()) == Some("replace");
     let b64 = body
         .get("base64Data")
@@ -693,7 +753,12 @@ async fn import_vault_zip(
         .map_err(|_| AppError::bad_request("صيغة Base64 للملف غير صالحة"))?;
 
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
-    let (mc, fc, ac, sah, bk) = import_zip_archive_bytes(&state, &target, &bytes, replace)?;
+    let st = state.clone();
+    let (mc, fc, ac, sah, bk) = tokio::task::spawn_blocking(move || {
+        import_zip_archive_bytes(&st, &target, &bytes, replace)
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("تعذر استخراج الأرشيف: {e}")))??;
     Ok(Json(json!({
         "success": true,
         "importedMasailCount": mc,
@@ -765,13 +830,17 @@ async fn run_auto_backup(
     State(state): State<AppState>,
     body_opt: Option<Json<Value>>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let force = body_opt
         .as_ref()
         .and_then(|b| b.0.get("force"))
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
-    let res = ensure_daily_auto_backup(&state, &target, force)?;
+    let st = state.clone();
+    let res = tokio::task::spawn_blocking(move || ensure_daily_auto_backup(&st, &target, force))
+        .await
+        .map_err(|e| AppError::internal(format!("تعذر إنشاء النسخة التلقائية: {e}")))??;
     Ok(Json(res))
 }
 
@@ -779,12 +848,17 @@ async fn post_restore_auto_backup(
     State(state): State<AppState>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let filename = body
         .get("filename")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| AppError::bad_request("اسم ملف النسخة التلقائية مطلوب"))?;
+        .ok_or_else(|| AppError::bad_request("اسم ملف النسخة التلقائية مطلوب"))?
+        .to_string();
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
-    let res = restore_auto_backup(&state, &target, filename)?;
+    let st = state.clone();
+    let res = tokio::task::spawn_blocking(move || restore_auto_backup(&st, &target, &filename))
+        .await
+        .map_err(|e| AppError::internal(format!("تعذر استعادة النسخة التلقائية: {e}")))??;
     Ok(Json(res))
 }
 
@@ -806,27 +880,76 @@ async fn download_universal_zip_backup(State(state): State<AppState>) -> ApiResu
 }
 
 async fn create_universal_backup(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
-    let backups_dir = target.join("Backups");
-    fs::create_dir_all(&backups_dir)?;
+    let st = state.clone();
+    let (filename, raw_len, comp_len, dest) = tokio::task::spawn_blocking(move || -> ApiResult<(String, u64, u64, PathBuf)> {
+        use std::io::Write;
 
-    let snapshot = build_complete_vault_snapshot(&state, &target, true)?;
-    let raw_bytes = serde_json::to_vec(&snapshot)
-        .map_err(|e| AppError::internal(format!("تعذر إنشاء النسخة الشاملة: {e}")))?;
-    let compressed = zstd::bulk::compress(&raw_bytes, 15)
-        .map_err(|e| AppError::internal(format!("تعذر ضغط النسخة الشاملة: {e}")))?;
+        struct CountingWriter<W> {
+            inner: W,
+            bytes: u64,
+        }
+        impl<W: Write> Write for CountingWriter<W> {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                let n = self.inner.write(buf)?;
+                self.bytes = self.bytes.saturating_add(n as u64);
+                Ok(n)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.inner.flush()
+            }
+        }
 
-    let ts = local_ymd_hms_now();
-    let filename = format!("aljami_universal_backup_{ts}.json.zst");
-    let dest = backups_dir.join(&filename);
-    fs::write(&dest, &compressed)?;
+        let backups_dir = target.join("Backups");
+        fs::create_dir_all(&backups_dir)?;
+
+        let snapshot = build_complete_vault_snapshot(&st, &target, true)?;
+        let ts = local_ymd_hms_now();
+        let filename = format!("aljami_universal_backup_{ts}.json.zst");
+        let dest = backups_dir.join(&filename);
+        let tmp_dest = backups_dir.join(format!(".tmp_univ_{}_{}.json.zst", std::process::id(), ts));
+
+        let write_res = (|| -> ApiResult<(u64, u64)> {
+            let out_file = fs::File::create(&tmp_dest)?;
+            let encoder = zstd::stream::write::Encoder::new(std::io::BufWriter::new(out_file), 15)
+                .map_err(|e| AppError::internal(format!("تعذر تهيئة ضغط النسخة الشاملة: {e}")))?;
+            let mut cw = CountingWriter {
+                inner: encoder,
+                bytes: 0,
+            };
+            serde_json::to_writer(&mut cw, &snapshot)
+                .map_err(|e| AppError::internal(format!("تعذر إنشاء النسخة الشاملة: {e}")))?;
+            let raw_bytes = cw.bytes;
+            let buf_writer = cw
+                .inner
+                .finish()
+                .map_err(|e| AppError::internal(format!("تعذر إنهاء ضغط النسخة الشاملة: {e}")))?;
+            let file = buf_writer
+                .into_inner()
+                .map_err(|e| AppError::internal(format!("تعذر تفريغ بيانات النسخة الشاملة: {e}")))?;
+            file.sync_all()?;
+            drop(file);
+            let comp_bytes = fs::metadata(&tmp_dest)?.len();
+            fs::rename(&tmp_dest, &dest)?;
+            Ok((raw_bytes, comp_bytes))
+        })();
+
+        if write_res.is_err() {
+            let _ = fs::remove_file(&tmp_dest);
+        }
+        let (raw_len, comp_len) = write_res?;
+        Ok((filename, raw_len, comp_len, dest))
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("تعذر إنشاء النسخة الشاملة: {e}")))??;
 
     Ok(Json(json!({
         "success": true,
         "filename": filename,
         "compressed": true,
-        "rawBytes": raw_bytes.len(),
-        "bytes": compressed.len(),
+        "rawBytes": raw_len,
+        "bytes": comp_len,
         "downloadUrl": format!("/api/vault/download-backup/{filename}"),
         "fullPath": dest.to_string_lossy().to_string(),
     })))
@@ -841,6 +964,7 @@ async fn get_db_stats(State(state): State<AppState>) -> ApiResult<Json<Value>> {
 }
 
 async fn optimize_db(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     let db_path = target.join(ALJAMI_DB_FILENAME);
     let wal_path = target.join("aljami.db-wal");

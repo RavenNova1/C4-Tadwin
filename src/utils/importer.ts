@@ -130,11 +130,22 @@ export function markdownToTipTapDoc(text: string): { title: string; doc: any; ta
 export async function parseImportFile(file: File): Promise<ParsedImportData> {
   const filename = file.name;
   const filesize = file.size;
+  const lowerName = filename.toLowerCase();
   const extension = filename.split('.').pop()?.toLowerCase() || '';
 
-  // 1. ZIP Archive or Direct SQLite Database (.db)
-  if (extension === 'zip' || extension === 'db' || extension === 'sqlite' || extension === 'sqlite3') {
-    const isSqliteDb = extension !== 'zip';
+  // 1. ZIP Archive, Direct SQLite Database (.db/.sqlite/.sqlite3), or Zstd-compressed backup (.zst/.db.zst/.json.zst)
+  if (
+    extension === 'zip' ||
+    extension === 'db' ||
+    extension === 'sqlite' ||
+    extension === 'sqlite3' ||
+    extension === 'zst' ||
+    lowerName.endsWith('.db.zst') ||
+    lowerName.endsWith('.sqlite.zst') ||
+    lowerName.endsWith('.json.zst')
+  ) {
+    const isZst = extension === 'zst';
+    const isSqliteDb = extension !== 'zip' && !isZst;
     return {
       type: 'zip_archive',
       filename,
@@ -142,9 +153,11 @@ export async function parseImportFile(file: File): Promise<ParsedImportData> {
       masailCount: -1, // Determined on server extraction
       foldersCount: -1,
       hasSettings: true,
-      summaryText: isSqliteDb
-        ? 'قاعدة بيانات الخزانة المحمولة (aljami.db) — تضم كافة المسائل، الأبواب والمجلدات، اللقطات الاحتياطية، الإعدادات، والصحابة والفواصل'
-        : 'أرشيف خزانة شامل (.ZIP) — يضم قاعدة البيانات، المرفقات، المسائل، الأبواب والمجلدات، الإعدادات، وحافظ الصحابة والفواصل',
+      summaryText: isZst
+        ? 'نسخة احتياطية مضغوطة بـ Zstandard (.zst) — سيتم فك ضغطها والتحقق من سلامتها تلقائياً قبل الاستيراد'
+        : isSqliteDb
+          ? 'قاعدة بيانات الخزانة المحمولة (aljami.db) — تضم كافة المسائل، الأبواب والمجلدات، اللقطات الاحتياطية، الإعدادات، والصحابة والفواصل'
+          : 'أرشيف خزانة شامل (.ZIP) — يضم قاعدة البيانات، المرفقات، المسائل، الأبواب والمجلدات، الإعدادات، وحافظ الصحابة والفواصل',
       rawPayload: null,
       rawFile: file,
     };

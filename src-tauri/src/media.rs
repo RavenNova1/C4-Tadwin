@@ -320,16 +320,31 @@ pub fn parse_byte_range(range_header: Option<&str>, file_size: u64) -> ByteRange
 }
 
 pub fn extract_base64_images_from_doc(content: &mut Value, attachments_dir: &Path) -> usize {
+    let mut created = Vec::new();
+    extract_base64_images_from_doc_tracked(content, attachments_dir, &mut created)
+}
+
+/// Extracts base64 images and records ONLY newly created file paths so callers can remove orphans if DB commit fails.
+pub fn extract_base64_images_from_doc_tracked(
+    content: &mut Value,
+    attachments_dir: &Path,
+    created_files: &mut Vec<PathBuf>,
+) -> usize {
     let mut extracted = 0;
-    walk_extract(content, attachments_dir, &mut extracted);
+    walk_extract(content, attachments_dir, &mut extracted, created_files);
     extracted
 }
 
-fn walk_extract(node: &mut Value, attachments_dir: &Path, extracted: &mut usize) {
+fn walk_extract(
+    node: &mut Value,
+    attachments_dir: &Path,
+    extracted: &mut usize,
+    created_files: &mut Vec<PathBuf>,
+) {
     match node {
         Value::Array(arr) => {
             for item in arr.iter_mut() {
-                walk_extract(item, attachments_dir, extracted);
+                walk_extract(item, attachments_dir, extracted, created_files);
             }
         }
         Value::Object(map) => {
@@ -337,7 +352,10 @@ fn walk_extract(node: &mut Value, attachments_dir: &Path, extracted: &mut usize)
             if is_image {
                 if let Some(attrs) = map.get_mut("attrs").and_then(|v| v.as_object_mut()) {
                     if let Some(src) = attrs.get("src").and_then(|v| v.as_str()).map(|s| s.to_string()) {
-                        if let Some(filename) = try_save_data_uri_image(&src, attachments_dir) {
+                        if let Some((filename, created_path)) = try_save_data_uri_image_tracked(&src, attachments_dir) {
+                            if let Some(p) = created_path {
+                                created_files.push(p);
+                            }
                             attrs.insert(
                                 "src".to_string(),
                                 Value::String(format!("/api/attachments/{filename}")),
@@ -348,7 +366,7 @@ fn walk_extract(node: &mut Value, attachments_dir: &Path, extracted: &mut usize)
                 }
             }
             if let Some(children) = map.get_mut("content") {
-                walk_extract(children, attachments_dir, extracted);
+                walk_extract(children, attachments_dir, extracted, created_files);
             }
         }
         _ => {}
@@ -443,7 +461,7 @@ pub fn stream_file_range_body(path: PathBuf, start: u64, total_len: u64) -> Body
     Body::from_stream(ChunkReceiverStream(rx))
 }
 
-fn try_save_data_uri_image(src: &str, attachments_dir: &Path) -> Option<String> {
+fn try_save_data_uri_image_tracked(src: &str, attachments_dir: &Path) -> Option<(String, Option<PathBuf>)> {
     if !src.starts_with("data:image/") {
         return None;
     }
@@ -464,10 +482,35 @@ fn try_save_data_uri_image(src: &str, attachments_dir: &Path) -> Option<String> 
         return None;
     }
     let target = attachments_dir.join(&filename);
-    if !target.exists() && fs::write(&target, &decoded).is_err() {
+    if target.exists() && fs::metadata(&target).map(|m| m.len() > 0).unwrap_or(false) {
+        return Some((filename, None));
+    }
+    let tmp_name = format!(
+        ".tmp_{filename}_{}_{}",
+        std::process::id(),
+        crate::state::random_u32()
+    );
+    let tmp_path = attachments_dir.join(tmp_name);
+    let write_res = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut f = fs::File::create(&tmp_path)?;
+        f.write_all(&decoded)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
         return None;
     }
-    Some(filename)
+    if fs::rename(&tmp_path, &target).is_err() {
+        // Fallback when overwriting an existing 0-byte file on Windows
+        let _ = fs::remove_file(&target);
+        if fs::rename(&tmp_path, &target).is_err() {
+            let _ = fs::remove_file(&tmp_path);
+            return None;
+        }
+    }
+    Some((filename, Some(target)))
 }
 
 #[cfg(test)]

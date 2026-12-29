@@ -268,6 +268,11 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
   const draftEditorRef = useRef<Editor | null>(null);
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
+  const saveChainByKeyRef = useRef<Record<string, Promise<void>>>({});
+  const latestRevByKeyRef = useRef<Record<string, number>>({});
+  const persistedRevByKeyRef = useRef<Record<string, number>>({});
+  const failedGlobalDraftRef = useRef<{ docJson: any; plainText: string; rev: number } | null>(null);
+  const failedLocalDraftIdsRef = useRef<Set<string>>(new Set());
 
   const wikiMenu = useSimpleWikiLinkMenu(draftEditorRef, { enabled: !readOnly });
   wikiMenuOpenRefProxy.current = wikiMenu.wikiMenuOpenRef.current;
@@ -441,17 +446,7 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
     []
   );
 
-  const persistGlobalDoc = useCallback(async (docJson: any, plainText: string): Promise<void> => {
-    setGlobalDraftDoc(docJson);
-    try {
-      localStorage.setItem(
-        GLOBAL_DRAFT_STORAGE_KEY,
-        JSON.stringify({ doc: docJson, plainText, updatedAt: new Date().toISOString() })
-      );
-      window.dispatchEvent(new Event(GLOBAL_DRAFT_EVENT));
-    } catch {
-      // ignore localStorage quota errors
-    }
+  const persistGlobalDoc = useCallback(async (docJson: any, plainText: string, rev: number): Promise<void> => {
     const res = await fetch('/api/vault/draft-scratchpad', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -460,6 +455,20 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
     });
     if (!res.ok) {
       throw new Error(`فشل حفظ المسودة العامة (HTTP ${res.status})`);
+    }
+    // Commit React/localStorage/event state ONLY after SQLite confirms persistence,
+    // and ONLY if no newer revision has been queued (prevents rev=1 from wiping rev=2 in the editor).
+    if (rev === (latestRevByKeyRef.current['global'] || 0)) {
+      setGlobalDraftDoc(docJson);
+      try {
+        localStorage.setItem(
+          GLOBAL_DRAFT_STORAGE_KEY,
+          JSON.stringify({ doc: docJson, plainText, updatedAt: new Date().toISOString() })
+        );
+        window.dispatchEvent(new Event(GLOBAL_DRAFT_EVENT));
+      } catch {
+        // ignore localStorage quota errors
+      }
     }
   }, []);
 
@@ -471,51 +480,110 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
       throwOnError = false
     ): Promise<void> => {
       if (!ed || ed.isDestroyed) return;
-      const docJson = sanitizeTipTapContent(ed.getJSON());
-      const plainText = extractPlainTextFromDraftDoc(docJson);
-      const wc = computeDraftWordCount(plainText);
-      const nonEmpty = hasNonEmptyDraftDoc(docJson, plainText);
-
-      const savedDoc = nonEmpty ? docJson : null;
       if (targetScope === 'local' && !targetMasalaId) return;
 
-      const writePromise = (async () => {
-        if (targetScope === 'local') {
-          hydratedSignatureRef.current = JSON.stringify([savedDoc, plainText]);
-          await Promise.resolve(
-            onSaveMasalaDraftRef.current(targetMasalaId, {
-              draftContent: savedDoc,
-              draftPlainText: plainText,
-              draftWordCount: wc,
-              hasDraft: nonEmpty,
-            })
-          );
-        } else {
-          hydratedSignatureRef.current = JSON.stringify(docJson);
-          await persistGlobalDoc(docJson, plainText);
-        }
-      })();
+      let docJson: any;
+      let plainText = '';
+      try {
+        docJson = sanitizeTipTapContent(ed.getJSON());
+        plainText = extractPlainTextFromDraftDoc(docJson);
+      } catch (readErr) {
+        if (throwOnError) throw readErr;
+        return;
+      }
 
-      inFlightDraftSavesRef.current.add(writePromise);
-      trackVaultWrite(writePromise);
+      const wc = computeDraftWordCount(plainText);
+      const nonEmpty = hasNonEmptyDraftDoc(docJson, plainText);
+      const savedDoc = nonEmpty ? docJson : null;
+      const targetKey = targetScope === 'local' ? `local:${targetMasalaId}` : 'global';
+
+      const rev = (latestRevByKeyRef.current[targetKey] || 0) + 1;
+      latestRevByKeyRef.current[targetKey] = rev;
+      const prevChain = saveChainByKeyRef.current[targetKey] || Promise.resolve();
+
       dirtyRef.current = false;
-      setSaveBadge('saving');
+      if (loadedKeyRef.current === targetKey) {
+        setSaveBadge('saving');
+      }
+
+      const writePromise = prevChain
+        .catch(() => undefined)
+        .then(async () => {
+          if (rev < (persistedRevByKeyRef.current[targetKey] || 0)) {
+            return;
+          }
+          if (targetScope === 'local') {
+            await Promise.resolve(
+              onSaveMasalaDraftRef.current(targetMasalaId, {
+                draftContent: savedDoc,
+                draftPlainText: plainText,
+                draftWordCount: wc,
+                hasDraft: nonEmpty,
+              })
+            );
+            persistedRevByKeyRef.current[targetKey] = Math.max(
+              persistedRevByKeyRef.current[targetKey] || 0,
+              rev
+            );
+            failedLocalDraftIdsRef.current.delete(targetMasalaId);
+            if (loadedKeyRef.current === targetKey && rev === latestRevByKeyRef.current[targetKey]) {
+              hydratedSignatureRef.current = JSON.stringify([savedDoc, plainText]);
+            }
+          } else {
+            await persistGlobalDoc(docJson, plainText, rev);
+            persistedRevByKeyRef.current[targetKey] = Math.max(
+              persistedRevByKeyRef.current[targetKey] || 0,
+              rev
+            );
+            if (failedGlobalDraftRef.current && rev >= failedGlobalDraftRef.current.rev) {
+              failedGlobalDraftRef.current = null;
+            }
+            if (loadedKeyRef.current === targetKey && rev === latestRevByKeyRef.current[targetKey]) {
+              hydratedSignatureRef.current = JSON.stringify(docJson);
+            }
+          }
+        });
+
+      saveChainByKeyRef.current[targetKey] = writePromise;
+      const trackedWrite = writePromise.catch((err) => {
+        const queued = saveChainByKeyRef.current[targetKey];
+        if (latestRevByKeyRef.current[targetKey] > rev && queued && queued !== writePromise) {
+          return queued;
+        }
+        throw err;
+      });
+      inFlightDraftSavesRef.current.add(trackedWrite);
+      trackVaultWrite(trackedWrite);
       try {
         await writePromise;
-        setSaveBadge('saved');
-        window.setTimeout(() => {
-          setSaveBadge((prev) => (prev === 'saved' ? 'idle' : prev));
-        }, 1500);
+        if (loadedKeyRef.current === targetKey && rev === latestRevByKeyRef.current[targetKey]) {
+          setSaveBadge('saved');
+          window.setTimeout(() => {
+            setSaveBadge((prev) => (prev === 'saved' ? 'idle' : prev));
+          }, 1500);
+        }
       } catch (err) {
         console.error('Draft save failed:', err);
-        if (loadedScopeRef.current === targetScope &&
-            (targetScope === 'global' || loadedMasalaIdRef.current === targetMasalaId)) {
-          dirtyRef.current = true;
-          setSaveBadge('error');
+        const superseded = latestRevByKeyRef.current[targetKey] > rev;
+        if (!superseded) {
+          if (targetScope === 'global') {
+            if (!failedGlobalDraftRef.current || rev >= failedGlobalDraftRef.current.rev) {
+              failedGlobalDraftRef.current = { docJson, plainText, rev };
+            }
+          } else {
+            failedLocalDraftIdsRef.current.add(targetMasalaId);
+          }
+          if (loadedKeyRef.current === targetKey) {
+            dirtyRef.current = true;
+            setSaveBadge('error');
+          }
         }
-        if (throwOnError) throw err;
+        if (throwOnError && !superseded) throw err;
       } finally {
-        inFlightDraftSavesRef.current.delete(writePromise);
+        inFlightDraftSavesRef.current.delete(trackedWrite);
+        if (saveChainByKeyRef.current[targetKey] === writePromise) {
+          delete saveChainByKeyRef.current[targetKey];
+        }
       }
     },
     [persistGlobalDoc]
@@ -674,8 +742,10 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
         initialDoc = buildDraftDocFromLegacyNotes(legacyDraftNotes);
       }
     } else {
-      initialDoc =
-        globalDraftDoc && typeof globalDraftDoc === 'object' && globalDraftDoc.type === 'doc'
+      const pendingFailedGlobal = failedGlobalDraftRef.current;
+      initialDoc = pendingFailedGlobal
+        ? sanitizeTipTapContent(pendingFailedGlobal.docJson)
+        : globalDraftDoc && typeof globalDraftDoc === 'object' && globalDraftDoc.type === 'doc'
           ? sanitizeTipTapContent(globalDraftDoc)
           : EMPTY_DOC;
     }
@@ -692,7 +762,8 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
         : JSON.stringify(globalDraftDoc ?? null);
 
     if (loadedKeyRef.current === targetKey) {
-      if (dirtyRef.current || hydratedSignatureRef.current === nextSignature) return;
+      // Never re-hydrate from echo props while dirty OR while a save for this key is actively in flight!
+      if (dirtyRef.current || Boolean(saveChainByKeyRef.current[targetKey]) || hydratedSignatureRef.current === nextSignature) return;
       // Never wipe/teleport an actively focused draft editor on an echo prop update
       if (draftEditor.isFocused) {
         const liveDoc = sanitizeTipTapContent(draftEditor.getJSON());
@@ -714,7 +785,10 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
     hydratedSignatureRef.current = nextSignature;
     loadedScopeRef.current = scope;
     loadedMasalaIdRef.current = masalaId;
-    dirtyRef.current = false;
+    const restoredFailedGlobal = scope === 'global' && Boolean(failedGlobalDraftRef.current);
+    const restoredFailedLocal = scope === 'local' && failedLocalDraftIdsRef.current.has(masalaId);
+    const restoredFailed = restoredFailedGlobal || restoredFailedLocal;
+    dirtyRef.current = restoredFailedGlobal;
     setConfirmClear(false);
     setSlashMenuState((s) => ({ ...s, isOpen: false }));
 
@@ -725,7 +799,7 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
     }
     const plain = draftEditor.getText().trim();
     setWordCount(computeDraftWordCount(plain));
-    setSaveBadge('idle');
+    setSaveBadge(restoredFailed ? 'error' : 'idle');
     isHydratingRef.current = false;
   }, [
     draftEditor,
@@ -748,14 +822,68 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
 
   useEffect(() => {
     const flushNow = (ev?: Event) => {
+      const detail = (ev as CustomEvent<CloseFlushDetail> | undefined)?.detail;
+      const isCloseEvent = ev?.type === 'jami-flush-before-close';
       if (draftEditor && !draftEditor.isDestroyed) {
-        const isCloseEvent = ev?.type === 'jami-flush-before-close';
         const res = flushPendingDraftSave(draftEditor, isCloseEvent);
-        const detail = (ev as CustomEvent<CloseFlushDetail> | undefined)?.detail;
-        detail?.checks?.push(() => !dirtyRef.current);
+        detail?.checks?.push(() => !dirtyRef.current && !failedGlobalDraftRef.current);
         if (detail && Array.isArray(detail.promises)) {
           detail.promises.push(res);
         }
+      }
+      if (isCloseEvent && detail && Array.isArray(detail.retries)) {
+        detail.retries.push(async () => {
+          const pending = failedGlobalDraftRef.current;
+          if (!pending) return;
+          // Skip stale retry if a newer revision already superseded it.
+          if ((latestRevByKeyRef.current['global'] || 0) > pending.rev) return;
+          const retryRev = (latestRevByKeyRef.current['global'] || 0) + 1;
+          latestRevByKeyRef.current['global'] = retryRev;
+          // Keep failedGlobalDraftRef.rev synchronized so a failed retry can be retried again on the next close.
+          const updatedPending = { ...pending, rev: retryRev };
+          failedGlobalDraftRef.current = updatedPending;
+          const prevChain = saveChainByKeyRef.current['global'] || Promise.resolve();
+          const retryPromise = prevChain
+            .catch(() => undefined)
+            .then(async () => {
+              await persistGlobalDoc(updatedPending.docJson, updatedPending.plainText, retryRev);
+              persistedRevByKeyRef.current['global'] = Math.max(
+                persistedRevByKeyRef.current['global'] || 0,
+                retryRev
+              );
+              if (failedGlobalDraftRef.current && retryRev >= failedGlobalDraftRef.current.rev) {
+                failedGlobalDraftRef.current = null;
+              }
+              if (loadedKeyRef.current === 'global' && retryRev === latestRevByKeyRef.current['global']) {
+                dirtyRef.current = false;
+                setSaveBadge('saved');
+              }
+            })
+            .catch((err) => {
+              const superseded = (latestRevByKeyRef.current['global'] || 0) > retryRev;
+              if (!superseded) {
+                if (!failedGlobalDraftRef.current || retryRev >= failedGlobalDraftRef.current.rev) {
+                  failedGlobalDraftRef.current = updatedPending;
+                }
+                if (loadedKeyRef.current === 'global') {
+                  dirtyRef.current = true;
+                  setSaveBadge('error');
+                }
+                throw err;
+              }
+            });
+          saveChainByKeyRef.current['global'] = retryPromise;
+          inFlightDraftSavesRef.current.add(retryPromise);
+          trackVaultWrite(retryPromise);
+          try {
+            await retryPromise;
+          } finally {
+            inFlightDraftSavesRef.current.delete(retryPromise);
+            if (saveChainByKeyRef.current['global'] === retryPromise) {
+              delete saveChainByKeyRef.current['global'];
+            }
+          }
+        });
       }
     };
     window.addEventListener('pagehide', flushNow);
@@ -767,7 +895,7 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
       window.removeEventListener('jami-flush-before-close', flushNow);
       flushNow();
     };
-  }, [draftEditor, flushPendingDraftSave]);
+  }, [draftEditor, flushPendingDraftSave, persistGlobalDoc]);
 
   // Close all popovers on outside click
   useEffect(() => {

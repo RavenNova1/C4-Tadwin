@@ -1,14 +1,19 @@
 use crate::db::connection::{
-    default_ai_settings_json, default_settings_json, ensure_vault_subdirs, get_kv_in_db,
-    initialize_schema, merge_settings_in_db, sanitize_ai_settings_json, set_kv_in_db,
+    checkpoint_wal_strict, compare_timestamps, default_ai_settings_json, default_settings_json,
+    ensure_vault_subdirs, get_kv_in_db, get_kv_strict_in_db, initialize_schema,
+    merge_import_settings_in_db, merge_settings_in_db, sanitize_ai_settings_json, set_kv_in_db,
     ALJAMI_DB_FILENAME,
 };
 use crate::db::masail::{
     hydrate_masala_row, list_masail_in_db, rebuild_fts_index, upsert_masala_in_open_db,
 };
-use crate::db::quran::{export_all_in_db as export_quran_all, import_in_open_db as import_quran};
+use crate::db::quran::{
+    export_all_in_db as export_quran_all, import_in_open_db as import_quran,
+    validate_import_items as validate_quran_import_items,
+};
 use crate::db::vibevault::{
     export_snapshot as export_vv_snapshot, import_snapshot_in_open_db as import_vv_snapshot,
+    validate_snapshot_payload as validate_vv_snapshot_payload,
 };
 use crate::error::{ApiResult, AppError};
 use crate::media::extract_base64_images_from_doc;
@@ -17,7 +22,7 @@ use crate::state::{
     system_time_iso, AppState,
 };
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -27,6 +32,107 @@ use std::path::Path;
 pub const SQLITE_MAGIC_HEADER: &[u8] = b"SQLite format 3\0";
 pub const AUTO_BACKUP_PREFIX: &str = "aljami_auto_";
 pub const AUTO_BACKUP_MAX_RETAINED: usize = 5;
+const MAX_ZSTD_DECOMPRESSED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_ZIP_NON_ATT_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_ZIP_ATT_ENTRY_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_ZIP_TOTAL_EXTRACTED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_RAM_NON_ATT_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+
+struct TempPathGuard(std::path::PathBuf);
+impl Drop for TempPathGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+struct TempDirGuard(std::path::PathBuf);
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn is_safe_attachment_filename(name: &str) -> bool {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.starts_with('.')
+        || name.ends_with('.')
+        || name.ends_with(' ')
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains(':')
+        || name.chars().any(|c| c.is_control())
+    {
+        return false;
+    }
+    let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    !matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL"
+            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    )
+}
+
+struct SafetyBackupGuard {
+    active: std::sync::Arc<std::sync::Mutex<HashSet<String>>>,
+    name: String,
+}
+impl Drop for SafetyBackupGuard {
+    fn drop(&mut self) {
+        if let Ok(mut set) = self.active.lock() {
+            set.remove(&self.name);
+        }
+    }
+}
+
+fn read_to_vec_capped<R: Read>(reader: R, max_bytes: u64, label: &str) -> ApiResult<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut limited = reader.take(max_bytes.saturating_add(1));
+    limited
+        .read_to_end(&mut out)
+        .map_err(|e| AppError::bad_request(format!("تعذر قراءة {label}: {e}")))?;
+    if out.len() as u64 > max_bytes {
+        return Err(AppError::bad_request(format!(
+            "الحجم المفكوك لـ {label} يتجاوز الحد المسموح"
+        )));
+    }
+    Ok(out)
+}
+
+fn copy_capped<R: Read, W: std::io::Write>(
+    reader: R,
+    writer: &mut W,
+    max_bytes: u64,
+    label: &str,
+) -> ApiResult<u64> {
+    let mut limited = reader.take(max_bytes.saturating_add(1));
+    let copied = std::io::copy(&mut limited, writer)
+        .map_err(|e| AppError::bad_request(format!("ملف {label} داخل الأرشيف تالف أو غير مكتمل: {e}")))?;
+    if copied > max_bytes {
+        return Err(AppError::bad_request(format!(
+            "الحجم المفكوك للمرفق {label} يتجاوز الحد المسموح"
+        )));
+    }
+    Ok(copied)
+}
+
+fn decode_zstd_capped<R: Read>(reader: R, max_bytes: u64, label: &str) -> ApiResult<Vec<u8>> {
+    let decoder = zstd::stream::read::Decoder::new(reader)
+        .map_err(|e| AppError::bad_request(format!("تعذر تهيئة فك ضغط Zstd لـ {label}: {e}")))?;
+    read_to_vec_capped(decoder, max_bytes, label)
+}
+
+fn short_stable_hash(input: &str) -> String {
+    // Deterministic FNV-1a 64-bit hash so Arabic fallback IDs are stable across imports and collision-free.
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in input.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
 
 pub fn is_sqlite_buffer(buf: &[u8]) -> bool {
     buf.len() >= SQLITE_MAGIC_HEADER.len() && &buf[..SQLITE_MAGIC_HEADER.len()] == SQLITE_MAGIC_HEADER
@@ -65,7 +171,10 @@ pub fn get_vault_counts(state: &AppState, vault_path: &Path) -> ApiResult<Value>
     let att_count = fs::read_dir(target.join("Attachments"))
         .map(|rd| {
             rd.filter_map(|e| e.ok())
-                .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+                .filter(|e| {
+                    !e.file_name().to_string_lossy().starts_with('.')
+                        && fs::metadata(e.path()).map(|m| m.is_file()).unwrap_or(false)
+                })
                 .count()
         })
         .unwrap_or(0);
@@ -322,7 +431,12 @@ pub fn seed_unified_vault_if_fresh(state: &AppState, vault_path: &Path) -> ApiRe
 
 pub fn normalize_backup_entry_path(raw: &str) -> Option<String> {
     let norm = raw.replace('\\', "/").trim_start_matches('/').trim().to_string();
-    if norm.is_empty() || norm.contains("__MACOSX") || norm.ends_with(".DS_Store") || norm.contains("..") {
+    if norm.is_empty()
+        || norm.contains("__MACOSX")
+        || norm.ends_with(".DS_Store")
+        || norm.contains(':')
+        || norm.split('/').any(|seg| seg == "..")
+    {
         return None;
     }
     let lower = norm.to_ascii_lowercase();
@@ -343,7 +457,7 @@ pub fn normalize_backup_entry_path(raw: &str) -> Option<String> {
     }
     if let Some(idx) = lower.find("attachments/") {
         let rest = &norm[idx + "attachments/".len()..];
-        if !rest.contains('/') && !rest.is_empty() && !rest.starts_with('.') {
+        if is_safe_attachment_filename(rest) {
             return Some(format!("Attachments/{rest}"));
         }
     }
@@ -533,20 +647,44 @@ fn export_snapshots_in_db(db: &Connection) -> ApiResult<Vec<Value>> {
                 "payloadJson": payload,
             }))
         })?
-        .filter_map(|r| r.ok())
-        .collect();
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(out)
 }
 
-fn import_snapshot_values_in_db(tx: &Connection, items: &[Value]) -> ApiResult<usize> {
+fn validate_snapshot_entries(items: &[Value]) -> ApiResult<()> {
+    for (idx, s) in items.iter().enumerate() {
+        let bf_ok = s
+            .get("backupFilename")
+            .and_then(|v| v.as_str())
+            .is_some_and(|x| !x.is_empty());
+        let mid_ok = s
+            .get("masalaId")
+            .and_then(|v| v.as_str())
+            .is_some_and(|x| !x.is_empty());
+        if !bf_ok || !mid_ok {
+            return Err(AppError::bad_request(format!(
+                "بيانات اللقطة رقم {} غير صالحة أو ناقصة",
+                idx + 1
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn import_snapshot_values_in_db(tx: &Connection, items: &[Value], replace: bool) -> ApiResult<usize> {
     if items.is_empty() {
         return Ok(0);
     }
-    let mut stmt = tx.prepare(
+    let sql = if replace {
         "INSERT OR REPLACE INTO snapshots
            (backup_filename, masala_id, timestamp, reason, label, title, word_count, size, stored_size, pinned, base_filename, content_hash, payload_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-    )?;
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
+    } else {
+        "INSERT OR IGNORE INTO snapshots
+           (backup_filename, masala_id, timestamp, reason, label, title, word_count, size, stored_size, pinned, base_filename, content_hash, payload_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
+    };
+    let mut stmt = tx.prepare(sql)?;
     let mut count = 0usize;
     for s in items {
         let Some(bf) = s.get("backupFilename").and_then(|v| v.as_str()).filter(|x| !x.is_empty()) else {
@@ -568,7 +706,7 @@ fn import_snapshot_values_in_db(tx: &Connection, items: &[Value]) -> ApiResult<u
         let pj = s.get("payloadJson").and_then(|v| v.as_str()).unwrap_or("{}");
         let pj_val = crate::db::compression::compress_str_to_sqlite_val(pj);
         let final_stored = crate::db::masail::sqlite_val_byte_len(&pj_val).max(stored_sz);
-        stmt.execute(params![
+        count += stmt.execute(params![
             bf,
             mid,
             ts,
@@ -583,32 +721,149 @@ fn import_snapshot_values_in_db(tx: &Connection, items: &[Value]) -> ApiResult<u
             chash,
             pj_val
         ])?;
-        count += 1;
     }
     Ok(count)
+}
+
+fn value_id_string(item: &Value, key: &str) -> Option<String> {
+    let v = item.get(key)?;
+    if let Some(s) = v.as_str() {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    } else if let Some(n) = v.as_i64() {
+        Some(n.to_string())
+    } else if let Some(f) = v.as_f64().filter(|f| f.is_finite() && f.fract() == 0.0) {
+        Some((f as i64).to_string())
+    } else {
+        None
+    }
+}
+
+fn item_timestamp(item: &Value) -> &str {
+    for key in [
+        "updatedAt",
+        "updated_at",
+        "lastEditedAt",
+        "modifiedAt",
+        "createdAt",
+        "created_at",
+    ] {
+        if let Some(s) = item
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return s;
+        }
+    }
+    ""
+}
+
+fn merge_tilawa_tracks_array(cur: &[Value], src: &[Value]) -> (Vec<Value>, HashMap<i64, i64>) {
+    let mut merged = cur.to_vec();
+    let mut index_remap: HashMap<i64, i64> = HashMap::new();
+    let mut used_indices: HashSet<i64> = merged
+        .iter()
+        .filter_map(|t| value_id_string(t, "index").and_then(|s| s.parse::<i64>().ok()))
+        .collect();
+    for item in src {
+        if merged.iter().any(|e| e == item) {
+            continue;
+        }
+        let item_id = value_id_string(item, "id");
+        if let Some(ref tid) = item_id {
+            if let Some(pos) = merged.iter().position(|e| value_id_string(e, "id").as_deref() == Some(tid.as_str())) {
+                let cur_ts = item_timestamp(&merged[pos]);
+                let src_ts = item_timestamp(item);
+                let src_newer = if !cur_ts.is_empty() && !src_ts.is_empty() {
+                    !compare_timestamps(cur_ts, src_ts).is_gt()
+                } else {
+                    cur_ts.is_empty()
+                };
+                if src_newer {
+                    let old_idx = value_id_string(&merged[pos], "index").and_then(|s| s.parse::<i64>().ok());
+                    let new_idx = value_id_string(item, "index").and_then(|s| s.parse::<i64>().ok());
+                    if let Some(oi) = old_idx {
+                        used_indices.remove(&oi);
+                    }
+                    if let Some(ni) = new_idx {
+                        used_indices.insert(ni);
+                    }
+                    merged[pos] = item.clone();
+                }
+                continue;
+            }
+        }
+        let src_idx_opt = value_id_string(item, "index").and_then(|s| s.parse::<i64>().ok());
+        if let Some(src_idx) = src_idx_opt {
+            if let Some(pos) = merged
+                .iter()
+                .position(|e| value_id_string(e, "index").and_then(|s| s.parse::<i64>().ok()) == Some(src_idx))
+            {
+                let item_url = item.get("url").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+                let cur_url = merged[pos].get("url").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+                let item_lbl = item.get("label").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+                let cur_lbl = merged[pos].get("label").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+                let same_track = (item_id.is_some() && value_id_string(&merged[pos], "id") == item_id)
+                    || (item_url.is_some() && item_url == cur_url)
+                    || (item_lbl.is_some() && item_lbl == cur_lbl && item.get("title") == merged[pos].get("title"));
+                if same_track {
+                    let cur_ts = item_timestamp(&merged[pos]);
+                    let src_ts = item_timestamp(item);
+                    let src_newer = if !cur_ts.is_empty() && !src_ts.is_empty() {
+                        !compare_timestamps(cur_ts, src_ts).is_gt()
+                    } else {
+                        cur_ts.is_empty()
+                    };
+                    if src_newer {
+                        merged[pos] = item.clone();
+                    }
+                    continue;
+                }
+                // Distinct track colliding on slot index: assign next free index and record remap for incoming clips.
+                let mut next_idx = used_indices.iter().copied().max().unwrap_or(0).saturating_add(1).max(1);
+                while used_indices.contains(&next_idx) {
+                    next_idx = next_idx.saturating_add(1);
+                }
+                let mut cloned = item.clone();
+                if let Some(obj) = cloned.as_object_mut() {
+                    obj.insert("index".to_string(), json!(next_idx));
+                }
+                index_remap.insert(src_idx, next_idx);
+                used_indices.insert(next_idx);
+                merged.push(cloned);
+                continue;
+            }
+            used_indices.insert(src_idx);
+        }
+        merged.push(item.clone());
+    }
+    (merged, index_remap)
 }
 
 fn merge_value_array_by_key(cur: &[Value], src: &[Value], id_key: Option<&str>) -> Vec<Value> {
     let mut merged = cur.to_vec();
     for item in src {
         if let Some(key) = id_key {
-            let item_id = item.get(key).and_then(|v| {
-                v.as_str()
-                    .map(|s| s.to_string())
-                    .or_else(|| v.as_i64().map(|n| n.to_string()))
-            });
-            if let Some(id_str) = item_id {
-                if let Some(pos) = merged.iter().position(|e| {
-                    e.get(key)
-                        .and_then(|v| {
-                            v.as_str()
-                                .map(|s| s.to_string())
-                                .or_else(|| v.as_i64().map(|n| n.to_string()))
-                        })
-                        .as_deref()
-                        == Some(id_str.as_str())
-                }) {
-                    merged[pos] = item.clone();
+            if let Some(id_str) = value_id_string(item, key) {
+                if let Some(pos) = merged
+                    .iter()
+                    .position(|e| value_id_string(e, key).as_deref() == Some(id_str.as_str()))
+                {
+                    let cur_ts = item_timestamp(&merged[pos]);
+                    let src_ts = item_timestamp(item);
+                    if !src_ts.is_empty()
+                        && (cur_ts.is_empty() || !compare_timestamps(cur_ts, src_ts).is_gt())
+                    {
+                        merged[pos] = item.clone();
+                    } else if cur_ts.is_empty() && src_ts.is_empty() && merged[pos] != *item {
+                        merged[pos] = item.clone();
+                    }
                     continue;
                 }
                 merged.push(item.clone());
@@ -622,6 +877,101 @@ fn merge_value_array_by_key(cur: &[Value], src: &[Value], id_key: Option<&str>) 
     merged
 }
 
+fn merge_folders_arrays(cur: &[Value], incoming: &[Value]) -> (Vec<Value>, usize) {
+    let mut merged = cur.to_vec();
+    let mut changed = 0usize;
+    for item in incoming {
+        if let Some(fid) = value_id_string(item, "id") {
+            if let Some(pos) = merged
+                .iter()
+                .position(|e| value_id_string(e, "id").as_deref() == Some(fid.as_str()))
+            {
+                let cur_ts = item_timestamp(&merged[pos]);
+                let src_ts = item_timestamp(item);
+                if (!src_ts.is_empty()
+                    && (cur_ts.is_empty() || compare_timestamps(src_ts, cur_ts).is_gt()))
+                    || (cur_ts.is_empty() && src_ts.is_empty() && merged[pos] != *item)
+                {
+                    merged[pos] = item.clone();
+                    changed += 1;
+                }
+            } else {
+                merged.push(item.clone());
+                changed += 1;
+            }
+        } else if !merged.iter().any(|e| e == item) {
+            merged.push(item.clone());
+            changed += 1;
+        }
+    }
+    (merged, changed)
+}
+
+fn fill_default_masala_timestamps(doc: &mut Value) {
+    let now = now_iso();
+    if let Some(obj) = doc.as_object_mut() {
+        let missing_updated = !obj
+            .get("updatedAt")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.trim().is_empty());
+        if missing_updated {
+            obj.insert("updatedAt".into(), Value::String(now.clone()));
+        }
+        let missing_created = !obj
+            .get("createdAt")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.trim().is_empty());
+        if missing_created {
+            obj.insert("createdAt".into(), Value::String(now));
+        }
+    }
+}
+
+fn masala_content_identity(doc: &Value) -> Value {
+    let mut out = Map::new();
+    for key in [
+        "title",
+        "plainText",
+        "content",
+        "draftContent",
+        "folderId",
+        "tags",
+        "isFavorite",
+        "isArchived",
+        "isDeleted",
+    ] {
+        if let Some(v) = doc.get(key) {
+            out.insert(key.to_string(), v.clone());
+        }
+    }
+    Value::Object(out)
+}
+
+fn masala_exists_in_db(tx: &Connection, id: &str) -> ApiResult<bool> {
+    let found: Option<i64> = tx
+        .query_row("SELECT 1 FROM masail WHERE id = ?1", params![id], |r| r.get(0))
+        .optional()?;
+    Ok(found.is_some())
+}
+
+fn upsert_masala_merge_if_newer(tx: &Connection, doc: &Value) -> ApiResult<bool> {
+    if let Some(id) = doc.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        if let Some(existing) = crate::db::masail::get_masala_in_db(tx, id)? {
+            let ex_ua = item_timestamp(&existing);
+            let inc_ua = item_timestamp(doc);
+            if !ex_ua.is_empty()
+                && (inc_ua.is_empty() || compare_timestamps(ex_ua, inc_ua).is_gt())
+            {
+                return Ok(false);
+            }
+        }
+    }
+    let mut to_write = doc.clone();
+    fill_default_masala_timestamps(&mut to_write);
+    upsert_masala_in_open_db(tx, &to_write)?;
+    Ok(true)
+}
+
 fn merge_dataset_objects(
     cur: &Map<String, Value>,
     src: &Map<String, Value>,
@@ -629,32 +979,78 @@ fn merge_dataset_objects(
     object_merge_keys: &[&str],
 ) -> Map<String, Value> {
     let mut out = cur.clone();
+    let mut tilawa_track_remap: HashMap<i64, i64> = HashMap::new();
+    // Compute tracks remap first so incoming clips referencing a reassigned track index are updated.
+    if array_key_map.iter().any(|(name, _)| *name == "tracks") {
+        if let Some(src_tracks) = src.get("tracks").and_then(|v| v.as_array()) {
+            let cur_tracks = out
+                .get("tracks")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let (next_tracks, remap) = merge_tilawa_tracks_array(&cur_tracks, src_tracks);
+            tilawa_track_remap = remap;
+            out.insert("tracks".to_string(), Value::Array(next_tracks));
+        }
+    }
     for (fk, fv) in src {
+        if fk == "tracks" && array_key_map.iter().any(|(name, _)| *name == "tracks") {
+            continue;
+        }
         if let Some((_, id_key)) = array_key_map.iter().find(|(name, _)| *name == fk.as_str()) {
             if let Some(src_arr) = fv.as_array() {
+                let remapped_src: Vec<Value>;
+                let src_slice = if fk == "clips" && !tilawa_track_remap.is_empty() {
+                    remapped_src = src_arr
+                        .iter()
+                        .map(|clip| {
+                            let mut c = clip.clone();
+                            if let Some(obj) = c.as_object_mut() {
+                                for key in ["trackIndex", "track"] {
+                                    if let Some(old_i) = value_id_string(&Value::Object(obj.clone()), key)
+                                        .and_then(|s| s.parse::<i64>().ok())
+                                    {
+                                        if let Some(&new_i) = tilawa_track_remap.get(&old_i) {
+                                            obj.insert(key.to_string(), json!(new_i));
+                                        }
+                                    }
+                                }
+                            }
+                            c
+                        })
+                        .collect();
+                    &remapped_src[..]
+                } else {
+                    src_arr.as_slice()
+                };
                 let cur_arr = out
                     .get(fk)
                     .and_then(|v| v.as_array())
                     .cloned()
                     .unwrap_or_default();
-                out.insert(
-                    fk.clone(),
-                    Value::Array(merge_value_array_by_key(&cur_arr, src_arr, *id_key)),
-                );
+                let next_arr = merge_value_array_by_key(&cur_arr, src_slice, *id_key);
+                out.insert(fk.clone(), Value::Array(next_arr));
+                continue;
+            }
+            // Never overwrite an existing array with null or mismatched primitive.
+            if out.get(fk).is_some_and(|v| v.is_array()) {
                 continue;
             }
         }
         if object_merge_keys.contains(&fk.as_str()) {
             if let Some(src_sub) = fv.as_object() {
-                let mut merged_sub = out
+                let cur_sub = out
                     .get(fk)
                     .and_then(|v| v.as_object())
                     .cloned()
                     .unwrap_or_default();
-                for (sk, sv) in src_sub {
-                    merged_sub.insert(sk.clone(), sv.clone());
-                }
-                out.insert(fk.clone(), Value::Object(merged_sub));
+                out.insert(
+                    fk.clone(),
+                    Value::Object(merge_dataset_objects(&cur_sub, src_sub, &[], &[])),
+                );
+                continue;
+            }
+            if out.get(fk).is_some_and(|v| v.is_object()) {
                 continue;
             }
         }
@@ -673,27 +1069,172 @@ fn merge_dataset_objects(
             continue;
         }
         if let (Some(cur_sub), Some(src_sub)) = (out.get(fk).and_then(|v| v.as_object()), fv.as_object()) {
-            let mut merged_sub = cur_sub.clone();
-            for (sk, sv) in src_sub {
-                merged_sub.insert(sk.clone(), sv.clone());
-            }
-            out.insert(fk.clone(), Value::Object(merged_sub));
+            out.insert(
+                fk.clone(),
+                Value::Object(merge_dataset_objects(cur_sub, src_sub, &[], &[])),
+            );
             continue;
+        }
+        // Protect existing arrays/objects from being wiped by null or mismatched primitive types during merge.
+        if let Some(existing_val) = out.get(fk) {
+            if (existing_val.is_object() && !fv.is_object())
+                || (existing_val.is_array() && !fv.is_array())
+            {
+                continue;
+            }
         }
         out.insert(fk.clone(), fv.clone());
     }
     out
 }
 
+fn is_meaningful_dataset(key: &str, v: &Value) -> bool {
+    match key {
+        "sahabah" | "tabiin" => v
+            .get("groups")
+            .and_then(|x| x.as_array())
+            .is_some_and(|a| !a.is_empty()),
+        "sahabahTrees" | "sahabah_trees" => v
+            .get("trees")
+            .and_then(|x| x.as_array())
+            .is_some_and(|a| !a.is_empty()),
+        "bookmarks" => {
+            v.get("bookmarks")
+                .and_then(|x| x.as_object())
+                .is_some_and(|o| !o.is_empty())
+                || v.get("logs")
+                    .and_then(|x| x.as_array())
+                    .is_some_and(|a| !a.is_empty())
+        }
+        "folders" => v.as_array().is_some_and(|a| !a.is_empty()),
+        "settings" => v.as_object().is_some_and(|o| !o.is_empty()),
+        _ => match v {
+            Value::Null => false,
+            Value::Object(o) => !o.is_empty(),
+            Value::Array(a) => !a.is_empty(),
+            _ => true,
+        },
+    }
+}
+
+fn merge_named_kv_dataset(tx: &Connection, key: &str, incoming: &Value) -> ApiResult<bool> {
+    if !is_meaningful_dataset(key, incoming) {
+        return Ok(false);
+    }
+    let cur = get_kv_in_db(tx, key)?;
+    let merged = match (key, cur.as_ref().and_then(|c| c.as_object()), incoming.as_object()) {
+        ("sahabah" | "tabiin", Some(cur_o), Some(src_o)) => {
+            let mut out = cur_o.clone();
+            if let Some(src_groups) = src_o.get("groups").and_then(|v| v.as_array()) {
+                let cur_groups = cur_o.get("groups").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                let mut next = cur_groups;
+                for g in src_groups {
+                    let g_id = value_id_string(g, "id").or_else(|| value_id_string(g, "name"));
+                    if let Some(ref gid) = g_id {
+                        if let Some(pos) = next.iter().position(|e| {
+                            value_id_string(e, "id").or_else(|| value_id_string(e, "name")).as_deref() == Some(gid.as_str())
+                        }) {
+                            let c_ts = item_timestamp(&next[pos]);
+                            let s_ts = item_timestamp(g);
+                            if let (Some(co), Some(so)) = (next[pos].as_object(), g.as_object()) {
+                                if !c_ts.is_empty()
+                                    && (s_ts.is_empty() || compare_timestamps(c_ts, s_ts).is_gt())
+                                {
+                                    continue;
+                                }
+                                let merged_g = merge_dataset_objects(co, so, &[("items", Some("id")), ("members", Some("id"))], &[]);
+                                next[pos] = Value::Object(merged_g);
+                            }
+                            continue;
+                        }
+                    }
+                    if !next.iter().any(|e| e == g) {
+                        next.push(g.clone());
+                    }
+                }
+                out.insert("groups".to_string(), Value::Array(next));
+            }
+            if let Some(src_stats) = src_o.get("stats").and_then(|v| v.as_object()) {
+                let cur_stats = cur_o.get("stats").and_then(|v| v.as_object()).cloned().unwrap_or_default();
+                out.insert("stats".to_string(), Value::Object(merge_dataset_objects(&cur_stats, src_stats, &[], &[])));
+            }
+            Value::Object(out)
+        }
+        ("sahabah_trees", Some(cur_o), Some(src_o)) => {
+            Value::Object(merge_dataset_objects(cur_o, src_o, &[("trees", Some("id"))], &[]))
+        }
+        ("bookmarks", Some(cur_o), Some(src_o)) => {
+            Value::Object(merge_dataset_objects(cur_o, src_o, &[("logs", Some("id"))], &["bookmarks"]))
+        }
+        _ => incoming.clone(),
+    };
+    set_kv_in_db(tx, key, &merged)?;
+    Ok(true)
+}
+
 fn is_valid_non_empty_json_object(v: &Value) -> bool {
     v.as_object().is_some_and(|o| !o.is_empty())
 }
 
-fn is_valid_masala_entry(v: &Value) -> bool {
+fn is_well_typed_masala_entry(v: &Value) -> bool {
     let Some(obj) = v.as_object() else { return false };
-    obj.get("title").and_then(|x| x.as_str()).is_some()
-        || obj.get("content").is_some_and(|x| x.is_object())
-        || obj.get("plainText").and_then(|x| x.as_str()).is_some()
+    if obj.get("id").is_some_and(|x| !x.is_string() && !x.is_null()) {
+        return false;
+    }
+    if obj.get("title").is_some_and(|x| !x.is_string() && !x.is_null()) {
+        return false;
+    }
+    if obj.get("plainText").is_some_and(|x| !x.is_string() && !x.is_null()) {
+        return false;
+    }
+    if obj.get("folderId").is_some_and(|x| !x.is_string() && !x.is_null()) {
+        return false;
+    }
+    if obj.get("createdAt").is_some_and(|x| !x.is_string() && !x.is_null()) {
+        return false;
+    }
+    if obj.get("updatedAt").is_some_and(|x| !x.is_string() && !x.is_null()) {
+        return false;
+    }
+    if obj.get("isDeleted").is_some_and(|x| !x.is_boolean() && !x.is_null()) {
+        return false;
+    }
+    if obj.get("draftContent").is_some_and(|x| !x.is_object() && !x.is_null()) {
+        return false;
+    }
+    if let Some(tags) = obj.get("tags") {
+        if !tags.is_null() {
+            let Some(arr) = tags.as_array() else { return false };
+            if !arr.iter().all(|t| t.is_string()) {
+                return false;
+            }
+        }
+    }
+    if obj.get("content").is_some_and(|x| !x.is_object() && !x.is_null()) {
+        return false;
+    }
+    true
+}
+
+fn is_valid_masala_entry(v: &Value) -> bool {
+    if !is_well_typed_masala_entry(v) {
+        return false;
+    }
+    let obj = v.as_object().unwrap();
+    let has_title = obj
+        .get("title")
+        .and_then(|x| x.as_str())
+        .is_some_and(|s| !s.trim().is_empty());
+    let has_plain = obj
+        .get("plainText")
+        .and_then(|x| x.as_str())
+        .is_some_and(|s| !s.trim().is_empty());
+    let has_doc_content = obj
+        .get("content")
+        .and_then(|x| x.get("content"))
+        .and_then(|x| x.as_array())
+        .is_some_and(|a| !a.is_empty());
+    has_title || has_plain || has_doc_content
 }
 
 fn merge_extra_kv_in_db(tx: &Connection, k: &str, v: &Value) -> ApiResult<()> {
@@ -772,46 +1313,68 @@ fn merge_extra_kv_in_db(tx: &Connection, k: &str, v: &Value) -> ApiResult<()> {
                 .and_then(|x| x.as_str())
                 .unwrap_or("")
                 .trim();
-            if cur_text.is_empty()
-                && cur_val
-                    .as_ref()
-                    .and_then(|c| c.get("doc"))
-                    .is_none_or(|d| d.is_null())
-            {
+            let cur_doc = cur_val
+                .as_ref()
+                .and_then(|c| c.get("doc"))
+                .filter(|d| !d.is_null());
+            let cur_doc_str = cur_doc.and_then(|d| serde_json::to_string(d).ok()).unwrap_or_default();
+            let src_doc_str = src_doc.and_then(|d| serde_json::to_string(d).ok()).unwrap_or_default();
+
+            if cur_text.is_empty() && cur_doc.is_none() {
                 set_kv_in_db(tx, k, v)?;
-            } else if !src_text.is_empty() && cur_text != src_text && !cur_text.contains(src_text) {
-                let combined_text = format!("{cur_text}\n\n---\n\n{src_text}");
-                let mut combined_doc = cur_val
-                    .as_ref()
-                    .and_then(|c| c.get("doc"))
-                    .filter(|d| d.is_object())
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        json!({
-                            "type": "doc",
-                            "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": cur_text }] }]
-                        })
-                    });
-                if let Some(cur_content) = combined_doc.get_mut("content").and_then(|c| c.as_array_mut()) {
-                    cur_content.push(json!({ "type": "horizontalRule" }));
-                    cur_content.push(json!({
-                        "type": "paragraph",
-                        "content": [{ "type": "text", "text": "مسودة مدمجة من النسخة المستوردة:" }]
-                    }));
-                    if let Some(src_content) = src_doc.and_then(|d| d.get("content")).and_then(|c| c.as_array()) {
-                        cur_content.extend(src_content.iter().cloned());
-                    } else {
-                        cur_content.push(json!({
-                            "type": "paragraph",
-                            "content": [{ "type": "text", "text": src_text }]
-                        }));
-                    }
-                }
+            } else if cur_text == src_text && cur_doc.is_none() && src_doc.is_some() {
+                // Local lacked structured doc for identical plainText; adopt incoming doc directly without duplication.
                 set_kv_in_db(
                     tx,
                     k,
-                    &json!({ "doc": combined_doc, "plainText": combined_text, "updatedAt": now_iso() }),
+                    &json!({ "doc": src_doc.unwrap().clone(), "plainText": cur_text, "updatedAt": now_iso() }),
                 )?;
+            } else {
+                let text_differs = !src_text.is_empty() && cur_text != src_text;
+                let doc_differs = src_doc.is_some() && !src_doc_str.is_empty() && src_doc_str != cur_doc_str;
+                let is_exact_dup = cur_text == src_text && (src_doc.is_none() || src_doc_str == cur_doc_str);
+                if !is_exact_dup && (text_differs || doc_differs) {
+                    let combined_text = if cur_text.is_empty() {
+                        src_text.to_string()
+                    } else if src_text.is_empty() {
+                        cur_text.to_string()
+                    } else {
+                        format!("{cur_text}\n\n---\n\n{src_text}")
+                    };
+                    let mut combined_doc = match cur_doc.cloned() {
+                        Some(d) if d.get("content").and_then(|c| c.as_array()).is_some() => d,
+                        _ => json!({
+                            "type": "doc",
+                            "content": if cur_text.is_empty() {
+                                vec![]
+                            } else {
+                                vec![json!({ "type": "paragraph", "content": [{ "type": "text", "text": cur_text }] })]
+                            }
+                        }),
+                    };
+                    if let Some(cur_content) = combined_doc.get_mut("content").and_then(|c| c.as_array_mut()) {
+                        cur_content.push(json!({ "type": "horizontalRule" }));
+                        cur_content.push(json!({
+                            "type": "paragraph",
+                            "content": [{ "type": "text", "text": "مسودة مدمجة من النسخة المستوردة:" }]
+                        }));
+                        if let Some(src_content) = src_doc.and_then(|d| d.get("content")).and_then(|c| c.as_array()) {
+                            cur_content.extend(src_content.iter().cloned());
+                        } else if !src_text.is_empty() {
+                            cur_content.push(json!({
+                                "type": "paragraph",
+                                "content": [{ "type": "text", "text": src_text }]
+                            }));
+                        } else if let Some(sd) = src_doc {
+                            cur_content.push(sd.clone());
+                        }
+                    }
+                    set_kv_in_db(
+                        tx,
+                        k,
+                        &json!({ "doc": combined_doc, "plainText": combined_text, "updatedAt": now_iso() }),
+                    )?;
+                }
             }
         }
         _ => {
@@ -839,6 +1402,45 @@ fn has_valid_full_backup_payload(v: &Value) -> bool {
         .is_some_and(|a| !a.is_empty() && a.iter().all(is_valid_masala_entry))
 }
 
+fn has_valid_partial_full_backup_payload(v: &Value) -> bool {
+    let Some(obj) = v.as_object() else { return false };
+    if has_valid_full_backup_payload(v) {
+        return true;
+    }
+    for key in [
+        "folders",
+        "snapshots",
+        "quranTadabbur",
+        "externalFileSearchRoots",
+        "workbenchStandaloneFiles",
+    ] {
+        if obj.get(key).and_then(|x| x.as_array()).is_some_and(|a| !a.is_empty()) {
+            return true;
+        }
+    }
+    for key in [
+        "settings",
+        "sahabah",
+        "tabiin",
+        "sahabahTrees",
+        "bookmarks",
+        "bookmarksConfig",
+        "tilawaData",
+        "miscData",
+        "globalDraftScratchpad",
+        "vibeVaultConfig",
+        "vibeVault",
+        "attachments",
+    ] {
+        if let Some(val) = obj.get(key) {
+            if is_meaningful_dataset(key, val) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn rollback_db_from_safety_backup(state: &AppState, target: &Path, safety_name: &str) -> ApiResult<()> {
     let safety_path = target.join("Backups").join(safety_name);
     let make_err = |msg: String| {
@@ -847,17 +1449,13 @@ fn rollback_db_from_safety_backup(state: &AppState, target: &Path, safety_name: 
             safety_path.display()
         ))
     };
-    let comp = fs::read(&safety_path).map_err(|e| make_err(format!("تعذر قراءة نسخة الأمان: {e}")))?;
-    let raw = zstd::stream::decode_all(&comp[..])
-        .map_err(|e| make_err(format!("تعذر فك ضغط نسخة الأمان: {e}")))?;
-    let tmp_rb = std::env::temp_dir().join(format!(
-        "aljami_rb_{}_{}.db",
-        std::process::id(),
-        now_millis()
-    ));
+    let comp = fs::File::open(&safety_path).map_err(|e| make_err(format!("تعذر فتح نسخة الأمان: {e}")))?;
+    let raw = decode_zstd_capped(comp, MAX_ZSTD_DECOMPRESSED_BYTES, "نسخة الأمان")
+        .map_err(|e| make_err(format!("تعذر فك ضغط نسخة الأمان: {}", e.message)))?;
+    let tmp_rb = std::env::temp_dir().join(format!("aljami_rb_{}.db", import_id()));
+    let _tmp_guard = TempPathGuard(tmp_rb.clone());
     fs::write(&tmp_rb, &raw).map_err(|e| make_err(format!("تعذر كتابة ملف الاسترجاع المؤقت: {e}")))?;
     let rb_res = state.replace_vault_db(target, &tmp_rb);
-    let _ = fs::remove_file(&tmp_rb);
     rb_res.map_err(|e| make_err(format!("تعذر استبدال القاعدة بنسخة الأمان: {}", e.message)))?;
     Ok(())
 }
@@ -867,6 +1465,46 @@ fn attach_rollback_error(primary: AppError, rb_res: ApiResult<()>) -> AppError {
         Ok(()) => primary,
         Err(rb_err) => AppError::internal(format!("{} | {}", primary.message, rb_err.message)),
     }
+}
+
+fn atomic_copy_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let parent = dst.parent().unwrap_or_else(|| Path::new("."));
+    let tmp = parent.join(format!(".aljami_tmp_copy_{}", import_id()));
+    let _guard = TempPathGuard(tmp.clone());
+    let mut reader = std::io::BufReader::new(fs::File::open(src)?);
+    let mut writer = fs::File::create(&tmp)?;
+    std::io::copy(&mut reader, &mut writer)?;
+    writer.sync_all()?;
+    drop(writer);
+    fs::rename(&tmp, dst)?;
+    Ok(())
+}
+
+pub fn compress_file_zstd_streaming(
+    src_path: &Path,
+    dst_path: &Path,
+    level: i32,
+) -> ApiResult<(u64, u64)> {
+    let parent = dst_path.parent().unwrap_or_else(|| Path::new("."));
+    let tmp_zst = parent.join(format!(".tmp_zst_{}.zst", import_id()));
+    let _tmp_guard = TempPathGuard(tmp_zst.clone());
+    let mut reader = std::io::BufReader::new(fs::File::open(src_path)?);
+    let out_file = fs::File::create(&tmp_zst)?;
+    let mut encoder = zstd::stream::write::Encoder::new(std::io::BufWriter::new(out_file), level)
+        .map_err(|e| AppError::internal(format!("فشل تهيئة ضغط Zstd: {e}")))?;
+    let raw_bytes = std::io::copy(&mut reader, &mut encoder)
+        .map_err(|e| AppError::internal(format!("فشل ضغط النسخة الاحتياطية: {e}")))?;
+    let buf_writer = encoder
+        .finish()
+        .map_err(|e| AppError::internal(format!("فشل إنهاء ضغط Zstd: {e}")))?;
+    let file = buf_writer
+        .into_inner()
+        .map_err(|e| AppError::internal(format!("فشل تفريغ بيانات Zstd: {e}")))?;
+    file.sync_all()?;
+    drop(file);
+    let comp_bytes = fs::metadata(&tmp_zst)?.len();
+    fs::rename(&tmp_zst, dst_path)?;
+    Ok((raw_bytes, comp_bytes))
 }
 
 fn commit_staged_attachments(stage_dir: &Path, att_dir: &Path) -> ApiResult<usize> {
@@ -898,13 +1536,13 @@ fn commit_staged_attachments(stage_dir: &Path, att_dir: &Path) -> ApiResult<usiz
                 )));
             }
             if dst.exists() {
-                fs::copy(&dst, rollback_dir.join(&name))?;
+                atomic_copy_file(&dst, &rollback_dir.join(&name))?;
                 backed_up.push(name.clone());
             } else {
                 created_new.push(name.clone());
             }
             if fs::rename(&src, &dst).is_err() {
-                fs::copy(&src, &dst)?;
+                atomic_copy_file(&src, &dst)?;
                 let _ = fs::remove_file(&src);
             }
             moved += 1;
@@ -926,19 +1564,22 @@ fn commit_staged_attachments(stage_dir: &Path, att_dir: &Path) -> ApiResult<usiz
             let bak = rollback_dir.join(&name);
             let dst = att_dir.join(&name);
             if bak.exists() {
-                if let Err(e) = fs::copy(&bak, &dst) {
+                if let Err(e) = atomic_copy_file(&bak, &dst) {
                     rollback_errors.push(format!("{}: {e}", name.to_string_lossy()));
                 }
             }
         }
     }
-    let _ = fs::remove_dir_all(&rollback_dir);
+    if rollback_errors.is_empty() {
+        let _ = fs::remove_dir_all(&rollback_dir);
+    }
     match res {
         Ok(m) => Ok(m),
         Err(primary) if rollback_errors.is_empty() => Err(primary),
         Err(primary) => Err(AppError::internal(format!(
-            "{} | تعذر التراجع الكامل لبعض المرفقات: {}",
+            "{} | تعذر التراجع الكامل لبعض المرفقات (النسخة الاحتياطية محفوظة في {}): {}",
             primary.message,
+            rollback_dir.display(),
             rollback_errors.join("، ")
         ))),
     }
@@ -950,34 +1591,47 @@ fn import_id() -> String {
     format!("{}_{:010}_{seq:020}", now_millis(), std::process::id())
 }
 
-fn create_pre_restore_safety_backup(state: &AppState, target: &Path) -> ApiResult<String> {
+fn create_pre_restore_safety_backup(state: &AppState, target: &Path) -> ApiResult<(String, SafetyBackupGuard)> {
     let backups_dir = target.join("Backups");
     fs::create_dir_all(&backups_dir)?;
     let id = import_id();
     let safety_name = format!("aljami_pre_restore_{}_{id}.db.zst", local_ymd_hms_compact_now());
     let safety_path = backups_dir.join(&safety_name);
     let tmp_safety = backups_dir.join(format!(".tmp_prerestore_{id}.db"));
+    let _tmp_db_guard = TempPathGuard(tmp_safety.clone());
     export_sqlite_backup_file(state, target, &tmp_safety)?;
-    let safety_raw = fs::read(&tmp_safety)?;
-    let _ = fs::remove_file(&tmp_safety);
-    let safety_comp = zstd::bulk::compress(&safety_raw, 15)
-        .map_err(|e| AppError::internal(format!("فشل ضغط نسخة الأمان: {e}")))?;
-    let tmp_safety_zst = backups_dir.join(format!(".tmp_prerestore_{id}.db.zst"));
-    fs::write(&tmp_safety_zst, &safety_comp)?;
-    fs::rename(&tmp_safety_zst, &safety_path)?;
+    compress_file_zstd_streaming(&tmp_safety, &safety_path, 15)?;
+    drop(_tmp_db_guard);
+
+    if let Ok(mut set) = state.active_safety_backups.lock() {
+        set.insert(safety_name.clone());
+    }
+    let guard = SafetyBackupGuard {
+        active: state.active_safety_backups.clone(),
+        name: safety_name.clone(),
+    };
 
     if let Ok(rd) = fs::read_dir(&backups_dir) {
+        let active_snapshot: HashSet<String> = state
+            .active_safety_backups
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default();
         let mut pre_files: Vec<String> = rd
             .filter_map(|e| e.ok())
             .map(|e| e.file_name().to_string_lossy().to_string())
             .filter(|n| n.starts_with("aljami_pre_restore_") && (n.ends_with(".db") || n.ends_with(".db.zst")))
             .collect();
         pre_files.sort_by(|a, b| b.cmp(a));
-        for stale in pre_files.iter().filter(|n| *n != &safety_name).skip(2) {
+        for stale in pre_files
+            .iter()
+            .filter(|n| *n != &safety_name && !active_snapshot.contains(*n))
+            .skip(2)
+        {
             let _ = fs::remove_file(backups_dir.join(stale));
         }
     }
-    Ok(safety_name)
+    Ok((safety_name, guard))
 }
 
 pub fn build_complete_vault_snapshot(
@@ -1062,6 +1716,7 @@ pub fn build_complete_vault_snapshot(
     });
 
     let mut attachments = Map::new();
+    let mut attachments_skipped = 0usize;
     let att_dir = target.join("Attachments");
     if include_attachments_b64 && att_dir.exists() {
         if let Ok(rd) = fs::read_dir(&att_dir) {
@@ -1071,9 +1726,18 @@ pub fn build_complete_vault_snapshot(
                     continue;
                 }
                 if let Ok(meta) = ent.metadata() {
-                    if meta.is_file() && meta.len() <= 15 * 1024 * 1024 {
-                        if let Ok(bytes) = fs::read(ent.path()) {
-                            attachments.insert(name, Value::String(BASE64.encode(bytes)));
+                    if meta.is_file() {
+                        if meta.len() <= 15 * 1024 * 1024 {
+                            match fs::read(ent.path()) {
+                                Ok(bytes) => {
+                                    attachments.insert(name, Value::String(BASE64.encode(bytes)));
+                                }
+                                Err(_) => {
+                                    attachments_skipped += 1;
+                                }
+                            }
+                        } else {
+                            attachments_skipped += 1;
                         }
                     }
                 }
@@ -1117,6 +1781,7 @@ pub fn build_complete_vault_snapshot(
             "trashedMasail": trashed_masail,
             "foldersCount": folders_count,
             "attachmentsCount": attachments.len(),
+            "attachmentsSkippedCount": attachments_skipped,
             "hasSahabah": has_sahabah,
             "hasTabiin": has_tabiin,
             "hasBookmarks": has_bookmarks,
@@ -1170,6 +1835,10 @@ pub fn restore_or_merge_sqlite_buffer(
     db_buf: &[u8],
     replace: bool,
 ) -> ApiResult<(usize, usize, bool, bool)> {
+    let _imp_guard = state
+        .import_lock
+        .lock()
+        .map_err(|_| AppError::internal("Import lock poisoned"))?;
     import_sqlite(state, vault_path, db_buf, replace, None)
 }
 
@@ -1188,9 +1857,10 @@ fn import_sqlite(
     let target = ensure_vault_subdirs(vault_path)?;
     let temp_dir = std::env::temp_dir().join(format!("aljami-db-restore-{}", import_id()));
     fs::create_dir_all(&temp_dir)?;
+    let _temp_dir_guard = TempDirGuard(temp_dir.clone());
     let temp_db_path = temp_dir.join(ALJAMI_DB_FILENAME);
 
-    let res = (|| -> ApiResult<(usize, usize, bool, bool)> {
+    (|| -> ApiResult<(usize, usize, bool, bool)> {
         fs::write(&temp_db_path, db_buf)?;
         let probe = Connection::open(&temp_db_path)?;
         let integrity: String = probe
@@ -1256,8 +1926,8 @@ fn import_sqlite(
             let mut stmt = probe.prepare(sql)?;
             source_masail = stmt
                 .query_map([], |r| hydrate_masala_row(r, true, has_extra))?
-                .filter_map(|r| r.ok())
-                .collect();
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|e| AppError::bad_request(format!("توجد صفوف تالفة أو غير قابلة للقراءة في جدول المسائل: {e}")))?;
         }
 
         let mut source_folders: Option<Vec<Value>> = None;
@@ -1268,12 +1938,12 @@ fn import_sqlite(
         let mut source_bookmarks: Option<Value> = None;
         let mut source_extra_kv: Vec<(String, Value)> = Vec::new();
         if tables.contains("kv_store") {
-            source_folders = get_kv_in_db(&probe, "folders")?.and_then(|v| v.as_array().cloned());
-            source_settings = get_kv_in_db(&probe, "settings")?;
-            source_sahabah = get_kv_in_db(&probe, "sahabah")?;
-            source_tabiin = get_kv_in_db(&probe, "tabiin")?;
-            source_sahabah_trees = get_kv_in_db(&probe, "sahabah_trees")?;
-            source_bookmarks = get_kv_in_db(&probe, "bookmarks")?;
+            source_folders = get_kv_strict_in_db(&probe, "folders")?.and_then(|v| v.as_array().cloned());
+            source_settings = get_kv_strict_in_db(&probe, "settings")?;
+            source_sahabah = get_kv_strict_in_db(&probe, "sahabah")?;
+            source_tabiin = get_kv_strict_in_db(&probe, "tabiin")?;
+            source_sahabah_trees = get_kv_strict_in_db(&probe, "sahabah_trees")?;
+            source_bookmarks = get_kv_strict_in_db(&probe, "bookmarks")?;
             for extra_key in [
                 "bookmarks_config",
                 "tilawa_data",
@@ -1284,7 +1954,7 @@ fn import_sqlite(
                 "external_file_search_roots",
                 "workbench_standalone_files",
             ] {
-                if let Some(val) = get_kv_in_db(&probe, extra_key)? {
+                if let Some(val) = get_kv_strict_in_db(&probe, extra_key)? {
                     if !val.is_null() {
                         source_extra_kv.push((extra_key.to_string(), val));
                     }
@@ -1345,8 +2015,8 @@ fn import_sqlite(
                         payload,
                     ))
                 })?
-                .filter_map(|r| r.ok())
-                .collect();
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|e| AppError::bad_request(format!("توجد صفوف تالفة أو غير قابلة للقراءة في جدول اللقطات: {e}")))?;
         }
 
         let source_vv = if tables.contains("vibevault_files") || tables.contains("vibevault_snippets") {
@@ -1366,9 +2036,12 @@ fn import_sqlite(
         let has_bk = source_bookmarks.is_some();
 
         if replace {
-            if source_masail.is_empty() {
+            if source_masail.is_empty()
+                || !source_masail.iter().all(is_well_typed_masala_entry)
+                || !source_masail.iter().any(is_valid_masala_entry)
+            {
                 return Err(AppError::bad_request(
-                    "ملف قاعدة البيانات لا يحتوي على أي مسائل لاستبدال الخزانة — استخدم وضع الدمج لتحديث الإعدادات أو البيانات الجزئية دون حذف بحوثك.",
+                    "ملف قاعدة البيانات لا يحتوي على مسائل صالحة أو يضم سجلات تالفة لاستبدال الخزانة — استخدم وضع الدمج لتحديث الإعدادات أو البيانات الجزئية دون حذف بحوثك.",
                 ));
             }
             // Run full schema init, migration, FTS rebuild & readability verification on the TEMPORARY DB
@@ -1381,9 +2054,9 @@ fn import_sqlite(
                 rebuild_fts_index(&tx)?;
                 let verified_count: i64 =
                     tx.query_row("SELECT COUNT(*) FROM masail", [], |r| r.get(0))?;
-                if verified_count < 1 {
+                if verified_count < 1 || (verified_count as usize) != source_masail.len() {
                     return Err(AppError::bad_request(
-                        "تعذر التحقق من قراءة المسائل داخل قاعدة البيانات المؤقتة بعد الترحيل",
+                        "تعذر التحقق من قراءة كامل المسائل داخل قاعدة البيانات المؤقتة بعد الترحيل",
                     ));
                 }
                 let (_, mut next_set) = merge_settings_in_db(&tx, &target, None, false)?;
@@ -1400,21 +2073,32 @@ fn import_sqlite(
                     &json!({ "seededAt": now_iso(), "source": "db_restore" }),
                 )?;
                 tx.commit()?;
+                // Strictly verify WAL checkpoint reports busy == 0 before closing & copying.
+                checkpoint_wal_strict(&temp_conn)?;
+                temp_conn
+                    .close()
+                    .map_err(|(_, e)| AppError::internal(format!("تعذر إغلاق قاعدة البيانات المؤقتة: {e}")))?;
             }
 
-            let safety_name = match existing_backup {
-                Some(name) => name.to_owned(),
-                None => create_pre_restore_safety_backup(state, &target)?,
+            let (_safety_guard, safety_name) = match existing_backup {
+                Some(name) => (None, name.to_owned()),
+                None => {
+                    let (n, g) = create_pre_restore_safety_backup(state, &target)?;
+                    (Some(g), n)
+                }
             };
             if let Err(err) = state.replace_vault_db(&target, &temp_db_path) {
                 let rb = rollback_db_from_safety_backup(state, &target, &safety_name);
                 return Err(attach_rollback_error(err, rb));
             }
 
-            // Verify live DB opens and reads cleanly right after swap; roll back automatically if not!
+            // Verify live DB opens and all core datasets read cleanly right after swap; roll back automatically if not!
             let verify_res = state.with_db(&target, |reopened| {
-                let _: i64 = reopened.query_row("SELECT COUNT(*) FROM masail", [], |r| r.get(0))?;
+                let _ = list_masail_in_db(reopened, false)?;
                 let _: i64 = reopened.query_row("SELECT COUNT(*) FROM kv_store", [], |r| r.get(0))?;
+                let _ = export_snapshots_in_db(reopened)?;
+                let _ = export_vv_snapshot(reopened)?;
+                let _ = export_quran_all(reopened)?;
                 Ok(())
             });
             if let Err(err) = verify_res {
@@ -1426,62 +2110,54 @@ fn import_sqlite(
 
         // Merge mode
         let mut merged_folders_cnt = 0;
+        let mut merged_masail_cnt = 0;
         state.with_db(&target, |db| {
             let tx = db.transaction()?;
             for m in &source_masail {
-                upsert_masala_in_open_db(&tx, m)?;
+                if upsert_masala_merge_if_newer(&tx, m)? {
+                    merged_masail_cnt += 1;
+                }
             }
             if let Some(ref sf) = source_folders {
                 if !sf.is_empty() {
                     let cur = get_kv_in_db(&tx, "folders")?
                         .and_then(|v| v.as_array().cloned())
                         .unwrap_or_default();
-                    let mut map: HashMap<String, Value> = HashMap::new();
-                    let mut order: Vec<String> = Vec::new();
-                    for f in cur.into_iter().chain(sf.iter().cloned()) {
-                        if let Some(fid) = f.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()) {
-                            if !map.contains_key(&fid) {
-                                order.push(fid.clone());
-                            }
-                            map.insert(fid, f);
-                        }
+                    let (merged, changed) = merge_folders_arrays(&cur, sf);
+                    merged_folders_cnt = changed;
+                    if changed > 0 {
+                        set_kv_in_db(&tx, "folders", &Value::Array(merged))?;
                     }
-                    let merged: Vec<Value> = order.into_iter().filter_map(|id| map.remove(&id)).collect();
-                    merged_folders_cnt = merged.len();
-                    set_kv_in_db(&tx, "folders", &Value::Array(merged))?;
                 }
             }
             if let Some(ref ss) = source_settings {
-                let (_, merged_set) = merge_settings_in_db(&tx, &target, Some(ss), false)?;
-                set_kv_in_db(&tx, "settings", &merged_set)?;
+                if is_meaningful_dataset("settings", ss) {
+                    let (_, merged_set) = merge_import_settings_in_db(&tx, &target, Some(ss), false)?;
+                    set_kv_in_db(&tx, "settings", &merged_set)?;
+                }
             }
             if let Some(ref s_sah) = source_sahabah {
-                if s_sah.get("groups").and_then(|v| v.as_array()).is_some() {
-                    set_kv_in_db(&tx, "sahabah", s_sah)?;
-                }
+                merge_named_kv_dataset(&tx, "sahabah", s_sah)?;
             }
             if let Some(ref s_tab) = source_tabiin {
-                if s_tab.get("groups").and_then(|v| v.as_array()).is_some() {
-                    set_kv_in_db(&tx, "tabiin", s_tab)?;
-                }
+                merge_named_kv_dataset(&tx, "tabiin", s_tab)?;
             }
             if let Some(ref s_trees) = source_sahabah_trees {
-                if s_trees.get("trees").and_then(|v| v.as_array()).is_some() {
-                    set_kv_in_db(&tx, "sahabah_trees", s_trees)?;
-                }
+                merge_named_kv_dataset(&tx, "sahabah_trees", s_trees)?;
             }
             if let Some(ref s_bk) = source_bookmarks {
-                if s_bk.is_object() {
-                    set_kv_in_db(&tx, "bookmarks", s_bk)?;
-                }
+                merge_named_kv_dataset(&tx, "bookmarks", s_bk)?;
             }
             if !source_snapshots.is_empty() {
                 let mut stmt = tx.prepare(
-                    "INSERT OR REPLACE INTO snapshots
+                    "INSERT OR IGNORE INTO snapshots
                        (backup_filename, masala_id, timestamp, reason, label, title, word_count, size, stored_size, pinned, base_filename, content_hash, payload_json)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 )?;
                 for (bf, mid, ts, reason, lbl, ttl, wc, sz, stored_sz, pinned_i, base_fn, chash, pj) in &source_snapshots {
+                    if bf.is_empty() || mid.is_empty() {
+                        return Err(AppError::bad_request("صف لقطة تالف (معرّف فارغ) داخل قاعدة البيانات المستوردة"));
+                    }
                     let pj_val = crate::db::compression::compress_str_to_sqlite_val(pj);
                     let final_stored = crate::db::masail::sqlite_val_byte_len(&pj_val).max(*stored_sz);
                     stmt.execute(params![
@@ -1508,7 +2184,15 @@ fn import_sqlite(
                 import_quran(&tx, Some(&source_qt), false)?;
             }
             for (k, v) in &source_extra_kv {
-                merge_extra_kv_in_db(&tx, k, v)?;
+                if k == "misc_data" {
+                    let mut rest = v.clone();
+                    if let Some(draw_val) = rest.as_object_mut().and_then(|o| o.remove("drawings")) {
+                        merge_extra_kv_in_db(&tx, "misc_drawings", &draw_val)?;
+                    }
+                    merge_extra_kv_in_db(&tx, "misc_data", &rest)?;
+                } else {
+                    merge_extra_kv_in_db(&tx, k, v)?;
+                }
             }
             set_kv_in_db(
                 &tx,
@@ -1518,11 +2202,8 @@ fn import_sqlite(
             tx.commit()?;
             Ok(())
         })?;
-        Ok((source_masail.len(), merged_folders_cnt, has_sah, has_bk))
-    })();
-
-    let _ = fs::remove_dir_all(&temp_dir);
-    res
+        Ok((merged_masail_cnt, merged_folders_cnt, has_sah, has_bk))
+    })()
 }
 
 pub fn apply_vault_import_payload(
@@ -1542,6 +2223,11 @@ pub fn apply_vault_import_payload(
         return Ok((mc, fc, 0, sah, bk));
     }
 
+    let _imp_guard = state
+        .import_lock
+        .lock()
+        .map_err(|_| AppError::internal("Import lock poisoned"))?;
+
     let resolved: Value = if let Some(raw_str) = payload.as_str() {
         parse_saved_data_bundle_text(raw_str)
             .or_else(|| serde_json::from_str::<Value>(raw_str).ok())
@@ -1554,9 +2240,8 @@ pub fn apply_vault_import_payload(
 
     let stage = std::env::temp_dir().join(format!("aljami_json_stage_{}", import_id()));
     fs::create_dir(&stage)?;
-    let result = import_json_snapshot(state, &target, resolved, replace, &stage);
-    let _ = fs::remove_dir_all(&stage);
-    result
+    let _stage_guard = TempDirGuard(stage.clone());
+    import_json_snapshot(state, &target, resolved, replace, &stage)
 }
 
 // The caller owns the stage. A full JSON snapshot inside a ZIP shares the
@@ -1587,6 +2272,15 @@ fn import_json_snapshot(
     let mut imported_qt: Option<Vec<Value>> = None;
     let mut imported_snapshots: Vec<Value> = Vec::new();
     let mut imported_attachments: Map<String, Value> = Map::new();
+    let has_snapshots_array_field = match resolved.as_object().and_then(|o| o.get("snapshots")) {
+        Some(Value::Array(_)) => true,
+        Some(Value::Null) | None => false,
+        Some(_) => {
+            return Err(AppError::bad_request(
+                "حقل اللقطات (snapshots) في النسخة المستوردة غير صالح (يجب أن يكون مصفوفة)",
+            ));
+        }
+    };
 
     if let Some(arr) = resolved.as_array() {
         imported_masail = arr.clone();
@@ -1635,11 +2329,27 @@ fn import_json_snapshot(
         if let Some(a) = obj.get("workbenchStandaloneFiles").filter(|v| v.is_array()) {
             imported_wb_files = Some(a.clone());
         }
-        if let Some(s) = obj.get("vibeVault").filter(|v| v.is_object()) {
-            imported_vv = Some(s.clone());
+        if let Some(vv_val) = obj.get("vibeVault") {
+            if !vv_val.is_null() {
+                if !vv_val.is_object() {
+                    return Err(AppError::bad_request(
+                        "حقل vibeVault في النسخة المستوردة غير صالح (يجب أن يكون كائناً)",
+                    ));
+                }
+                validate_vv_snapshot_payload(vv_val)?;
+                imported_vv = Some(vv_val.clone());
+            }
         }
-        if let Some(arr) = obj.get("quranTadabbur").and_then(|v| v.as_array()) {
-            imported_qt = Some(arr.clone());
+        if let Some(qt_val) = obj.get("quranTadabbur") {
+            if !qt_val.is_null() {
+                let Some(arr) = qt_val.as_array() else {
+                    return Err(AppError::bad_request(
+                        "حقل quranTadabbur في النسخة المستوردة غير صالح (يجب أن يكون مصفوفة)",
+                    ));
+                };
+                validate_quran_import_items(arr)?;
+                imported_qt = Some(arr.clone());
+            }
         }
         if let Some(arr) = obj.get("snapshots").and_then(|v| v.as_array()) {
             imported_snapshots = arr.clone();
@@ -1657,6 +2367,14 @@ fn import_json_snapshot(
                 "ملف النسخة لا يحتوي على مسائل صالحة لاستبدال الخزانة كاملةً — استخدم وضع الدمج لتحديث الإعدادات أو البيانات الجزئية دون حذف بحوثك.",
             ));
         }
+    } else if !imported_masail.is_empty() && !imported_masail.iter().all(is_valid_masala_entry) {
+        return Err(AppError::bad_request(
+            "ملف النسخة يحتوي على سجلات مسائل تالفة أو غير مكتملة — تم إلغاء الدمج لحماية خزنتك.",
+        ));
+    }
+
+    if !imported_snapshots.is_empty() {
+        validate_snapshot_entries(&imported_snapshots)?;
     }
 
     let mut att_restored = 0usize;
@@ -1664,33 +2382,40 @@ fn import_json_snapshot(
     fs::create_dir_all(&stage_att_dir)?;
     {
         if !imported_attachments.is_empty() {
+            let mut total_decoded_bytes: u64 = 0;
             for (name, b64_val) in &imported_attachments {
                 let Some(b64_str) = b64_val.as_str() else {
                     return Err(AppError::bad_request(format!(
                         "بيانات المرفق {name} في ملف JSON غير صالحة"
                     )));
                 };
-                let Some(safe_name) = Path::new(name).file_name().and_then(|s| s.to_str()) else {
-                    return Err(AppError::bad_request(format!(
-                        "اسم المرفق {name} غير صالح"
-                    )));
-                };
-                if safe_name.is_empty() || safe_name == "." || safe_name == ".." {
+                if !is_safe_attachment_filename(name) {
                     return Err(AppError::bad_request(format!(
                         "اسم المرفق {name} غير صالح"
                     )));
                 }
                 let clean: String = b64_str.chars().filter(|c| !c.is_whitespace()).collect();
                 let bytes = BASE64.decode(clean.as_bytes()).map_err(|_| {
-                    AppError::bad_request(format!("فشل فك ترميز Base64 للمرفق {safe_name}"))
+                    AppError::bad_request(format!("فشل فك ترميز Base64 للمرفق {name}"))
                 })?;
+                if bytes.len() as u64 > MAX_ZIP_ATT_ENTRY_BYTES {
+                    return Err(AppError::bad_request(format!(
+                        "حجم المرفق {name} يتجاوز الحد المسموح"
+                    )));
+                }
+                total_decoded_bytes = total_decoded_bytes.saturating_add(bytes.len() as u64);
+                if total_decoded_bytes > MAX_ZIP_TOTAL_EXTRACTED_BYTES {
+                    return Err(AppError::bad_request(
+                        "إجمالي حجم المرفقات داخل ملف JSON يتجاوز الحد المسموح",
+                    ));
+                }
                 // Explicit ZIP files take precedence over duplicate embedded data.
-                let staged = stage_att_dir.join(safe_name);
+                let staged = stage_att_dir.join(name);
                 if staged.try_exists()? {
                     continue;
                 }
                 fs::write(staged, bytes).map_err(|e| {
-                    AppError::internal(format!("تعذر تجهيز المرفق {safe_name}: {e}"))
+                    AppError::internal(format!("تعذر تجهيز المرفق {name}: {e}"))
                 })?;
             }
         }
@@ -1711,55 +2436,122 @@ fn import_json_snapshot(
         }
 
         let has_staged_files = fs::read_dir(&stage_att_dir)?.next().transpose()?.is_some();
-        let safety_name_opt = if replace || has_staged_files {
+        let safety_opt = if replace || has_staged_files {
             Some(create_pre_restore_safety_backup(state, target)?)
         } else {
             None
         };
+        let safety_name_opt = safety_opt.as_ref().map(|(n, _)| n.clone());
 
         let mut saved_folders_count = 0usize;
-        let saved_masail_count = imported_masail.len();
+        let mut saved_masail_count = 0usize;
 
         state.with_db(target, |db| {
             let tx = db.transaction()?;
             if replace {
                 tx.execute_batch(
                     "DELETE FROM masail;
-                     DELETE FROM masail_fts;
-                     DELETE FROM snapshots;
-                     DELETE FROM vibevault_files;
-                     DELETE FROM vibevault_file_versions;
-                     DELETE FROM vibevault_snippets;
-                     DELETE FROM vibevault_folders;
-                     DELETE FROM quran_tadabbur;
-                     DELETE FROM kv_store WHERE key IN (
-                       'sahabah_trees',
-                       'bookmarks_config',
-                       'tilawa_data',
-                       'misc_data',
-                       'misc_drawings',
-                       'global_draft_scratchpad',
-                       'vibevault_config',
-                       'external_file_search_roots',
-                       'workbench_standalone_files'
-                     );",
+                     DELETE FROM masail_fts;",
                 )?;
-            }
-            for (idx, mut item) in imported_masail.into_iter().enumerate() {
-                let now = now_iso();
-                let ms = crate::state::now_millis();
-                if let Some(obj) = item.as_object_mut() {
-                    if !obj.get("id").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty()) {
-                        obj.insert("id".into(), Value::String(format!("mas_{ms}_{idx}")));
-                    }
-                    if !obj.contains_key("updatedAt") {
-                        obj.insert("updatedAt".into(), Value::String(now.clone()));
-                    }
-                    if !obj.contains_key("createdAt") {
-                        obj.insert("createdAt".into(), Value::String(now));
+                if has_snapshots_array_field {
+                    tx.execute("DELETE FROM snapshots", [])?;
+                }
+                // The VibeVault and Quran importers own their validated replacements.
+                let misc_has_drawings = imported_misc
+                    .as_ref()
+                    .and_then(|v| v.as_object())
+                    .is_some_and(|o| o.contains_key("drawings"));
+                for (present, key) in [
+                    (imported_sahabah_trees.is_some(), "sahabah_trees"),
+                    (imported_bookmarks_cfg.is_some(), "bookmarks_config"),
+                    (imported_tilawa.is_some(), "tilawa_data"),
+                    (imported_misc.is_some(), "misc_data"),
+                    (misc_has_drawings, "misc_drawings"),
+                    (imported_global_draft.is_some(), "global_draft_scratchpad"),
+                    (imported_vv_cfg.is_some(), "vibevault_config"),
+                    (imported_ext_roots.is_some(), "external_file_search_roots"),
+                    (imported_wb_files.is_some(), "workbench_standalone_files"),
+                ] {
+                    if present {
+                        tx.execute("DELETE FROM kv_store WHERE key = ?1", params![key])?;
                     }
                 }
-                upsert_masala_in_open_db(&tx, &item)?;
+            }
+            // Two-pass ID assignment: reserve all explicit IDs first, skip identical duplicates,
+            // and disambiguate distinct documents sharing the same explicit ID so none are silently discarded.
+            let mut used_ids: HashSet<String> = imported_masail
+                .iter()
+                .filter_map(|v| {
+                    v.get("id")
+                        .and_then(|idv| idv.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string())
+                })
+                .collect();
+            let mut seen_by_id: HashMap<String, Vec<Value>> = HashMap::new();
+            let ms = crate::state::now_millis();
+
+            for (idx, mut item) in imported_masail.into_iter().enumerate() {
+                let orig_id = item
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string());
+                let content_sig = masala_content_identity(&item);
+
+                let chosen_id = match orig_id {
+                    Some(ref eid) => {
+                        let bucket = seen_by_id.entry(eid.clone()).or_default();
+                        if bucket.is_empty() {
+                            bucket.push(content_sig);
+                            eid.clone()
+                        } else if bucket.iter().any(|prev| prev == &content_sig) {
+                            // Exact duplicate entry inside the same payload: skip without inflating count.
+                            continue;
+                        } else {
+                            let base = if crate::db::masail::is_valid_masala_id(eid) {
+                                eid.clone()
+                            } else {
+                                format!("mas_{ms}")
+                            };
+                            let mut n = 2usize;
+                            let mut candidate = format!("{base}_{n}");
+                            while used_ids.contains(&candidate)
+                                || (!replace && masala_exists_in_db(&tx, &candidate)?)
+                            {
+                                n = n.saturating_add(1);
+                                candidate = format!("{base}_{n}");
+                            }
+                            used_ids.insert(candidate.clone());
+                            bucket.push(content_sig);
+                            candidate
+                        }
+                    }
+                    None => {
+                        let mut n = idx;
+                        let mut candidate = format!("mas_{ms}_{n}");
+                        while used_ids.contains(&candidate)
+                            || (!replace && masala_exists_in_db(&tx, &candidate)?)
+                        {
+                            n = n.saturating_add(1);
+                            candidate = format!("mas_{ms}_{n}");
+                        }
+                        used_ids.insert(candidate.clone());
+                        candidate
+                    }
+                };
+                if let Some(obj) = item.as_object_mut() {
+                    obj.insert("id".into(), Value::String(chosen_id));
+                }
+                if replace {
+                    fill_default_masala_timestamps(&mut item);
+                    upsert_masala_in_open_db(&tx, &item)?;
+                    saved_masail_count += 1;
+                } else if upsert_masala_merge_if_newer(&tx, &item)? {
+                    saved_masail_count += 1;
+                }
             }
 
             if !imported_folders.is_empty() {
@@ -1770,33 +2562,51 @@ fn import_json_snapshot(
                     let cur = get_kv_in_db(&tx, "folders")?
                         .and_then(|v| v.as_array().cloned())
                         .unwrap_or_default();
-                    let merged = merge_value_array_by_key(&cur, &imported_folders, Some("id"));
-                    saved_folders_count = merged.len();
-                    set_kv_in_db(&tx, "folders", &Value::Array(merged))?;
+                    let (merged, changed) = merge_folders_arrays(&cur, &imported_folders);
+                    saved_folders_count = changed;
+                    if changed > 0 {
+                        set_kv_in_db(&tx, "folders", &Value::Array(merged))?;
+                    }
                 }
             }
 
             if let Some(ref iset) = imported_settings {
-                let (_, next_set) = merge_settings_in_db(&tx, target, Some(iset), replace)?;
+                let (_, next_set) = merge_import_settings_in_db(&tx, target, Some(iset), replace)?;
                 set_kv_in_db(&tx, "settings", &next_set)?;
             }
             if let Some(ref sah) = imported_sahabah {
-                if sah.get("groups").and_then(|v| v.as_array()).is_some() {
-                    set_kv_in_db(&tx, "sahabah", sah)?;
+                if replace {
+                    if sah.get("groups").and_then(|v| v.as_array()).is_some() {
+                        set_kv_in_db(&tx, "sahabah", sah)?;
+                    }
+                } else {
+                    merge_named_kv_dataset(&tx, "sahabah", sah)?;
                 }
             }
             if let Some(ref tab) = imported_tabiin {
-                if tab.get("groups").and_then(|v| v.as_array()).is_some() {
-                    set_kv_in_db(&tx, "tabiin", tab)?;
+                if replace {
+                    if tab.get("groups").and_then(|v| v.as_array()).is_some() {
+                        set_kv_in_db(&tx, "tabiin", tab)?;
+                    }
+                } else {
+                    merge_named_kv_dataset(&tx, "tabiin", tab)?;
                 }
             }
             if let Some(ref st) = imported_sahabah_trees {
-                if st.get("trees").and_then(|v| v.as_array()).is_some() {
-                    set_kv_in_db(&tx, "sahabah_trees", st)?;
+                if replace {
+                    if st.get("trees").and_then(|v| v.as_array()).is_some() {
+                        set_kv_in_db(&tx, "sahabah_trees", st)?;
+                    }
+                } else {
+                    merge_named_kv_dataset(&tx, "sahabah_trees", st)?;
                 }
             }
             if let Some(ref bk) = imported_bookmarks {
-                set_kv_in_db(&tx, "bookmarks", bk)?;
+                if replace {
+                    set_kv_in_db(&tx, "bookmarks", bk)?;
+                } else {
+                    merge_named_kv_dataset(&tx, "bookmarks", bk)?;
+                }
             }
             if let Some(ref bc) = imported_bookmarks_cfg {
                 if replace {
@@ -1862,7 +2672,7 @@ fn import_json_snapshot(
                 import_quran(&tx, Some(qt), replace)?;
             }
             if !imported_snapshots.is_empty() {
-                import_snapshot_values_in_db(&tx, &imported_snapshots)?;
+                import_snapshot_values_in_db(&tx, &imported_snapshots, replace)?;
             }
 
             set_kv_in_db(
@@ -2025,7 +2835,9 @@ pub fn ensure_daily_auto_backup(
         daily_zst_name
     };
 
-    let tmp_db_path = backups_dir.join(format!(".tmp_{ymd}_{}.db", now_millis()));
+    let id = import_id();
+    let tmp_db_path = backups_dir.join(format!(".tmp_{ymd}_{id}.db"));
+    let _tmp_db_guard = TempPathGuard(tmp_db_path.clone());
     export_sqlite_backup_file(state, &target, &tmp_db_path)?;
 
     // Verify exported snapshot DB integrity before rotating daily backups
@@ -2037,21 +2849,14 @@ pub fn ensure_daily_auto_backup(
     .map(|res| res.eq_ignore_ascii_case("ok"))
     .unwrap_or(false);
     if !check_ok {
-        let _ = fs::remove_file(&tmp_db_path);
         return Err(AppError::internal(
             "فشل فحص سلامة قاعدة البيانات قبل النسخ الاحتياطي التلقائي",
         ));
     }
 
-    let raw_bytes = fs::read(&tmp_db_path)?;
-    let _ = fs::remove_file(&tmp_db_path);
-
-    let compressed = zstd::bulk::compress(&raw_bytes, 15)
-        .map_err(|e| AppError::internal(format!("فشل ضغط النسخة الاحتياطية: {e}")))?;
     let final_path = backups_dir.join(&filename);
-    let tmp_zst_path = backups_dir.join(format!(".tmp_{}.db.zst", now_millis()));
-    fs::write(&tmp_zst_path, &compressed)?;
-    fs::rename(&tmp_zst_path, &final_path)?;
+    let (raw_len, comp_len) = compress_file_zstd_streaming(&tmp_db_path, &final_path, 15)?;
+    drop(_tmp_db_guard);
 
     let pruned = prune();
     let backups = list_auto_backups(&target);
@@ -2060,8 +2865,8 @@ pub fn ensure_daily_auto_backup(
         "created": true,
         "filename": filename,
         "compressed": true,
-        "rawSize": raw_bytes.len(),
-        "size": compressed.len(),
+        "rawSize": raw_len,
+        "size": comp_len,
         "pruned": pruned,
         "backups": backups,
     }))
@@ -2071,6 +2876,10 @@ pub fn restore_auto_backup(state: &AppState, vault_path: &Path, filename: &str) 
     if parse_auto_backup_date(filename).is_none() {
         return Err(AppError::bad_request("اسم ملف النسخة التلقائية غير صالح"));
     }
+    let _imp_guard = state
+        .import_lock
+        .lock()
+        .map_err(|_| AppError::internal("Import lock poisoned"))?;
     let target = ensure_vault_subdirs(vault_path)?;
     let backups_dir = target.join("Backups");
     let resolved = backups_dir.join(filename);
@@ -2080,8 +2889,7 @@ pub fn restore_auto_backup(state: &AppState, vault_path: &Path, filename: &str) 
     let file_bytes = fs::read(&resolved)?;
     let is_zst_magic = file_bytes.len() >= 4 && file_bytes[..4] == [0x28, 0xB5, 0x2F, 0xFD];
     let db_buf = if filename.ends_with(".zst") || is_zst_magic {
-        zstd::stream::decode_all(&file_bytes[..])
-            .map_err(|e| AppError::bad_request(format!("تعذر فك ضغط النسخة الاحتياطية: {e}")))?
+        decode_zstd_capped(&file_bytes[..], MAX_ZSTD_DECOMPRESSED_BYTES, "النسخة الاحتياطية")?
     } else {
         file_bytes
     };
@@ -2091,7 +2899,7 @@ pub fn restore_auto_backup(state: &AppState, vault_path: &Path, filename: &str) 
         ));
     }
 
-    let safety_name = create_pre_restore_safety_backup(state, &target)?;
+    let (safety_name, _safety_guard) = create_pre_restore_safety_backup(state, &target)?;
     let (mc, fc, sah, bk) = import_sqlite(state, &target, &db_buf, true, Some(&safety_name))?;
     Ok(json!({
         "success": true,
@@ -2121,8 +2929,7 @@ pub fn import_zip_archive_path(
     // Transparently handle Zstd-compressed .db.zst or .json.zst
     if head_slice.len() >= 4 && head_slice[..4] == [0x28, 0xB5, 0x2F, 0xFD] {
         let f = fs::File::open(file_path)?;
-        let decoded = zstd::stream::decode_all(f)
-            .map_err(|e| AppError::bad_request(format!("تعذر فك ضغط الملف المضغوط بـ Zstd: {e}")))?;
+        let decoded = decode_zstd_capped(f, MAX_ZSTD_DECOMPRESSED_BYTES, "ملف Zstd")?;
         if is_sqlite_buffer(&decoded) {
             let (mc, fc, sah, bk) = restore_or_merge_sqlite_buffer(state, &target, &decoded, replace)?;
             return Ok((mc, fc, 0, sah, bk));
@@ -2135,10 +2942,19 @@ pub fn import_zip_archive_path(
 
     // Direct SQLite database file (.db / .sqlite)
     if head_slice == SQLITE_MAGIC_HEADER {
-        let bytes = fs::read(file_path)?;
+        let bytes = read_to_vec_capped(
+            fs::File::open(file_path)?,
+            MAX_ZSTD_DECOMPRESSED_BYTES,
+            "ملف قاعدة البيانات",
+        )?;
         let (mc, fc, sah, bk) = restore_or_merge_sqlite_buffer(state, &target, &bytes, replace)?;
         return Ok((mc, fc, 0, sah, bk));
     }
+
+    let _imp_guard = state
+        .import_lock
+        .lock()
+        .map_err(|_| AppError::internal("Import lock poisoned"))?;
 
     let zip_file = fs::File::open(file_path)?;
     let mut archive = zip::ZipArchive::new(zip_file)
@@ -2150,7 +2966,9 @@ pub fn import_zip_archive_path(
     let mut has_masail_entries = false;
     let mut has_structured_entries = false;
     for i in 0..archive.len() {
-        let Ok(file) = archive.by_index(i) else { continue };
+        let file = archive
+            .by_index(i)
+            .map_err(|e| AppError::bad_request(format!("أرشيف ZIP تالف عند العنصر {i}: {e}")))?;
         if file.is_dir() {
             continue;
         }
@@ -2185,17 +3003,20 @@ pub fn import_zip_archive_path(
     // Stage attachments into a temporary directory so a failed DB/JSON validation NEVER mutates live Attachments/.
     let stage_dir = std::env::temp_dir().join(format!("aljami_att_stage_{}", import_id()));
     fs::create_dir(&stage_dir)?;
+    let _stage_dir_guard = TempDirGuard(stage_dir.clone());
     let stage_att_dir = stage_dir.join("Attachments");
     let att_dir = target.join("Attachments");
 
-    let run_res: ApiResult<(usize, usize, usize, bool, bool)> = (|| {
+    (|| -> ApiResult<(usize, usize, usize, bool, bool)> {
         fs::create_dir_all(&stage_att_dir)?;
         let mut sqlite_bytes: Option<Vec<u8>> = None;
         let mut full_backup_json: Option<String> = None;
         let mut other_entries: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut total_extracted_bytes: u64 = 0;
+        let mut total_ram_bytes: u64 = 0;
 
         for i in 0..archive.len() {
-            let mut file = archive
+            let file = archive
                 .by_index(i)
                 .map_err(|e| AppError::internal(format!("خطأ في قراءة أرشيف ZIP: {e}")))?;
             if file.is_dir() {
@@ -2207,19 +3028,21 @@ pub fn import_zip_archive_path(
             if let Some(att_name) = canonical.strip_prefix("Attachments/") {
                 if !att_name.is_empty() && !att_name.contains('/') && !att_name.starts_with('.') {
                     use std::io::Write;
+                    let remaining = MAX_ZIP_TOTAL_EXTRACTED_BYTES.saturating_sub(total_extracted_bytes);
+                    let entry_cap = MAX_ZIP_ATT_ENTRY_BYTES.min(remaining);
                     let mut out_f = fs::File::create(stage_att_dir.join(att_name))?;
-                    std::io::copy(&mut file, &mut out_f).map_err(|e| {
-                        AppError::bad_request(format!(
-                            "ملف المرفق {att_name} داخل الأرشيف تالف أو غير مكتمل: {e}"
-                        ))
-                    })?;
+                    let copied = copy_capped(file, &mut out_f, entry_cap, att_name)?;
+                    total_extracted_bytes = total_extracted_bytes.saturating_add(copied);
                     out_f.flush()?;
                 }
                 continue;
             }
-            let mut data = Vec::new();
-            file.read_to_end(&mut data)
-                .map_err(|e| AppError::bad_request(format!("تعذر قراءة الملف {canonical} داخل الأرشيف: {e}")))?;
+            let remaining_total = MAX_ZIP_TOTAL_EXTRACTED_BYTES.saturating_sub(total_extracted_bytes);
+            let remaining_ram = MAX_RAM_NON_ATT_TOTAL_BYTES.saturating_sub(total_ram_bytes);
+            let entry_cap = MAX_ZIP_NON_ATT_ENTRY_BYTES.min(remaining_total).min(remaining_ram);
+            let data = read_to_vec_capped(file, entry_cap, &canonical)?;
+            total_extracted_bytes = total_extracted_bytes.saturating_add(data.len() as u64);
+            total_ram_bytes = total_ram_bytes.saturating_add(data.len() as u64);
             if canonical == ALJAMI_DB_FILENAME {
                 sqlite_bytes = Some(data);
             } else if canonical == "AL_JAMI_FULL_BACKUP.json" {
@@ -2233,11 +3056,12 @@ pub fn import_zip_archive_path(
 
         // Branch 1: Archive contains SQLite aljami.db -> snapshot safety backup, restore DB, then commit staged attachments with coordinated rollback!
         if let Some(db_bytes) = sqlite_bytes {
-            let safety_name = if replace || fs::read_dir(&stage_att_dir)?.next().transpose()?.is_some() {
+            let safety_opt = if replace || fs::read_dir(&stage_att_dir)?.next().transpose()?.is_some() {
                 Some(create_pre_restore_safety_backup(state, &target)?)
             } else {
                 None
             };
+            let safety_name = safety_opt.as_ref().map(|(n, _)| n.clone());
             let (mc, fc, sah, bk) = import_sqlite(state, &target, &db_bytes, replace, safety_name.as_deref())?;
             let moved = match commit_staged_attachments(&stage_att_dir, &att_dir) {
                 Ok(m) => m,
@@ -2300,19 +3124,19 @@ pub fn import_zip_archive_path(
                     parsed_folders = Some(arr.clone());
                 }
             } else if canonical == "Sahabah/sahabah_data.json" {
-                if val.get("groups").and_then(|v| v.as_array()).is_some_and(|a| !a.is_empty()) {
+                if is_meaningful_dataset("sahabah", &val) {
                     parsed_sahabah = Some(val);
                 }
             } else if canonical == "Sahabah/tabiin_data.json" {
-                if val.get("groups").and_then(|v| v.as_array()).is_some_and(|a| !a.is_empty()) {
+                if is_meaningful_dataset("tabiin", &val) {
                     parsed_tabiin = Some(val);
                 }
             } else if canonical == "Sahabah/sahabah_trees.json" {
-                if is_valid_non_empty_json_object(&val) {
+                if is_meaningful_dataset("sahabahTrees", &val) {
                     parsed_sahabah_trees = Some(val);
                 }
             } else if canonical == "Bookmarks/my_bookmarks.json" {
-                if is_valid_non_empty_json_object(&val) {
+                if is_meaningful_dataset("bookmarks", &val) {
                     parsed_bookmarks = Some(val);
                 }
             } else if canonical == "settings.json" {
@@ -2326,7 +3150,25 @@ pub fn import_zip_archive_path(
             let v: Value = serde_json::from_str(full_txt).map_err(|e| {
                 AppError::bad_request(format!("ملف AL_JAMI_FULL_BACKUP.json غير صالح: {e}"))
             })?;
-            if has_valid_full_backup_payload(&v) {
+            // Reject malformed `masail` entries inside AL_JAMI_FULL_BACKUP.json instead of silently ignoring the file.
+            if let Some(m_val) = v.get("masail") {
+                if !m_val.is_null() {
+                    let Some(m_arr) = m_val.as_array() else {
+                        return Err(AppError::bad_request(
+                            "حقل masail داخل AL_JAMI_FULL_BACKUP.json غير صالح",
+                        ));
+                    };
+                    if !m_arr.is_empty() && !m_arr.iter().all(is_valid_masala_entry) {
+                        return Err(AppError::bad_request(
+                            "ملف AL_JAMI_FULL_BACKUP.json يحتوي على سجلات مسائل تالفة أو غير مكتملة",
+                        ));
+                    }
+                }
+            }
+            if has_valid_full_backup_payload(&v)
+                || (!replace && has_valid_partial_full_backup_payload(&v))
+                || (!parsed_masail.is_empty() && has_valid_partial_full_backup_payload(&v))
+            {
                 Some(v)
             } else {
                 None
@@ -2349,39 +3191,163 @@ pub fn import_zip_archive_path(
             ));
         }
 
-        // Keep the legacy per-document format's precedence. Otherwise fold
-        // sidecars into the full snapshot before making any live changes.
-        if parsed_masail.is_empty() {
-            if let Some(mut snapshot) = parsed_full_snapshot {
-                let obj = snapshot.as_object_mut()
-                    .ok_or_else(|| AppError::bad_request("بيانات النسخة غير صالحة"))?;
-                for (key, sidecar) in [
-                    ("folders", parsed_folders.map(Value::Array)),
-                    ("sahabah", parsed_sahabah),
-                    ("tabiin", parsed_tabiin),
-                    ("sahabahTrees", parsed_sahabah_trees),
-                    ("bookmarks", parsed_bookmarks),
-                    ("settings", parsed_settings),
-                ] {
-                    if let Some(value) = sidecar {
-                        match (key, obj.get_mut(key)) {
-                            ("settings", Some(Value::Object(settings))) => {
-                                if let Value::Object(mut defaults) = value {
-                                    defaults.append(settings);
-                                    *settings = defaults;
-                                }
-                            }
-                            ("folders", Some(Value::Array(folders))) if !replace || folders.is_empty() => {
-                                if let Value::Array(base) = value {
-                                    *folders = merge_value_array_by_key(&base, folders, Some("id"));
-                                }
-                            }
-                            (_, None | Some(Value::Null)) => { obj.insert(key.into(), value); }
-                            _ => {}
+        // Two-pass legacy Masail/*.json ID assignment:
+        // Pass A reserves ALL valid explicit IDs first so generated fallback hashes can NEVER collide with them.
+        let mut used_ids: HashSet<String> = HashSet::new();
+        let mut explicit_ids: Vec<Option<String>> = Vec::with_capacity(parsed_masail.len());
+        for (_, val) in &parsed_masail {
+            let ex = val
+                .get("id")
+                .and_then(|v| v.as_str())
+                .filter(|s| crate::db::masail::is_valid_masala_id(s))
+                .map(|s| s.to_string());
+            if let Some(ref eid) = ex {
+                used_ids.insert(eid.clone());
+            }
+            explicit_ids.push(ex);
+        }
+        let mut normalized_legacy_masail: Vec<Value> = Vec::with_capacity(parsed_masail.len());
+        let mut seen_explicit: HashSet<String> = HashSet::new();
+        for (idx, ((canonical, mut val), ex_opt)) in parsed_masail
+            .into_iter()
+            .zip(explicit_ids.into_iter())
+            .enumerate()
+        {
+            let raw_stem = Path::new(&canonical)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("mas");
+            let has_non_ascii = raw_stem.chars().any(|c| !c.is_ascii());
+            let safe_stem: String = raw_stem
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+                .take(60)
+                .collect();
+            let base_id = if has_non_ascii || safe_stem.trim_matches('_').is_empty() {
+                let prefix = safe_stem.trim_matches('_');
+                let h = short_stable_hash(raw_stem);
+                if prefix.is_empty() {
+                    format!("mas_{h}")
+                } else {
+                    format!("{prefix}_{h}")
+                }
+            } else {
+                safe_stem
+            };
+            if let Some(obj) = val.as_object_mut() {
+                let chosen_id = match ex_opt {
+                    Some(existing_id) if seen_explicit.insert(existing_id.clone()) => existing_id,
+                    _ => {
+                        let mut candidate = base_id.clone();
+                        let mut n = idx;
+                        while used_ids.contains(&candidate) {
+                            candidate = format!("{base_id}_{n}");
+                            n = n.saturating_add(1);
                         }
+                        used_ids.insert(candidate.clone());
+                        candidate
+                    }
+                };
+                obj.insert("id".into(), Value::String(chosen_id));
+                // Do NOT inject `now_iso()` before merging with AL_JAMI_FULL_BACKUP.json,
+                // otherwise an undated legacy doc would look newer than a dated snapshot record.
+            }
+            normalized_legacy_masail.push(val);
+        }
+
+        // Unify AL_JAMI_FULL_BACKUP.json + legacy Masail/*.json + sidecars into one recovery point and transaction.
+        if let Some(mut snapshot) = parsed_full_snapshot {
+            let obj = snapshot.as_object_mut()
+                .ok_or_else(|| AppError::bad_request("بيانات النسخة غير صالحة"))?;
+            if !normalized_legacy_masail.is_empty() {
+                let cur_arr = obj
+                    .get("masail")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let merged_masail = if cur_arr.is_empty() {
+                    normalized_legacy_masail
+                } else {
+                    merge_value_array_by_key(&cur_arr, &normalized_legacy_masail, Some("id"))
+                };
+                obj.insert("masail".into(), Value::Array(merged_masail));
+            }
+            for (key, sidecar) in [
+                ("folders", parsed_folders.map(Value::Array)),
+                ("sahabah", parsed_sahabah),
+                ("tabiin", parsed_tabiin),
+                ("sahabahTrees", parsed_sahabah_trees),
+                ("bookmarks", parsed_bookmarks),
+                ("settings", parsed_settings),
+            ] {
+                if let Some(value) = sidecar {
+                    match (key, obj.get_mut(key)) {
+                        ("settings", Some(Value::Object(settings))) => {
+                            if let Value::Object(defaults) = value {
+                                // Recursive merge so e.g. `settings.ai: {}` in snapshot doesn't wipe `settings.json`'s `ai`.
+                                let merged = merge_dataset_objects(&defaults, settings, &[], &["ai"]);
+                                *settings = merged;
+                            }
+                        }
+                        ("folders", Some(Value::Array(folders))) if !replace || folders.is_empty() => {
+                            if let Value::Array(base) = value {
+                                *folders = merge_value_array_by_key(&base, folders, Some("id"));
+                            }
+                        }
+                        ("sahabah" | "tabiin", Some(Value::Object(existing_o))) => {
+                            if !is_meaningful_dataset(key, &Value::Object(existing_o.clone())) {
+                                obj.insert(key.into(), value);
+                            } else if let Value::Object(src_o) = value {
+                                let merged = merge_dataset_objects(
+                                    &src_o,
+                                    existing_o,
+                                    &[("groups", Some("id"))],
+                                    &["stats"],
+                                );
+                                *existing_o = merged;
+                            }
+                        }
+                        ("sahabahTrees", Some(Value::Object(existing_o))) => {
+                            if !is_meaningful_dataset(key, &Value::Object(existing_o.clone())) {
+                                obj.insert(key.into(), value);
+                            } else if let Value::Object(src_o) = value {
+                                let merged = merge_dataset_objects(&src_o, existing_o, &[("trees", Some("id"))], &[]);
+                                *existing_o = merged;
+                            }
+                        }
+                        ("bookmarks", Some(Value::Object(existing_o))) => {
+                            if !is_meaningful_dataset(key, &Value::Object(existing_o.clone())) {
+                                obj.insert(key.into(), value);
+                            } else if let Value::Object(src_o) = value {
+                                let merged = merge_dataset_objects(
+                                    &src_o,
+                                    existing_o,
+                                    &[("logs", Some("id"))],
+                                    &["bookmarks"],
+                                );
+                                *existing_o = merged;
+                            }
+                        }
+                        (k, Some(existing_val)) if !is_meaningful_dataset(k, existing_val) => {
+                            obj.insert(k.into(), value);
+                        }
+                        (_, None | Some(Value::Null)) => { obj.insert(key.into(), value); }
+                        _ => {}
                     }
                 }
-                return import_json_snapshot(state, &target, snapshot, replace, &stage_dir);
+            }
+            return import_json_snapshot(state, &target, snapshot, replace, &stage_dir);
+        }
+
+        // Do NOT inject `now_iso()` before merge comparisons so undated legacy docs
+        // never masquerade as newer than dated local research records.
+        // Stage inline base64 images (content + draftContent) BEFORE opening the DB transaction.
+        for val in &mut normalized_legacy_masail {
+            if let Some(content) = val.get_mut("content") {
+                extract_base64_images_from_doc(content, &stage_att_dir);
+            }
+            if let Some(draft_c) = val.get_mut("draftContent") {
+                extract_base64_images_from_doc(draft_c, &stage_att_dir);
             }
         }
 
@@ -2390,12 +3356,12 @@ pub fn import_zip_archive_path(
         let mut sahabah_extracted = false;
         let mut bookmarks_extracted = false;
         let has_any_staged_att = fs::read_dir(&stage_att_dir)?.next().transpose()?.is_some();
-        let safety_name_opt: Option<String> =
-            if replace || has_any_staged_att || has_valid_structured {
-                Some(create_pre_restore_safety_backup(state, &target)?)
-            } else {
-                None
-            };
+        let safety_opt = if replace || has_any_staged_att || has_valid_structured {
+            Some(create_pre_restore_safety_backup(state, &target)?)
+        } else {
+            None
+        };
+        let safety_name_opt = safety_opt.as_ref().map(|(n, _)| n.clone());
 
         if has_valid_structured {
             state.with_db(&target, |db| {
@@ -2403,57 +3369,17 @@ pub fn import_zip_archive_path(
                 if replace {
                     tx.execute_batch(
                         "DELETE FROM masail;
-                         DELETE FROM masail_fts;
-                         DELETE FROM snapshots;
-                         DELETE FROM vibevault_files;
-                         DELETE FROM vibevault_file_versions;
-                         DELETE FROM vibevault_snippets;
-                         DELETE FROM vibevault_folders;
-                         DELETE FROM quran_tadabbur;
-                         DELETE FROM kv_store WHERE key IN (
-                           'sahabah_trees',
-                           'bookmarks_config',
-                           'tilawa_data',
-                           'misc_data',
-                           'misc_drawings',
-                           'global_draft_scratchpad',
-                           'vibevault_config',
-                           'external_file_search_roots',
-                           'workbench_standalone_files'
-                         );",
+                         DELETE FROM masail_fts;",
                     )?;
                 }
-                for (canonical, mut val) in parsed_masail {
-                    if let Some(content) = val.get_mut("content") {
-                        extract_base64_images_from_doc(content, &stage_att_dir);
+                for mut val in normalized_legacy_masail {
+                    if replace {
+                        fill_default_masala_timestamps(&mut val);
+                        upsert_masala_in_open_db(&tx, &val)?;
+                        masail_extracted += 1;
+                    } else if upsert_masala_merge_if_newer(&tx, &val)? {
+                        masail_extracted += 1;
                     }
-                    let raw_stem = Path::new(&canonical)
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("mas");
-                    let safe_stem: String = raw_stem
-                        .chars()
-                        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
-                        .take(80)
-                        .collect();
-                    let fallback_id = if safe_stem.trim_matches('_').is_empty() {
-                        format!("mas_{}_{}", crate::state::now_millis(), masail_extracted)
-                    } else {
-                        safe_stem
-                    };
-                    if let Some(obj) = val.as_object_mut() {
-                        if !obj.get("id").and_then(|v| v.as_str()).is_some_and(|s| crate::db::masail::is_valid_masala_id(s)) {
-                            obj.insert("id".into(), Value::String(fallback_id));
-                        }
-                        if !obj.contains_key("createdAt") {
-                            obj.insert("createdAt".into(), Value::String(now_iso()));
-                        }
-                        if !obj.contains_key("updatedAt") {
-                            obj.insert("updatedAt".into(), Value::String(now_iso()));
-                        }
-                    }
-                    upsert_masala_in_open_db(&tx, &val)?;
-                    masail_extracted += 1;
                 }
                 if let Some(arr) = parsed_folders {
                     if replace {
@@ -2463,29 +3389,47 @@ pub fn import_zip_archive_path(
                         let cur = get_kv_in_db(&tx, "folders")?
                             .and_then(|v| v.as_array().cloned())
                             .unwrap_or_default();
-                        let merged = merge_value_array_by_key(&cur, &arr, Some("id"));
-                        folders_extracted = merged.len();
-                        set_kv_in_db(&tx, "folders", &Value::Array(merged))?;
+                        let (merged, changed) = merge_folders_arrays(&cur, &arr);
+                        folders_extracted = changed;
+                        if changed > 0 {
+                            set_kv_in_db(&tx, "folders", &Value::Array(merged))?;
+                        }
                     }
                 }
                 if let Some(val) = parsed_sahabah {
-                    set_kv_in_db(&tx, "sahabah", &val)?;
-                    sahabah_extracted = true;
+                    if replace {
+                        set_kv_in_db(&tx, "sahabah", &val)?;
+                        sahabah_extracted = true;
+                    } else if merge_named_kv_dataset(&tx, "sahabah", &val)? {
+                        sahabah_extracted = true;
+                    }
                 }
                 if let Some(val) = parsed_tabiin {
-                    set_kv_in_db(&tx, "tabiin", &val)?;
-                    sahabah_extracted = true;
+                    if replace {
+                        set_kv_in_db(&tx, "tabiin", &val)?;
+                        sahabah_extracted = true;
+                    } else if merge_named_kv_dataset(&tx, "tabiin", &val)? {
+                        sahabah_extracted = true;
+                    }
                 }
                 if let Some(val) = parsed_sahabah_trees {
-                    set_kv_in_db(&tx, "sahabah_trees", &val)?;
-                    sahabah_extracted = true;
+                    if replace {
+                        set_kv_in_db(&tx, "sahabah_trees", &val)?;
+                        sahabah_extracted = true;
+                    } else if merge_named_kv_dataset(&tx, "sahabah_trees", &val)? {
+                        sahabah_extracted = true;
+                    }
                 }
                 if let Some(val) = parsed_bookmarks {
-                    set_kv_in_db(&tx, "bookmarks", &val)?;
-                    bookmarks_extracted = true;
+                    if replace {
+                        set_kv_in_db(&tx, "bookmarks", &val)?;
+                        bookmarks_extracted = true;
+                    } else if merge_named_kv_dataset(&tx, "bookmarks", &val)? {
+                        bookmarks_extracted = true;
+                    }
                 }
                 if let Some(val) = parsed_settings {
-                    let (_, next_set) = merge_settings_in_db(&tx, &target, Some(&val), replace)?;
+                    let (_, next_set) = merge_import_settings_in_db(&tx, &target, Some(&val), replace)?;
                     set_kv_in_db(&tx, "settings", &next_set)?;
                 }
                 set_kv_in_db(
@@ -2501,9 +3445,11 @@ pub fn import_zip_archive_path(
         let moved = match commit_staged_attachments(&stage_att_dir, &att_dir) {
             Ok(m) => m,
             Err(err) => {
-                if let Some(sname) = safety_name_opt {
-                    let rb = rollback_db_from_safety_backup(state, &target, &sname);
-                    return Err(attach_rollback_error(err, rb));
+                if has_valid_structured {
+                    if let Some(sname) = safety_name_opt {
+                        let rb = rollback_db_from_safety_backup(state, &target, &sname);
+                        return Err(attach_rollback_error(err, rb));
+                    }
                 }
                 return Err(err);
             }
@@ -2515,10 +3461,7 @@ pub fn import_zip_archive_path(
             sahabah_extracted,
             bookmarks_extracted,
         ))
-    })();
-
-    let _ = fs::remove_dir_all(&stage_dir);
-    run_res
+    })()
 }
 
 fn is_already_compressed_attachment(name: &str) -> bool {
@@ -2532,7 +3475,8 @@ fn is_already_compressed_attachment(name: &str) -> bool {
 pub fn build_zip_backup_bytes(state: &AppState, vault_path: &Path) -> ApiResult<Vec<u8>> {
     use std::io::Write;
     let target = ensure_vault_subdirs(vault_path)?;
-    let temp_db = std::env::temp_dir().join(format!("aljami_zip_{}.db", crate::state::now_millis()));
+    let temp_db = std::env::temp_dir().join(format!("aljami_zip_{}.db", import_id()));
+    let _temp_guard = TempPathGuard(temp_db.clone());
     export_sqlite_backup_file(state, &target, &temp_db)?;
 
     let buf = Vec::new();
@@ -2543,11 +3487,9 @@ pub fn build_zip_backup_bytes(state: &AppState, vault_path: &Path) -> ApiResult<
     let store_opts = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Stored);
 
-    let db_bytes = fs::read(&temp_db).map_err(|e| {
-        let _ = fs::remove_file(&temp_db);
-        AppError::internal(format!("تعذر قراءة نسخة قاعدة البيانات: {e}"))
-    })?;
-    let _ = fs::remove_file(&temp_db);
+    let db_bytes = fs::read(&temp_db)
+        .map_err(|e| AppError::internal(format!("تعذر قراءة نسخة قاعدة البيانات: {e}")))?;
+    drop(_temp_guard);
     zip_w
         .start_file(ALJAMI_DB_FILENAME, deflate_opts)
         .map_err(|e| AppError::internal(format!("فشل بدء أرشفة قاعدة البيانات: {e}")))?;
@@ -2595,23 +3537,23 @@ pub fn import_zip_archive_bytes(
         "aljami_import_bytes_{}.bin",
         import_id()
     ));
+    let _temp_guard = TempPathGuard(temp_path.clone());
     fs::write(&temp_path, bytes)?;
-    let res = import_zip_archive_path(state, vault_path, &temp_path, replace);
-    let _ = fs::remove_file(&temp_path);
-    res
+    import_zip_archive_path(state, vault_path, &temp_path, replace)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         apply_vault_import_payload, build_complete_vault_snapshot, export_sqlite_backup_file,
+        export_quran_all, export_vv_snapshot, import_id,
         import_zip_archive_bytes, parse_auto_backup_date, parse_saved_data_bundle_text,
         restore_or_merge_sqlite_buffer,
     };
     use crate::db::connection::{get_kv_in_db, set_kv_in_db};
     use crate::db::masail::{create_masala_backup_with_opts, list_masala_backups_in_db, list_masail_in_db, save_masala_in_db};
     use crate::state::AppState;
-    use serde_json::json;
+    use serde_json::{json, Value};
     use std::fs;
     use std::io::Write;
 
@@ -3283,5 +4225,532 @@ mod tests {
         assert_eq!(parsed["masail"][0]["title"], "باب الصيام");
         assert_eq!(parsed["settings"]["theme"], "sepia");
         assert!(parse_saved_data_bundle_text("plain json {}").is_none());
+    }
+
+    #[test]
+    fn mixed_zip_with_legacy_masail_and_full_backup_preserves_all_datasets_and_sidecars() {
+        let tmp = std::env::temp_dir().join(format!("aljami_t28_mixed_{}", super::import_id()));
+        fs::create_dir_all(&tmp).unwrap();
+        let state = AppState::new(tmp.clone());
+
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default();
+        z.start_file("Masail/legacy_doc.json", opts).unwrap();
+        z.write_all(json!({"id":"leg1","title":"مسألة قديمة","plainText":"نص قديم"}).to_string().as_bytes()).unwrap();
+        z.start_file("AL_JAMI_FULL_BACKUP.json", opts).unwrap();
+        z.write_all(json!({
+            "masail": [{"id":"full1","title":"مسألة كاملة","plainText":"نص كامل"}],
+            "bookmarks": {"bookmarks": {}, "logs": []},
+            "miscData": {"events": [{"id":"ev1","title":"تذكير"}]}
+        }).to_string().as_bytes()).unwrap();
+        z.start_file("Bookmarks/my_bookmarks.json", opts).unwrap();
+        z.write_all(json!({"bookmarks": {"b1": {"title":"فاصلة مهمة"}}, "logs": []}).to_string().as_bytes()).unwrap();
+        let bytes = z.finish().unwrap().into_inner();
+
+        let (mc, _, _, _, _) = import_zip_archive_bytes(&state, &tmp, &bytes, true).unwrap();
+        assert_eq!(mc, 2);
+        state.with_db(&tmp, |db| {
+            let docs = list_masail_in_db(db, false)?;
+            assert_eq!(docs.len(), 2);
+            let misc = get_kv_in_db(db, "misc_data")?.unwrap();
+            assert_eq!(misc["events"][0]["id"], "ev1");
+            let bk = get_kv_in_db(db, "bookmarks")?.unwrap();
+            assert_eq!(bk["bookmarks"]["b1"]["title"], "فاصلة مهمة");
+            Ok(())
+        }).unwrap();
+        state.close_all_dbs();
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn active_safety_backup_is_never_pruned_and_arabic_zip_ids_do_not_collide() {
+        let tmp = std::env::temp_dir().join(format!("aljami_t28_safe_{}", super::import_id()));
+        fs::create_dir_all(&tmp).unwrap();
+        let state = AppState::new(tmp.clone());
+
+        let (first_name, _first_guard) = super::create_pre_restore_safety_backup(&state, &tmp).unwrap();
+        let _g2 = super::create_pre_restore_safety_backup(&state, &tmp).unwrap();
+        let _g3 = super::create_pre_restore_safety_backup(&state, &tmp).unwrap();
+        let _g4 = super::create_pre_restore_safety_backup(&state, &tmp).unwrap();
+        assert!(tmp.join("Backups").join(&first_name).exists());
+
+        // Arabic legacy filenames that collapse to underscores must produce distinct IDs.
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default();
+        z.start_file("Masail/a_الطهارة.json", opts).unwrap();
+        z.write_all(json!({"title":"كتاب الطهارة","plainText":"ماء طهور"}).to_string().as_bytes()).unwrap();
+        z.start_file("Masail/a_الصلاة.json", opts).unwrap();
+        z.write_all(json!({"title":"كتاب الصلاة","plainText":"أركان الصلاة"}).to_string().as_bytes()).unwrap();
+        let bytes = z.finish().unwrap().into_inner();
+        let (mc, _, _, _, _) = import_zip_archive_bytes(&state, &tmp, &bytes, false).unwrap();
+        assert_eq!(mc, 2);
+        let docs = state.with_db(&tmp, |db| list_masail_in_db(db, false)).unwrap();
+        assert_eq!(docs.len(), 2);
+
+        state.close_all_dbs();
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn merge_protects_empty_datasets_track_collisions_nested_fields_and_replace_rejects_empty_masala() {
+        let tmp = std::env::temp_dir().join(format!("aljami_t28_merge_{}", super::import_id()));
+        fs::create_dir_all(&tmp).unwrap();
+        let state = AppState::new(tmp.clone());
+
+        state.with_db(&tmp, |db| {
+            set_kv_in_db(db, "bookmarks", &json!({"bookmarks": {"k1": {"t":"local"}}, "logs": []}))?;
+            set_kv_in_db(db, "sahabah_trees", &json!({"trees": [{"id":"t1","name":"محلي"}]}))?;
+            set_kv_in_db(db, "tilawa_data", &json!({
+                "tracks": [{"index": 1, "label": "Track A", "url": "a.mp3"}],
+                "surahMeta": {"1": {"note": "محلي", "done": true}}
+            }))?;
+            set_kv_in_db(db, "misc_data", &json!({"events": [{"id":"e1","title":"Event"}]}))?;
+            Ok(())
+        }).unwrap();
+
+        // Replace rejects empty/garbage masala entries.
+        assert!(apply_vault_import_payload(&state, &tmp, &json!({"masail": [{"title": ""}]}), true).is_err());
+        assert!(apply_vault_import_payload(&state, &tmp, &json!({"masail": [{"tags": 123, "title": "bad"}]}), true).is_err());
+
+        // Merge ignores empty bookmarks/trees, reassigns colliding track index, merges surahMeta recursively, ignores null clobber.
+        let incoming = json!({
+            "bookmarks": {"bookmarks": {}, "logs": []},
+            "sahabahTrees": {"trees": []},
+            "tilawaData": {
+                "tracks": [{"index": 1, "label": "Track B", "url": "b.mp3"}],
+                "surahMeta": {"1": {"done": false, "extra": 2}}
+            },
+            "miscData": {"events": null},
+            "settings": {"vaultPath": "C:\\OtherPC\\Vault", "theme": "dark"}
+        });
+        apply_vault_import_payload(&state, &tmp, &incoming, false).unwrap();
+
+        state.with_db(&tmp, |db| {
+            let bk = get_kv_in_db(db, "bookmarks")?.unwrap();
+            assert_eq!(bk["bookmarks"]["k1"]["t"], "local");
+            let trees = get_kv_in_db(db, "sahabah_trees")?.unwrap();
+            assert_eq!(trees["trees"].as_array().unwrap().len(), 1);
+            let td = get_kv_in_db(db, "tilawa_data")?.unwrap();
+            assert_eq!(td["tracks"].as_array().unwrap().len(), 2);
+            assert_eq!(td["surahMeta"]["1"]["note"], "محلي");
+            assert_eq!(td["surahMeta"]["1"]["extra"], 2);
+            let md = get_kv_in_db(db, "misc_data")?.unwrap();
+            assert_eq!(md["events"].as_array().unwrap().len(), 1);
+            let st = get_kv_in_db(db, "settings")?.unwrap();
+            assert_ne!(st["vaultPath"].as_str().unwrap(), "C:\\OtherPC\\Vault");
+            Ok(())
+        }).unwrap();
+
+        // normalize_backup_entry_path allows `..` inside filename and blocks ADS / traversal.
+        assert_eq!(
+            super::normalize_backup_entry_path("Attachments/report..v2.pdf").as_deref(),
+            Some("Attachments/report..v2.pdf")
+        );
+        assert!(super::normalize_backup_entry_path("Attachments/foo.txt:stream").is_none());
+        assert!(super::normalize_backup_entry_path("../evil.json").is_none());
+        assert!(super::normalize_backup_entry_path("Attachments/foo..").is_none());
+        assert!(super::normalize_backup_entry_path("Attachments/CON.txt").is_none());
+
+        state.close_all_dbs();
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn round2_mixed_zip_rejects_malformed_full_merges_sidecars_and_reserves_explicit_ids() {
+        let tmp = std::env::temp_dir().join(format!("aljami_r2_zip_{}", super::import_id()));
+        fs::create_dir_all(&tmp).unwrap();
+        let state = AppState::new(tmp.clone());
+
+        // 1. Mixed ZIP with valid Masail/*.json + malformed AL_JAMI_FULL_BACKUP.json must reject!
+        let mut z_bad = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default();
+        z_bad.start_file("Masail/a.json", opts).unwrap();
+        z_bad.write_all(json!({"id":"ok1","title":"سليم","plainText":"نص"}).to_string().as_bytes()).unwrap();
+        z_bad.start_file("AL_JAMI_FULL_BACKUP.json", opts).unwrap();
+        z_bad.write_all(json!({"masail":[{"title":"bad","tags":123}]}).to_string().as_bytes()).unwrap();
+        let bad_bytes = z_bad.finish().unwrap().into_inner();
+        assert!(import_zip_archive_bytes(&state, &tmp, &bad_bytes, true).is_err());
+
+        // 2. Populated sidecar bookmarks merges with populated snapshot bookmarks, and explicit ID matching hash never collides!
+        let hash_id = format!("a_{}", super::short_stable_hash("a_الطهارة"));
+        let mut z_ok = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        z_ok.start_file("Masail/a_الطهارة.json", opts).unwrap();
+        z_ok.write_all(json!({"title":"الطهارة","plainText":"ماء"}).to_string().as_bytes()).unwrap();
+        z_ok.start_file("Masail/explicit.json", opts).unwrap();
+        z_ok.write_all(json!({"id": hash_id, "title":"صريح","plainText":"مطابق"}).to_string().as_bytes()).unwrap();
+        z_ok.start_file("AL_JAMI_FULL_BACKUP.json", opts).unwrap();
+        z_ok.write_all(json!({
+            "masail": [],
+            "bookmarks": {"bookmarks": {"b_full": {"title": "من النسخة"}}, "logs": []},
+            "settings": {"ai": {}}
+        }).to_string().as_bytes()).unwrap();
+        z_ok.start_file("Bookmarks/my_bookmarks.json", opts).unwrap();
+        z_ok.write_all(json!({"bookmarks": {"b_side": {"title": "من الجانبي"}}, "logs": []}).to_string().as_bytes()).unwrap();
+        z_ok.start_file("settings.json", opts).unwrap();
+        z_ok.write_all(json!({"ai": {"endpoint": "https://custom.example/v1", "apiKey": "k123"}}).to_string().as_bytes()).unwrap();
+        let ok_bytes = z_ok.finish().unwrap().into_inner();
+        let (mc, _, _, _, _) = import_zip_archive_bytes(&state, &tmp, &ok_bytes, false).unwrap();
+        assert_eq!(mc, 2);
+        state.with_db(&tmp, |db| {
+            let bk = get_kv_in_db(db, "bookmarks")?.unwrap();
+            assert!(bk["bookmarks"].get("b_full").is_some());
+            assert!(bk["bookmarks"].get("b_side").is_some());
+            let st = get_kv_in_db(db, "settings")?.unwrap();
+            assert_eq!(st["ai"]["endpoint"], "https://custom.example/v1");
+            Ok(())
+        }).unwrap();
+
+        state.close_all_dbs();
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn round2_merge_remaps_clips_protects_ai_and_handles_replace_and_iso_offsets() {
+        let tmp = std::env::temp_dir().join(format!("aljami_r2_merge_{}", super::import_id()));
+        fs::create_dir_all(&tmp).unwrap();
+        let state = AppState::new(tmp.clone());
+
+        state.with_db(&tmp, |db| {
+            set_kv_in_db(db, "tilawa_data", &json!({
+                "tracks": [{"index": 1, "label": "Track A", "url": "a.mp3"}],
+                "clips": [{"id": "c_local", "trackIndex": 1}]
+            }))?;
+            set_kv_in_db(db, "misc_drawings", &json!([{"id": "d_keep", "name": "رسم"}]))?;
+            set_kv_in_db(db, "settings", &json!({
+                "vaultPath": tmp.to_string_lossy(),
+                "ai": {
+                    "enabled": true,
+                    "provider": "custom_openai",
+                    "endpoint": "https://my-ai.local/v1",
+                    "apiKey": "secret-local-key",
+                    "availableModels": ["m1"]
+                }
+            }))?;
+            Ok(())
+        }).unwrap();
+
+        // Merge: distinct track at index 1 reassigns to index 2 AND remaps incoming clip's trackIndex 1 -> 2;
+        // AI enabled/endpoint/availableModels/provider/apiKey stay protected!
+        let incoming = json!({
+            "tilawaData": {
+                "tracks": [{"index": 1, "label": "Track B", "url": "b.mp3"}],
+                "clips": [{"id": "c_inc", "trackIndex": 1}]
+            },
+            "settings": {
+                "ai": {
+                    "enabled": false,
+                    "provider": "ollama",
+                    "endpoint": "",
+                    "apiKey": "",
+                    "availableModels": []
+                }
+            }
+        });
+        apply_vault_import_payload(&state, &tmp, &incoming, false).unwrap();
+
+        state.with_db(&tmp, |db| {
+            let td = get_kv_in_db(db, "tilawa_data")?.unwrap();
+            let inc_clip = td["clips"].as_array().unwrap().iter().find(|c| c["id"] == "c_inc").unwrap();
+            assert_eq!(inc_clip["trackIndex"], 2);
+            let st = get_kv_in_db(db, "settings")?.unwrap();
+            assert_eq!(st["ai"]["enabled"], true);
+            assert_eq!(st["ai"]["provider"], "custom_openai");
+            assert_eq!(st["ai"]["endpoint"], "https://my-ai.local/v1");
+            assert_eq!(st["ai"]["apiKey"], "secret-local-key");
+            assert_eq!(st["ai"]["availableModels"][0], "m1");
+            Ok(())
+        }).unwrap();
+
+        // Merge rejects malformed masala; Replace rejects non-array snapshots; Replace preserves misc_drawings when miscData omits "drawings".
+        assert!(apply_vault_import_payload(&state, &tmp, &json!({"masail": [{"title": "bad", "tags": [123]}]}), false).is_err());
+        assert!(apply_vault_import_payload(&state, &tmp, &json!({"masail": [{"id": "m1", "title": "ok"}], "snapshots": "bad"}), true).is_err());
+        apply_vault_import_payload(
+            &state,
+            &tmp,
+            &json!({"masail": [{"id": "m1", "title": "ok", "plainText": "hi"}], "miscData": {"events": []}}),
+            true,
+        ).unwrap();
+        let dr = state.with_db(&tmp, |db| get_kv_in_db(db, "misc_drawings")).unwrap().unwrap();
+        assert_eq!(dr[0]["id"], "d_keep");
+
+        // ISO offset & fractional precision comparison: 2026-12-29T00:00:00.500Z > 2026-12-29T00:00:00Z,
+        // and 2026-12-29T01:00:00+02:00 (23:00Z prev day) < 2026-12-29T00:00:00Z.
+        assert!(crate::db::connection::compare_timestamps("2026-12-29T00:00:00.500Z", "2026-12-29T00:00:00Z").is_gt());
+        assert!(crate::db::connection::compare_timestamps("2026-12-29T01:00:00+02:00", "2026-12-29T00:00:00Z").is_lt());
+
+        state.close_all_dbs();
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn partial_vibevault_replace_preserves_omitted_tables_and_file_history() {
+        let tmp = std::env::temp_dir().join(format!("vv_partial_{}", import_id()));
+        fs::create_dir_all(&tmp).unwrap();
+        let state = AppState::new(tmp.clone());
+        let replace = |vv: Value| apply_vault_import_payload(&state, &tmp, &json!({
+            "masail":[{"id":"m_test","title":"Test"}], "vibeVault":vv
+        }), true);
+        replace(json!({
+            "folders":[{"id":"folder","name":"Keep"}],
+            "files":[{"id":"file","name":"Original"}],
+            "versions":[{"id":"version","fileId":"file","content":"History"}],
+            "snippets":[{"id":"snippet","title":"Remove"}]
+        })).unwrap();
+        let read = || state.with_db(&tmp, |db| export_vv_snapshot(db)).unwrap();
+        let initial = read();
+        assert_eq!(initial["snippets"][0]["id"], "snippet");
+        replace(json!({"folders":null})).unwrap();
+        assert_eq!(read(), initial);
+        replace(json!({"snippets":[]})).unwrap();
+        let after = read();
+        assert_eq!(after["snippets"], json!([]));
+        for key in ["folders", "files", "versions"] {
+            assert_eq!(after[key], initial[key]);
+        }
+        replace(json!({"files":[{"id":"file","name":"Renamed"}]})).unwrap();
+        let renamed = read();
+        assert_eq!(renamed["files"][0]["name"], "Renamed");
+        assert_eq!(renamed["versions"][0]["content"], "History");
+        assert!(replace(json!({"files":[]})).is_err());
+        assert!(replace(json!({"versions":[{"id":"bad","fileId":"missing"}]})).is_err());
+        assert_eq!(read(), renamed);
+        replace(json!({"files":[], "versions":[]})).unwrap();
+        assert_eq!(read()["files"], json!([]));
+        assert_eq!(read()["versions"], json!([]));
+        state.close_all_dbs();
+        let _ = fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn quran_replace_rejects_broken_documents_before_changing_the_vault() {
+        let tmp = std::env::temp_dir().join(format!("qt_validate_{}", import_id()));
+        fs::create_dir_all(&tmp).unwrap();
+        let state = AppState::new(tmp.clone());
+        let replace = |items: Value| apply_vault_import_payload(&state, &tmp, &json!({
+            "masail":[{"id":"m_test","title":"Test"}], "quranTadabbur":items
+        }), true);
+        let doc = json!({"type":"doc","content":[{"type":"paragraph","content":[
+            {"type":"text","text":"Keep","marks":[{"type":"bold"}]}
+        ]}]});
+        replace(json!([{"surahNumber":1,"plainText":"Keep","content":doc}])).unwrap();
+        for bad in [
+            json!({"type":"doc","content":"broken"}),
+            json!({"type":"doc","content":[null]}),
+            json!({"type":"paragraph"}),
+            json!({"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":7}]}]}),
+        ] {
+            for row in [
+                json!({"surahNumber":1,"content":bad}),
+                json!({"surahNumber":1,"content_json":bad.to_string()}),
+            ] {
+                assert!(replace(json!([{"surahNumber":2,"plainText":"Other"},row])).is_err());
+                let notes = state.with_db(&tmp, |db| export_quran_all(db)).unwrap();
+                assert_eq!(notes.len(), 1);
+                assert_eq!(notes[0]["content"], doc);
+            }
+        }
+        replace(json!([
+            {"surahNumber":1,"content":{"type":"doc","content":[{"type":"paragraph"}]}},
+            {"surahNumber":2,"content_json":doc.to_string()},
+            {"surahNumber":3,"plainText":"Legacy"}
+        ])).unwrap();
+        state.close_all_dbs();
+        let _ = fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn round3_undated_merges_malformed_quran_vibevault_and_duplicate_ids_are_safe() {
+        use std::io::Write;
+        let tmp = std::env::temp_dir().join(format!(
+            "aljami_round3_audit_{}_{}",
+            std::process::id(),
+            crate::state::now_millis()
+        ));
+        fs::create_dir_all(&tmp).unwrap();
+        let state = AppState::new(tmp.clone());
+        let att_dir = tmp.join("Attachments");
+
+        // Seed dated local Masala + Quran Tadabbur + VibeVault folder.
+        state
+            .with_db(&tmp, |db| {
+                crate::db::masail::upsert_masala_in_open_db(
+                    db,
+                    &json!({
+                        "id": "m_local",
+                        "title": "Local Title",
+                        "plainText": "LOCAL BODY",
+                        "createdAt": "2026-12-01T00:00:00Z",
+                        "updatedAt": "2026-12-20T12:00:00Z"
+                    }),
+                )?;
+                crate::db::quran::import_in_open_db(
+                    db,
+                    Some(&vec![json!({
+                        "surahNumber": 1,
+                        "surahName": "الفاتحة",
+                        "plainText": "تأمل محفوظ",
+                        "updatedAt": "2026-12-20T12:00:00Z"
+                    })]),
+                    true,
+                )?;
+                crate::db::vibevault::import_snapshot_in_open_db(
+                    db,
+                    &json!({
+                        "folders": [{"id": "vvf_keep", "name": "Keep", "kind": "files"}]
+                    }),
+                    true,
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        // 1a. Undated JSON Merge must NOT overwrite dated LOCAL BODY.
+        let (mc_json, _, _, _, _) = apply_vault_import_payload(
+            &state,
+            &tmp,
+            &json!({"masail": [{"id": "m_local", "title": "Old", "plainText": "OLD BODY"}]}),
+            false,
+        )
+        .unwrap();
+        assert_eq!(mc_json, 0);
+
+        // 1b. Undated Legacy ZIP Merge must NOT overwrite dated LOCAL BODY.
+        let build_zip = |entries: Vec<(&str, Vec<u8>)>| -> Vec<u8> {
+            let mut cursor = std::io::Cursor::new(Vec::new());
+            {
+                let mut zw = zip::ZipWriter::new(&mut cursor);
+                let opts = zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Stored);
+                for (name, bytes) in entries {
+                    zw.start_file(name, opts).unwrap();
+                    zw.write_all(&bytes).unwrap();
+                }
+                zw.finish().unwrap();
+            }
+            cursor.into_inner()
+        };
+        let legacy_zip = build_zip(vec![(
+            "Masail/m_local.json",
+            serde_json::to_vec(&json!({"id": "m_local", "title": "Old Zip", "plainText": "OLD BODY"}))
+                .unwrap(),
+        )]);
+        let (mc_legacy, _, _, _, _) = import_zip_archive_bytes(&state, &tmp, &legacy_zip, false).unwrap();
+        assert_eq!(mc_legacy, 0);
+
+        // 1c. Undated Mixed ZIP Merge must NOT overwrite dated LOCAL BODY.
+        let mixed_zip = build_zip(vec![
+            (
+                "AL_JAMI_FULL_BACKUP.json",
+                serde_json::to_vec(&json!({"masail": [], "folders": [{"id": "f_mix", "name": "Mix"}]})).unwrap(),
+            ),
+            (
+                "Masail/m_local.json",
+                serde_json::to_vec(&json!({"id": "m_local", "title": "Old Mix", "plainText": "OLD BODY"}))
+                    .unwrap(),
+            ),
+        ]);
+        let (mc_mixed, _, _, _, _) = import_zip_archive_bytes(&state, &tmp, &mixed_zip, false).unwrap();
+        assert_eq!(mc_mixed, 0);
+
+        // Verify LOCAL BODY survived all 3 undated merge paths.
+        state
+            .with_db(&tmp, |db| {
+                let m = crate::db::masail::get_masala_in_db(db, "m_local")?.unwrap();
+                assert_eq!(m["plainText"], "LOCAL BODY");
+                Ok(())
+            })
+            .unwrap();
+
+        // 2. Malformed quranTadabbur: [null] and malformed vibeVault in Replace mode must fail without wiping existing rows.
+        assert!(apply_vault_import_payload(
+            &state,
+            &tmp,
+            &json!({
+                "masail": [{"id": "m_new", "title": "Valid", "plainText": "body"}],
+                "quranTadabbur": [null]
+            }),
+            true,
+        )
+        .is_err());
+        assert!(apply_vault_import_payload(
+            &state,
+            &tmp,
+            &json!({
+                "masail": [{"id": "m_new", "title": "Valid", "plainText": "body"}],
+                "vibeVault": {"folders": [null]}
+            }),
+            true,
+        )
+        .is_err());
+        assert!(apply_vault_import_payload(
+            &state,
+            &tmp,
+            &json!({
+                "masail": [{"id": "m_new", "title": "Valid", "plainText": "body"}],
+                "quranTadabbur": "not-an-array"
+            }),
+            true,
+        )
+        .is_err());
+        state
+            .with_db(&tmp, |db| {
+                let qt = crate::db::quran::export_all_in_db(db)?;
+                assert_eq!(qt.len(), 1);
+                assert_eq!(qt[0]["plainText"], "تأمل محفوظ");
+                let vv = crate::db::vibevault::export_snapshot(db)?;
+                assert_eq!(vv["folders"].as_array().unwrap().len(), 1);
+                assert_eq!(vv["folders"][0]["id"], "vvf_keep");
+                Ok(())
+            })
+            .unwrap();
+
+        // 3. Duplicate explicit IDs: distinct docs are both retained; exact duplicate is skipped.
+        let (mc_dup, _, _, _, _) = apply_vault_import_payload(
+            &state,
+            &tmp,
+            &json!({
+                "masail": [
+                    {"id": "dup_id", "title": "First", "plainText": "Body One"},
+                    {"id": "dup_id", "title": "Second", "plainText": "Body Two"},
+                    {"id": "dup_id", "title": "First", "plainText": "Body One"}
+                ]
+            }),
+            true,
+        )
+        .unwrap();
+        assert_eq!(mc_dup, 2);
+        state
+            .with_db(&tmp, |db| {
+                let all = list_masail_in_db(db, false)?;
+                assert_eq!(all.len(), 2);
+                let bodies: std::collections::HashSet<&str> = all
+                    .iter()
+                    .filter_map(|m| m["plainText"].as_str())
+                    .collect();
+                assert!(bodies.contains("Body One"));
+                assert!(bodies.contains("Body Two"));
+                Ok(())
+            })
+            .unwrap();
+
+        // 4. Streaming Zstd helper round-trips accurately.
+        let src = att_dir.join("stream_src.bin");
+        let zst = att_dir.join("stream_dst.zst");
+        fs::create_dir_all(&att_dir).unwrap();
+        let sample = b"AlJami streaming zstd test payload ".repeat(2048);
+        fs::write(&src, &sample).unwrap();
+        let (raw_sz, comp_sz) = super::compress_file_zstd_streaming(&src, &zst, 15).unwrap();
+        assert_eq!(raw_sz, sample.len() as u64);
+        assert!(comp_sz < raw_sz);
+        let decoded = super::decode_zstd_capped(
+            fs::File::open(&zst).unwrap(),
+            super::MAX_ZSTD_DECOMPRESSED_BYTES,
+            "test",
+        )
+        .unwrap();
+        assert_eq!(decoded, sample);
+
+        state.close_all_dbs();
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

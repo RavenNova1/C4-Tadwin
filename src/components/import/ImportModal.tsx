@@ -28,6 +28,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   const [dragActive, setDragActive] = useState(false);
   const [parsedData, setParsedData] = useState<ParsedImportData | null>(null);
   const [mode, setMode] = useState<'merge' | 'replace'>('merge');
+  const [confirmReplaceStep, setConfirmReplaceStep] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successResult, setSuccessResult] = useState<{
@@ -44,6 +45,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     setParsedData(null);
     setError(null);
     setSuccessResult(null);
+    setConfirmReplaceStep(false);
     setLoading(false);
   };
 
@@ -78,15 +80,18 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     try {
       const parsed = await parseImportFile(file);
       if (parsed.type === 'unknown') {
-        throw new Error('نوع الملف غير مدعوم. يرجى اختيار ملف نسخة احتياطية (.zip, .json, .txt) أو ملف ماركداون (.md)');
+        throw new Error(
+          'نوع الملف غير مدعوم. يرجى اختيار ملف نسخة احتياطية (.zip, .db, .sqlite, .zst, .json, .txt) أو ملف ماركداون (.md)'
+        );
       }
-      // Default to 'merge' safely for ZIP/DB imports so users never accidentally wipe an existing vault.
-      // Only full Compendium JSON backups with settings explicitly default to 'replace'.
-      if (parsed.type === 'compendium_json' && parsed.hasSettings) {
+      // Default to 'merge' safely for ZIP/DB/ZST/.txt bundle imports so users never accidentally wipe an existing vault.
+      // Only explicit JSON Compendium backups with settings default to 'replace', and still require secondary confirmation.
+      if (parsed.type === 'compendium_json' && parsed.hasSettings && file.name.toLowerCase().endsWith('.json')) {
         setMode('replace');
       } else {
         setMode('merge');
       }
+      setConfirmReplaceStep(false);
       setParsedData(parsed);
     } catch (err: any) {
       setError(err.message || 'فشل فحص الملف، تأكد من صحة التنسيق');
@@ -98,6 +103,11 @@ export const ImportModal: React.FC<ImportModalProps> = ({
 
   const handleExecuteImport = async () => {
     if (!parsedData) return;
+    if (mode === 'replace' && !confirmReplaceStep) {
+      setConfirmReplaceStep(true);
+      return;
+    }
+    setConfirmReplaceStep(false);
     setLoading(true);
     setError(null);
 
@@ -159,7 +169,10 @@ export const ImportModal: React.FC<ImportModalProps> = ({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => {
+              resetState();
+              onClose();
+            }}
             className="p-1.5 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded-lg transition-colors cursor-pointer"
           >
             <X size={18} />
@@ -227,7 +240,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept=".json,.zip,.db,.sqlite,.md,.markdown,.txt"
+                  accept=".json,.zip,.db,.sqlite,.sqlite3,.zst,.md,.markdown,.txt"
                   onChange={handleFileChange}
                   className="hidden"
                 />
@@ -241,7 +254,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                     اسحب وأفلت ملف النسخة الاحتياطية هنا أو انقر للاختيار
                   </div>
                   <div className="text-xs text-gray-500">
-                    يدعم: أرشيف الخزانة <span className="font-mono text-amber-900 font-bold">.zip</span>، قاعدة البيانات <span className="font-mono text-amber-900 font-bold">.db</span>، النسخ الشاملة <span className="font-mono text-amber-900 font-bold">.json</span>، وملفات <span className="font-mono text-amber-900 font-bold">.md / .txt</span>
+                    يدعم: أرشيف الخزانة <span className="font-mono text-amber-900 font-bold">.zip</span>، قاعدة البيانات <span className="font-mono text-amber-900 font-bold">.db / .sqlite</span>، النسخ المضغوطة <span className="font-mono text-amber-900 font-bold">.zst</span>، النسخ الشاملة <span className="font-mono text-amber-900 font-bold">.json</span>، وملفات <span className="font-mono text-amber-900 font-bold">.md / .txt</span>
                   </div>
                 </div>
 
@@ -365,7 +378,10 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                       type="radio"
                       name="importMode"
                       checked={mode === 'merge'}
-                      onChange={() => setMode('merge')}
+                      onChange={() => {
+                        setMode('merge');
+                        setConfirmReplaceStep(false);
+                      }}
                       className="mt-0.5 accent-amber-700"
                     />
                     <div className="space-y-0.5">
@@ -391,7 +407,10 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                       type="radio"
                       name="importMode"
                       checked={mode === 'replace'}
-                      onChange={() => setMode('replace')}
+                      onChange={() => {
+                        setMode('replace');
+                        setConfirmReplaceStep(false);
+                      }}
                       className="mt-0.5 accent-rose-700"
                     />
                     <div className="space-y-0.5">
@@ -409,10 +428,16 @@ export const ImportModal: React.FC<ImportModalProps> = ({
 
               {/* Warning for replace mode */}
               {mode === 'replace' && (
-                <div className="p-3 bg-amber-50 border border-amber-300 text-amber-950 text-xs rounded-xl flex items-center gap-2">
-                  <AlertTriangle size={15} className="text-amber-700 shrink-0" />
+                <div className={`p-3 border text-xs rounded-xl flex items-start gap-2 ${
+                  confirmReplaceStep
+                    ? 'bg-rose-50 border-rose-400 text-rose-950'
+                    : 'bg-amber-50 border-amber-300 text-amber-950'
+                }`}>
+                  <AlertTriangle size={15} className={`${confirmReplaceStep ? 'text-rose-700' : 'text-amber-700'} shrink-0 mt-0.5`} />
                   <span>
-                    تنبيه: نمط الاستبدال سيمسح المسائل الحالية ويستبدلها بالمسائل الموجودة في النسخة المستوردة.
+                    {confirmReplaceStep
+                      ? 'تأكيد نهائي: سيتم استبدال المسائل الحالية (والبيانات المتضمنة في النسخة من مجلدات وإعدادات وصحابة وفواصل ولقطات ومرفقات). اضغط مرة أخرى للمتابعة — سيتم حفظ نسخة أمان تلقائياً قبل الاستبدال.'
+                      : 'تنبيه: نمط الاستبدال سيمسح المسائل الحالية ويستبدلها — وكذلك المجلدات والإعدادات وحافظ الصحابة والفواصل واللقطات والمرفقات المتضمنة في النسخة المستوردة.'}
                   </span>
                 </div>
               )}
@@ -424,7 +449,10 @@ export const ImportModal: React.FC<ImportModalProps> = ({
         <div className="p-4 bg-gray-50 border-t border-gray-100 flex items-center justify-between">
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => {
+              resetState();
+              onClose();
+            }}
             className="px-4 py-2 text-gray-600 hover:text-gray-900 rounded-xl text-xs font-bold transition-colors cursor-pointer"
           >
             إلغاء
@@ -450,7 +478,11 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                 <>
                   <Upload size={14} />
                   <span>
-                    {mode === 'replace' ? 'تأكيد الاستبدال والاسترجاع' : 'تأكيد الدمج والاستيراد'}
+                    {mode === 'replace'
+                      ? confirmReplaceStep
+                        ? 'نعم، أؤكد الاستبدال الكامل الآن'
+                        : 'متابعة للاستبدال والاسترجاع'
+                      : 'تأكيد الدمج والاستيراد'}
                   </span>
                 </>
               )}

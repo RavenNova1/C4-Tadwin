@@ -536,6 +536,9 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
   const saveChainByMasalaRef = useRef<Record<string, Promise<void>>>({});
   const latestRevisionByMasalaRef = useRef<Record<string, number>>({});
   const persistedRevisionByMasalaRef = useRef<Record<string, number>>({});
+  const lastSubstantiveRevByMasalaRef = useRef<Record<string, number>>({});
+  const titleSaveSeqRef = useRef<Record<string, number>>({});
+  const titleRevertFailedForIdRef = useRef<string | null>(null);
   const editorRef = useRef<ReturnType<typeof useEditor>>(null);
   const searchJumpFlashTimerRef = useRef<number | null>(null);
   const documentSurfaceRef = useRef<HTMLDivElement>(null);
@@ -607,18 +610,23 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
       // so an older save A can never finish writing after a newer save B or let shutdown ack early.
       const rev = (latestRevisionByMasalaRef.current[targetId] || 0) + 1;
       latestRevisionByMasalaRef.current[targetId] = rev;
+      if (wasSubstantive) {
+        lastSubstantiveRevByMasalaRef.current[targetId] = rev;
+      }
       const prevChain = saveChainByMasalaRef.current[targetId] || Promise.resolve();
+      const capturedBaselineLen = guardBaselineLenRef.current;
 
       const fullSavePipeline = prevChain
         .catch(() => undefined)
         .then(async () => {
+          // Abort if a newer revision OR a disk backup restore invalidated this revision before we even start.
           if (rev < (persistedRevisionByMasalaRef.current[targetId] || 0)) {
             return;
           }
+          let nextGuardLen = capturedBaselineLen;
           if (wasSubstantive) {
-            baselineFingerprintRef.current = currentFingerprint;
-
-            const prevLen = guardBaselineLenRef.current;
+            const prevLen =
+              loadedMasalaIdRef.current === targetId ? guardBaselineLenRef.current : capturedBaselineLen;
             const newLen = plain.trim().length;
             const charsRemoved = prevLen - newLen;
             const elapsedMs = Date.now() - lastAutoGuardAtRef.current;
@@ -645,7 +653,12 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
                 // Non-fatal: never block user save if auto-guard fails
               }
             }
-            guardBaselineLenRef.current = newLen;
+            nextGuardLen = newLen;
+          }
+
+          // Re-check AFTER awaiting auto_guard: a disk restore may have bumped persistedRevisionByMasalaRef!
+          if (rev < (persistedRevisionByMasalaRef.current[targetId] || 0)) {
+            return;
           }
 
           const nowIso = new Date().toISOString();
@@ -661,8 +674,19 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
                 plainText: plain,
               };
 
-          if (isMountedRef.current && wasSubstantive) setSaveStatus('saving');
+          if (
+            isMountedRef.current &&
+            wasSubstantive &&
+            loadedMasalaIdRef.current === targetId &&
+            rev === latestRevisionByMasalaRef.current[targetId]
+          ) {
+            setSaveStatus('saving');
+          }
           await onUpdateMasalaRef.current(patch, targetId, { preserveUpdatedAt: !wasSubstantive });
+          // If a disk restore happened during the POST, do NOT overwrite baseline/guard refs or emit stale saved event.
+          if (rev < (persistedRevisionByMasalaRef.current[targetId] || 0)) {
+            return;
+          }
           persistedRevisionByMasalaRef.current[targetId] = Math.max(
             persistedRevisionByMasalaRef.current[targetId] || 0,
             rev
@@ -680,31 +704,59 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
               })
             );
           }
-          if (isMountedRef.current && loadedMasalaIdRef.current === targetId &&
-              rev === latestRevisionByMasalaRef.current[targetId]) {
-            setSaveStatus('saved');
+          // Commit baseline/guard refs and UI status ONLY after DB persistence succeeds AND only for the currently loaded Masala.
+          if (
+            loadedMasalaIdRef.current === targetId &&
+            rev === latestRevisionByMasalaRef.current[targetId]
+          ) {
             if (wasSubstantive) {
-              setLastSavedTime(AR_TIME_FORMATTER.format(new Date()));
+              baselineFingerprintRef.current = currentFingerprint;
+              guardBaselineLenRef.current = nextGuardLen;
+            }
+            if (isMountedRef.current) {
+              if (titleRevertFailedForIdRef.current === targetId) {
+                setSaveStatus('unsaved');
+              } else {
+                setSaveStatus('saved');
+                if (wasSubstantive) {
+                  setLastSavedTime(AR_TIME_FORMATTER.format(new Date()));
+                }
+              }
             }
           }
         });
 
       saveChainByMasalaRef.current[targetId] = fullSavePipeline;
-      inFlightSavesRef.current.add(fullSavePipeline);
-      trackVaultWrite(fullSavePipeline);
+      // Suppress transient rejection ONLY when a newer revision (and substantive if this one was substantive) is queued behind it.
+      const trackedSavePipeline = fullSavePipeline.catch((err) => {
+        if (rev < (persistedRevisionByMasalaRef.current[targetId] || 0)) {
+          return undefined;
+        }
+        const queuedChain = saveChainByMasalaRef.current[targetId];
+        const hasNewerMatching =
+          latestRevisionByMasalaRef.current[targetId] > rev &&
+          (!wasSubstantive || (lastSubstantiveRevByMasalaRef.current[targetId] || 0) > rev);
+        if (hasNewerMatching && queuedChain && queuedChain !== fullSavePipeline) {
+          return queuedChain;
+        }
+        throw err;
+      });
+      inFlightSavesRef.current.add(trackedSavePipeline);
+      trackVaultWrite(trackedSavePipeline);
       try {
         await fullSavePipeline;
       } catch (err) {
         console.error('Save failed', err);
-        if (loadedMasalaIdRef.current === targetId && rev === latestRevisionByMasalaRef.current[targetId]) {
+        const superseded = latestRevisionByMasalaRef.current[targetId] > rev;
+        if (!superseded && loadedMasalaIdRef.current === targetId) {
           isBodyDirtyRef.current = true;
           hasSubstantiveEditRef.current = wasSubstantive;
           dirtyMasalaIdRef.current = targetId;
           if (isMountedRef.current) setSaveStatus('unsaved');
         }
-        if (throwOnError) throw err;
+        if (throwOnError && !superseded) throw err;
       } finally {
-        inFlightSavesRef.current.delete(fullSavePipeline);
+        inFlightSavesRef.current.delete(trackedSavePipeline);
         if (saveChainByMasalaRef.current[targetId] === fullSavePipeline) {
           delete saveChainByMasalaRef.current[targetId];
         }
@@ -2824,7 +2876,9 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
     if (!tag) return;
     const currentTags = masala.tags || [];
     if (!currentTags.includes(tag)) {
-      onUpdateMasala({ tags: [...currentTags, tag] }, masala.id);
+      void Promise.resolve(onUpdateMasala({ tags: [...currentTags, tag] }, masala.id)).catch((err) => {
+        console.error('Failed to add tag:', err);
+      });
     }
     setTagInput('');
     setShowTagInput(false);
@@ -2832,7 +2886,9 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
 
   const handleRemoveTag = (tagToRemove: string) => {
     const currentTags = masala.tags || [];
-    onUpdateMasala({ tags: currentTags.filter((t) => t !== tagToRemove) }, masala.id);
+    void Promise.resolve(onUpdateMasala({ tags: currentTags.filter((t) => t !== tagToRemove) }, masala.id)).catch((err) => {
+      console.error('Failed to remove tag:', err);
+    });
   };
 
   // Track chapter count and footnote count for toolbar badges (debounced & only on docChanged)
@@ -3037,29 +3093,36 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
     const plainText = ed.getText();
     const words = plainText.trim() ? plainText.trim().split(/\s+/).filter(Boolean).length : 0;
     setWordCount(words);
-    isBodyDirtyRef.current = false;
-    hasSubstantiveEditRef.current = false;
     setPendingAiSnapshot(null);
 
-    const patch: Partial<Masala> = {
-      content: ed.getJSON(),
-      plainText,
-      wordCount: words,
-      ...(snap.title !== masalaTitleRef.current ? { title: snap.title } : {}),
-    };
-
+    // Route revert through flushPendingSave so it uses the serialized save chain,
+    // revision counter, inFlightSavesRef, trackVaultWrite, and keeps dirty=true on failure.
+    isBodyDirtyRef.current = true;
+    hasSubstantiveEditRef.current = true;
+    dirtyMasalaIdRef.current = snap.masalaId;
+    titleRevertFailedForIdRef.current = null;
     setSaveStatus('saving');
-    Promise.resolve(onUpdateMasala(patch, snap.masalaId))
-      .then(() => {
-        if (!isMountedRef.current) return;
-        setSaveStatus('saved');
-        setLastSavedTime(AR_TIME_FORMATTER.format(new Date()));
-      })
-      .catch(() => {
-        if (!isMountedRef.current) return;
-        setSaveStatus('unsaved');
-      });
-  }, [pendingAiSnapshot, onUpdateMasala]);
+    if (snap.title !== masalaTitleRef.current) {
+      const tSeq = (titleSaveSeqRef.current[snap.masalaId] = (titleSaveSeqRef.current[snap.masalaId] || 0) + 1);
+      void Promise.resolve(onUpdateMasala({ title: snap.title }, snap.masalaId)).then(
+        () => {
+          if (titleRevertFailedForIdRef.current === snap.masalaId) {
+            titleRevertFailedForIdRef.current = null;
+          }
+        },
+        () => {
+          if (
+            loadedMasalaIdRef.current === snap.masalaId &&
+            titleSaveSeqRef.current[snap.masalaId] === tSeq
+          ) {
+            titleRevertFailedForIdRef.current = snap.masalaId;
+            if (isMountedRef.current) setSaveStatus('unsaved');
+          }
+        }
+      );
+    }
+    void flushPendingSave(snap.masalaId, false, false);
+  }, [pendingAiSnapshot, onUpdateMasala, flushPendingSave]);
 
   const handleRestoredFromDisk = useCallback(
     (restored: Masala, backupFilename: string) => {
@@ -3068,16 +3131,34 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
         clearTimeout(autoSaveTimerRef.current);
         autoSaveTimerRef.current = null;
       }
+      // Advance both revision & persisted counters for this Masala so any in-flight pre-restore save aborts cleanly.
+      const nextRev = (latestRevisionByMasalaRef.current[restored.id] || 0) + 1;
+      latestRevisionByMasalaRef.current[restored.id] = nextRev;
+      persistedRevisionByMasalaRef.current[restored.id] = nextRev;
+      titleRevertFailedForIdRef.current = null;
+
       isBodyDirtyRef.current = false;
       hasSubstantiveEditRef.current = false;
+      if (dirtyMasalaIdRef.current === restored.id) {
+        dirtyMasalaIdRef.current = null;
+      }
       setPendingAiSnapshot(null);
 
       if (ed && !ed.isDestroyed && restored.id === loadedMasalaIdRef.current) {
         const cleanRestored = restored.content ? sanitizeTipTapContent(restored.content) : '';
+        lastAppliedContentJsonRef.current = cleanRestored ? JSON.stringify(cleanRestored) : null;
+        hydratedContentMasalaIdRef.current = restored.id;
+        const targetEditable = !readOnlyRef.current && !effectiveFocusMode;
         isSyncingContentRef.current = true;
         try {
           setEditorContentCleanly(ed, cleanRestored);
-          if (!ed.isEditable) ed.setEditable(true, false);
+          if (ed.isEditable !== targetEditable) ed.setEditable(targetEditable, false);
+          baselineFingerprintRef.current = computeDocumentContentFingerprint(
+            ed.getJSON(),
+            ed.getText()
+          );
+          guardBaselineLenRef.current = ed.getText().trim().length;
+          hasSessionPreEditGuardRef.current = false;
         } finally {
           isSyncingContentRef.current = false;
         }
@@ -3099,7 +3180,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
         if (isMountedRef.current) setImageNotice(null);
       }, 4000);
     },
-    [onReplaceMasalaFromDisk]
+    [onReplaceMasalaFromDisk, effectiveFocusMode]
   );
 
   // First-class event bridge so any AI Assistant action ("تطبيق التعديل" / "إعادة صياغة" / "إدراج في المسألة") automatically runs through the 4-step safety pipeline
@@ -3143,7 +3224,9 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
             }
           }
           if (typeof detail.title === 'string' && detail.title.trim()) {
-            void onUpdateMasala({ title: detail.title.trim() }, loadedMasalaIdRef.current);
+            void Promise.resolve(onUpdateMasala({ title: detail.title.trim() }, loadedMasalaIdRef.current)).catch((err) => {
+              console.error('Failed to update AI title:', err);
+            });
           }
         },
         {
@@ -3825,7 +3908,9 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
       .find(Boolean);
     if (!firstLine) return;
     const cleanTitle = firstLine.length > 65 ? `${firstLine.slice(0, 65).trim()}…` : firstLine;
-    onUpdateMasala({ title: cleanTitle }, masala.id);
+    void Promise.resolve(onUpdateMasala({ title: cleanTitle }, masala.id)).catch((err) => {
+      console.error('Failed to auto-title masala:', err);
+    });
   }, [editor, masala.plainText, masala.id, onUpdateMasala]);
 
   const fontWeightMap: Record<string, number> = {
@@ -4879,14 +4964,14 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
                         const cleanedSecondary = Array.isArray(masala.secondaryFolderIds)
                           ? masala.secondaryFolderIds.filter((id) => id && id !== nextPrimary)
                           : undefined;
-                        onUpdateMasala(
+                        void Promise.resolve(onUpdateMasala(
                           {
                             folderId: nextPrimary,
                             ...(cleanedSecondary !== undefined ? { secondaryFolderIds: cleanedSecondary } : {}),
                           },
                           masala.id,
                           { preserveUpdatedAt: true }
-                        );
+                        )).catch((err) => console.error('Failed to move masala folder:', err));
                       }}
                       className={`border font-semibold rounded-lg px-2.5 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-amber-600/40 transition-colors cursor-pointer ${
                         currentFolderColor
@@ -4924,13 +5009,13 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
                             title={`إزالة المشاركة من «${secFolder.name}»`}
                             aria-label={`إزالة من ${secFolder.name}`}
                             onClick={() =>
-                              onUpdateMasala(
+                              void Promise.resolve(onUpdateMasala(
                                 {
                                   secondaryFolderIds: toggleMasalaSecondaryFolder(masala, secId),
                                 },
                                 masala.id,
                                 { preserveUpdatedAt: true }
-                              )
+                              )).catch((err) => console.error('Failed to remove shared folder:', err))
                             }
                             className="p-0.5 text-teal-600 hover:text-rose-700 cursor-pointer"
                           >
@@ -4973,11 +5058,11 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
                                   type="button"
                                   onClick={() => {
                                     const nextSec = toggleMasalaSecondaryFolder(masala, f.id);
-                                    onUpdateMasala(
+                                    void Promise.resolve(onUpdateMasala(
                                       { secondaryFolderIds: nextSec },
                                       masala.id,
                                       { preserveUpdatedAt: true }
-                                    );
+                                    )).catch((err) => console.error('Failed to toggle shared folder:', err));
                                   }}
                                   className={`w-full text-right px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                                     isShared
@@ -5041,11 +5126,11 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
                   <button
                     type="button"
                     onClick={() =>
-                      onUpdateMasala(
+                      void Promise.resolve(onUpdateMasala(
                         { isFavorite: !masala.isFavorite },
                         masala.id,
                         { preserveUpdatedAt: true }
-                      )
+                      )).catch((err) => console.error('Failed to toggle favorite:', err))
                     }
                     title={masala.isFavorite ? 'إزالة من المثبتة' : 'تثبيت في المفضلة'}
                     className={`flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
@@ -5063,11 +5148,11 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
                       type="button"
                       data-testid="doc-meta-finished-btn"
                       onClick={() =>
-                        onUpdateMasala(
+                        void Promise.resolve(onUpdateMasala(
                           { isFinished: !masala.isFinished },
                           masala.id,
                           { preserveUpdatedAt: true }
-                        )
+                        )).catch((err) => console.error('Failed to toggle finished:', err))
                       }
                       title={
                         masala.isFinished
@@ -5091,11 +5176,11 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
                   <button
                     type="button"
                     onClick={() =>
-                      onUpdateMasala(
+                      void Promise.resolve(onUpdateMasala(
                         { isArchived: !masala.isArchived },
                         masala.id,
                         { preserveUpdatedAt: true }
-                      )
+                      )).catch((err) => console.error('Failed to toggle archive:', err))
                     }
                     title={masala.isArchived ? 'إلغاء الأرشفة' : 'نقل إلى الأرشيف'}
                     className={`flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
@@ -5187,7 +5272,27 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
                     onChange={(e) => {
                       if (readOnly) return;
                       if (e.target.value !== masala.title) {
-                        onUpdateMasala({ title: e.target.value }, masala.id);
+                        const targetMasalaId = masala.id;
+                        const tSeq = (titleSaveSeqRef.current[targetMasalaId] = (titleSaveSeqRef.current[targetMasalaId] || 0) + 1);
+                        void Promise.resolve(onUpdateMasala({ title: e.target.value }, targetMasalaId)).then(
+                          () => {
+                            if (
+                              loadedMasalaIdRef.current === targetMasalaId &&
+                              titleSaveSeqRef.current[targetMasalaId] === tSeq
+                            ) {
+                              titleRevertFailedForIdRef.current = null;
+                            }
+                          },
+                          () => {
+                            if (
+                              isMountedRef.current &&
+                              loadedMasalaIdRef.current === targetMasalaId &&
+                              titleSaveSeqRef.current[targetMasalaId] === tSeq
+                            ) {
+                              setSaveStatus('unsaved');
+                            }
+                          }
+                        );
                       }
                     }}
                     onKeyDown={(e) => {
@@ -5675,6 +5780,10 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
             onBeforeManualBackup={async () => {
               if (isBodyDirtyRef.current && loadedMasalaIdRef.current === masala.id) {
                 await flushPendingSave(masala.id);
+              }
+              const pendingChain = saveChainByMasalaRef.current[masala.id];
+              if (pendingChain) {
+                await Promise.allSettled([pendingChain]);
               }
             }}
             onRestoredFromDisk={(restored, filename) => {

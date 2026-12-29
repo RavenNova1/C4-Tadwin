@@ -66,6 +66,7 @@ async fn save_sahabah_data(
     Query(q): Query<SahabahQuery>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let section = if q.section.as_deref() == Some("tabiin") {
         "tabiin"
     } else {
@@ -182,6 +183,7 @@ async fn save_sahabah_trees(
     State(state): State<AppState>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     state.with_db(&target, |db| set_kv_in_db(db, "sahabah_trees", &body))?;
     Ok(Json(json!({ "success": true })))
@@ -199,6 +201,7 @@ async fn save_bookmarks_data(
     State(state): State<AppState>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     state.with_db(&target, |db| set_kv_in_db(db, "bookmarks", &body))?;
     Ok(Json(json!({ "success": true })))
@@ -223,6 +226,7 @@ async fn save_misc_data(
     State(state): State<AppState>,
     Json(mut body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     let drawings_opt = body.as_object_mut().and_then(|o| o.remove("drawings"));
     state.with_db(&target, |db| {
@@ -249,6 +253,7 @@ async fn save_bookmarks_config(
     State(state): State<AppState>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     state.with_db(&target, |db| set_kv_in_db(db, "bookmarks_config", &body))?;
     Ok(Json(json!({ "success": true })))

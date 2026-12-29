@@ -4,7 +4,6 @@ use super::backlinks::{
 };
 use crate::db::compression::{decode_col, SaveCompressor};
 use crate::error::ApiResult;
-use crate::media::extract_base64_images_from_doc;
 use crate::state::{hex_encode_lower, now_iso, now_millis, random_bytes};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
@@ -538,8 +537,10 @@ pub fn normalize_arabic_for_fts(input: &str) -> String {
             | '\u{0640}' => {}
             // Alif variants -> bare Alif
             'أ' | 'إ' | 'آ' | 'ٱ' => out.push('ا'),
-            // Alif Maqsura -> Ya
-            'ى' => out.push('ي'),
+            // Alif Maqsura / Hamza on Ya -> Ya
+            'ى' | 'ئ' => out.push('ي'),
+            // Hamza on Waw -> Waw
+            'ؤ' => out.push('و'),
             // Ta Marbuta -> Ha
             'ة' => out.push('ه'),
             // Keep everything else
@@ -564,8 +565,7 @@ pub fn rebuild_fts_index(db: &Connection) -> ApiResult<()> {
                     decode_col(r, 5)?,
                 ))
             })?
-            .filter_map(|r| r.ok())
-            .collect();
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         out
     };
 
@@ -814,7 +814,7 @@ pub fn search_masail_in_db(db: &Connection, query: &str, include_archived: bool)
     if let Some(fts_q) = build_safe_fts5_query(q) {
         let sql = if include_archived {
             "SELECT m.id, m.title, m.plain_text, m.folder_id, m.tags_json, m.is_favorite, m.is_archived,
-                    m.is_deleted, m.deleted_at, m.created_at, m.updated_at, m.last_edited_at, m.word_count, m.extra_json
+                    m.is_deleted, m.deleted_at, m.created_at, m.updated_at, m.last_edited_at, m.word_count, m.extra_json, m.content_json
              FROM masail_fts
              JOIN masail m ON m.rowid = masail_fts.rowid
              WHERE m.is_deleted = 0
@@ -823,7 +823,7 @@ pub fn search_masail_in_db(db: &Connection, query: &str, include_archived: bool)
              LIMIT 30"
         } else {
             "SELECT m.id, m.title, m.plain_text, m.folder_id, m.tags_json, m.is_favorite, m.is_archived,
-                    m.is_deleted, m.deleted_at, m.created_at, m.updated_at, m.last_edited_at, m.word_count, m.extra_json
+                    m.is_deleted, m.deleted_at, m.created_at, m.updated_at, m.last_edited_at, m.word_count, m.extra_json, m.content_json
              FROM masail_fts
              JOIN masail m ON m.rowid = masail_fts.rowid
              WHERE m.is_deleted = 0 AND m.is_archived = 0
@@ -834,12 +834,18 @@ pub fn search_masail_in_db(db: &Connection, query: &str, include_archived: bool)
         if let Ok(mut stmt) = db.prepare(sql) {
             if let Ok(mapped) = stmt.query_map(params![fts_q], |r| {
                 let summary = hydrate_masala_row(r, false, true)?;
-                let raw_plain = summary
-                    .get("plainText")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                Ok(attach_search_highlight(summary, &raw_plain, q))
+                let mut full_plain = decode_col(r, 2)?.unwrap_or_default();
+                if let Some(cj) = decode_col(r, 14)? {
+                    if let Ok(parsed) = serde_json::from_str::<Value>(&cj) {
+                        let mut extra_buf = String::new();
+                        append_fts_extra_text(&parsed, &mut extra_buf);
+                        if !extra_buf.is_empty() {
+                            full_plain.push('\n');
+                            full_plain.push_str(&extra_buf);
+                        }
+                    }
+                }
+                Ok(attach_search_highlight(summary, &full_plain, q))
             }) {
                 rows = mapped.filter_map(|r| r.ok()).collect();
             }
@@ -847,16 +853,16 @@ pub fn search_masail_in_db(db: &Connection, query: &str, include_archived: bool)
     }
 
     if rows.is_empty() {
-        let needle = q.to_lowercase();
+        let needle = normalize_arabic_for_fts(q).to_lowercase();
         let sql = if include_archived {
             "SELECT id, title, plain_text, folder_id, tags_json, is_favorite, is_archived,
-                    is_deleted, deleted_at, created_at, updated_at, last_edited_at, word_count, extra_json
+                    is_deleted, deleted_at, created_at, updated_at, last_edited_at, word_count, extra_json, content_json
              FROM masail
              WHERE is_deleted = 0
              ORDER BY updated_at DESC"
         } else {
             "SELECT id, title, plain_text, folder_id, tags_json, is_favorite, is_archived,
-                    is_deleted, deleted_at, created_at, updated_at, last_edited_at, word_count, extra_json
+                    is_deleted, deleted_at, created_at, updated_at, last_edited_at, word_count, extra_json, content_json
              FROM masail
              WHERE is_deleted = 0 AND is_archived = 0
              ORDER BY updated_at DESC"
@@ -864,20 +870,31 @@ pub fn search_masail_in_db(db: &Connection, query: &str, include_archived: bool)
         let mut stmt = db.prepare(sql)?;
         let mut mapped = stmt.query_map([], |r| {
             let title: String = r.get::<_, Option<String>>(1)?.unwrap_or_default();
-            let raw_plain = decode_col(r, 2)?.unwrap_or_default();
+            let mut full_plain = decode_col(r, 2)?.unwrap_or_default();
+            if let Some(cj) = decode_col(r, 14)? {
+                if let Ok(parsed) = serde_json::from_str::<Value>(&cj) {
+                    let mut extra_buf = String::new();
+                    append_fts_extra_text(&parsed, &mut extra_buf);
+                    if !extra_buf.is_empty() {
+                        full_plain.push('\n');
+                        full_plain.push_str(&extra_buf);
+                    }
+                }
+            }
             let tags_json: String = crate::db::compression::decode_col(r, 4)?.unwrap_or_default();
-            if title.to_lowercase().contains(&needle)
-                || raw_plain.to_lowercase().contains(&needle)
-                || tags_json.to_lowercase().contains(&needle)
+            let tags_text = serde_json::from_str::<Vec<String>>(&tags_json)
+                .map(|arr| arr.join(" "))
+                .unwrap_or_default();
+            let norm_title = normalize_arabic_for_fts(&title).to_lowercase();
+            let norm_plain = normalize_arabic_for_fts(&full_plain).to_lowercase();
+            let norm_tags = normalize_arabic_for_fts(&tags_text).to_lowercase();
+            if !needle.is_empty()
+                && (norm_title.contains(&needle)
+                    || norm_plain.contains(&needle)
+                    || norm_tags.contains(&needle))
             {
-                let mut summary = hydrate_masala_row(r, false, true)?;
-                let highlight_src = summary
-                    .get("plainText")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| raw_plain.clone());
-                summary = attach_search_highlight(summary, &highlight_src, q);
-                Ok(Some(summary))
+                let summary = hydrate_masala_row(r, false, true)?;
+                Ok(Some(attach_search_highlight(summary, &full_plain, q)))
             } else {
                 Ok(None)
             }
@@ -970,11 +987,20 @@ pub fn save_masala_in_db(db: &mut Connection, incoming: &Value, attachments_dir:
         masala_map.insert("createdAt".into(), Value::String(ua));
     }
 
+    let mut created_files = Vec::new();
     if let Some(content_val) = masala_map.get_mut("content") {
-        extract_base64_images_from_doc(content_val, attachments_dir);
+        crate::media::extract_base64_images_from_doc_tracked(
+            content_val,
+            attachments_dir,
+            &mut created_files,
+        );
     }
     if let Some(draft_val) = masala_map.get_mut("draftContent") {
-        extract_base64_images_from_doc(draft_val, attachments_dir);
+        crate::media::extract_base64_images_from_doc_tracked(
+            draft_val,
+            attachments_dir,
+            &mut created_files,
+        );
     }
 
     let new_title = masala_map.get("title").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
@@ -1044,7 +1070,12 @@ pub fn save_masala_in_db(db: &mut Connection, incoming: &Value, attachments_dir:
         }
     }
 
-    tx.commit()?;
+    if let Err(e) = tx.commit() {
+        for p in created_files {
+            let _ = std::fs::remove_file(p);
+        }
+        return Err(e.into());
+    }
     Ok(final_masala)
 }
 
@@ -1074,6 +1105,38 @@ pub fn delete_masala_in_db(db: &mut Connection, id: &str, permanent: bool) -> Ap
     upsert_masala_in_open_db(&tx, &existing)?;
     tx.commit()?;
     Ok((true, false, Some(existing)))
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::{normalize_arabic_for_fts, save_masala_in_db, search_masail_in_db};
+    use crate::db::connection::initialize_schema;
+    use rusqlite::Connection;
+    use serde_json::json;
+
+    #[test]
+    fn search_highlights_past_180_chars_normalizes_hamza_and_ignores_json_punctuation() {
+        let mut db = Connection::open_in_memory().unwrap();
+        initialize_schema(&db).unwrap();
+        let att = std::env::temp_dir().join(format!("aljami_fts_t_{}", crate::state::now_millis()));
+        let prefix = "كلام ".repeat(60);
+        let body = format!("{prefix}الكلمةالنادرة في آخر البحث");
+        save_masala_in_db(
+            &mut db,
+            &json!({"id":"m_long","title":"عنوان","plainText":body,"tags":["فقه"]}),
+            &att,
+        ).unwrap();
+
+        let hits = search_masail_in_db(&db, "الكلمةالنادرة", false).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].get("matchHighlight").is_some());
+        assert_eq!(normalize_arabic_for_fts("مسائل"), normalize_arabic_for_fts("مسايل"));
+        assert_eq!(normalize_arabic_for_fts("مؤمن"), normalize_arabic_for_fts("مومن"));
+
+        // Punctuation from empty tags_json must never match
+        let junk = search_masail_in_db(&db, "[]", false).unwrap();
+        assert!(junk.is_empty());
+    }
 }
 
 pub fn restore_masala_in_db(db: &mut Connection, id: &str) -> ApiResult<Option<Value>> {

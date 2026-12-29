@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 // =========================================================================
 
 fn is_arabic_diacritic(ch: char) -> bool {
-    matches!(ch, '\u{064B}'..='\u{065F}' | '\u{0670}' | '\u{06D6}'..='\u{06ED}' | '\u{0640}')
+    matches!(ch, '\u{0610}'..='\u{061A}' | '\u{064B}'..='\u{065F}' | '\u{0670}' | '\u{06D6}'..='\u{06ED}' | '\u{0640}')
 }
 
 fn normalize_single_char(ch: char) -> Option<char> {

@@ -56,6 +56,7 @@ fn encode_uri_component(raw: &str) -> String {
 }
 
 async fn upload_image(State(state): State<AppState>, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let Some(base64_data) = body.get("base64Data").and_then(|v| v.as_str()) else {
         return Err(AppError::bad_request("No image data provided"));
     };
@@ -104,6 +105,7 @@ async fn upload_media(
     headers: HeaderMap,
     bytes: axum::body::Bytes,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let raw_filename = q
         .filename
         .as_deref()
@@ -159,6 +161,7 @@ async fn upload_media_chunk(
     headers: HeaderMap,
     bytes: axum::body::Bytes,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let upload_id: String = q
         .upload_id
         .unwrap_or_default()
@@ -686,6 +689,7 @@ async fn delete_audit_item(
     State(state): State<AppState>,
     Json(req): Json<DeleteAuditItemRequest>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let base_dir = match req.source.trim() {
         "attachments" => state.get_vault_path().join("Attachments"),
         "tilawa" => state.get_vault_path().join("Tilawa_Audio"),
@@ -778,6 +782,7 @@ async fn replace_optimized_attachment(
     State(state): State<AppState>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let old_filename = body
         .get("oldFilename")
         .and_then(|v| v.as_str())
@@ -961,6 +966,7 @@ async fn delete_attachment(
     State(state): State<AppState>,
     AxumPath(filename): AxumPath<String>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let decoded = percent_encoding::percent_decode_str(&filename)
         .decode_utf8_lossy()
         .to_string();

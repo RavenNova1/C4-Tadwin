@@ -38,6 +38,95 @@ import {
   SCHOLARLY_BUBBLE_INK_COLORS,
   SuperBoldIcon,
 } from './EditorToolbar';
+import {
+  resolveSelectedSiblingBlockPositions,
+  wrapBlockRangeInToggleAtPositions,
+  wrapBlockRangeInToggleFirstLineAsTitle,
+} from '../../utils/blockEditorHelpers';
+
+const ToggleWrapAllIcon: React.FC = () => (
+  <svg
+    width="15"
+    height="15"
+    viewBox="0 0 16 16"
+    fill="none"
+    aria-hidden="true"
+    className="shrink-0"
+  >
+    <path
+      d="M12.8 3.6L9.4 3.6L11.1 6.1L12.8 3.6Z"
+      fill="currentColor"
+      className="text-amber-700"
+    />
+    <path
+      d="M8.2 4.8H3"
+      stroke="currentColor"
+      strokeWidth="1.45"
+      strokeLinecap="round"
+    />
+    <path
+      d="M11.1 8.5V12.2"
+      stroke="currentColor"
+      strokeWidth="1.2"
+      strokeLinecap="round"
+      className="text-stone-400"
+    />
+    <path
+      d="M9.1 9.2H3.2M9.1 12.1H4.8"
+      stroke="currentColor"
+      strokeWidth="1.45"
+      strokeLinecap="round"
+    />
+  </svg>
+);
+
+const ToggleWrapFirstLineIcon: React.FC = () => (
+  <svg
+    width="15"
+    height="15"
+    viewBox="0 0 16 16"
+    fill="none"
+    aria-hidden="true"
+    className="shrink-0"
+  >
+    <rect
+      x="2.2"
+      y="2.5"
+      width="11.6"
+      height="4"
+      rx="1.2"
+      fill="currentColor"
+      fillOpacity="0.16"
+      className="text-amber-700"
+    />
+    <path
+      d="M12.6 3.7L9.8 3.7L11.2 5.6L12.6 3.7Z"
+      fill="currentColor"
+      className="text-amber-700"
+    />
+    <path
+      d="M8.6 4.5H3.5"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      className="text-amber-800"
+    />
+    <path
+      d="M11.2 8.2V12.4"
+      stroke="currentColor"
+      strokeWidth="1.2"
+      strokeLinecap="round"
+      className="text-stone-400"
+    />
+    <path
+      d="M9.2 9.3H3.4M9.2 12.2H5"
+      stroke="currentColor"
+      strokeWidth="1.45"
+      strokeLinecap="round"
+      className="text-stone-700"
+    />
+  </svg>
+);
 
 interface SelectionBubbleMenuProps {
   editor: Editor | null;
@@ -225,7 +314,7 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
       return;
     }
 
-    const measuredWidth = menuRef.current?.offsetWidth || 396;
+    const measuredWidth = menuRef.current?.offsetWidth || 464;
     const measuredHeight = menuRef.current?.offsetHeight || 42;
     const topSafeMargin = Math.max(112, Math.round(clipRect.top) + 12);
 
@@ -409,6 +498,28 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
     hideMenu();
   };
 
+  const supportsToggle = Boolean(
+    editor.schema?.nodes?.toggle &&
+      editor.schema?.nodes?.toggleTitle &&
+      editor.schema?.nodes?.toggleBody
+  );
+
+  const handleWrapSelectionInToggle = () => {
+    const positions = resolveSelectedSiblingBlockPositions(editor.state.doc, editor.state.selection);
+    if (positions.length === 0) return;
+    if (wrapBlockRangeInToggleAtPositions(editor, positions)) {
+      hideMenu();
+    }
+  };
+
+  const handleWrapSelectionFirstLineAsTitle = () => {
+    const positions = resolveSelectedSiblingBlockPositions(editor.state.doc, editor.state.selection);
+    if (positions.length === 0) return;
+    if (wrapBlockRangeInToggleFirstLineAsTitle(editor, positions)) {
+      hideMenu();
+    }
+  };
+
   const handleInsertFootnote = () => {
     const id = `fn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const { to } = editor.state.selection;
@@ -513,6 +624,35 @@ export const SelectionBubbleMenu: React.FC<SelectionBubbleMenuProps> = ({
           </form>
         ) : (
           <>
+            {/* Group 0 (Right side in RTL): Quick Toggle Wrap Actions */}
+            {supportsToggle && (
+              <>
+                <button
+                  type="button"
+                  data-testid="bubble-wrap-toggle-btn"
+                  onClick={handleWrapSelectionInToggle}
+                  title="وضع الكل داخل قائمة مطوية"
+                  aria-label="وضع الكل داخل قائمة مطوية"
+                  className={`${btnBase} ${btnIdle}`}
+                >
+                  <ToggleWrapAllIcon />
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="bubble-wrap-toggle-title-btn"
+                  onClick={handleWrapSelectionFirstLineAsTitle}
+                  title="تحويل إلى قائمة مطوية (السطر الأول عنواناً)"
+                  aria-label="تحويل إلى قائمة مطوية (السطر الأول عنواناً)"
+                  className={`${btnBase} ${btnIdle}`}
+                >
+                  <ToggleWrapFirstLineIcon />
+                </button>
+
+                <div className="w-px h-4 bg-stone-200 mx-1 shrink-0" />
+              </>
+            )}
+
             {/* Group 1: Core Text Formatting Marks */}
             <button
               type="button"

@@ -26,7 +26,10 @@ declare global {
       core?: TauriCoreApi;
     };
     __ALJAMI_RUST_DESKTOP__?: boolean;
-    __jamiHostDispatch?: (eventName: 'hibernate' | 'resume' | 'flush-before-close' | 'flush-failed') => void;
+    __jamiHostDispatch?: (
+      eventName: 'hibernate' | 'resume' | 'flush-before-close' | 'flush-failed',
+      payload?: { gen?: number }
+    ) => void;
   }
 }
 
@@ -51,57 +54,117 @@ export function trackVaultWrite(write: Promise<unknown>): void {
   void write.then(remove, remove);
 }
 
-async function flushBeforeClose(): Promise<void> {
+async function sendFlushAck(ok: boolean, token?: number): Promise<void> {
+  const payload = JSON.stringify(token !== undefined ? { ok, token } : { ok });
+  const post = () =>
+    fetch('/api/window/flush-ack', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: payload,
+      keepalive: true,
+    });
+  try {
+    const res = await post();
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  } catch {
+    await post().catch(() => undefined);
+  }
+}
+
+function showNonBlockingFlushFailedBanner(): void {
+  if (typeof document === 'undefined' || !document.body) return;
+  const existingId = 'jami-flush-failed-toast';
+  document.getElementById(existingId)?.remove();
+  const banner = document.createElement('div');
+  banner.id = existingId;
+  banner.dir = 'rtl';
+  banner.setAttribute('role', 'alert');
+  banner.style.cssText =
+    'position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:2147483647;' +
+    'background:#7f1d1d;color:#fff;padding:12px 18px;border-radius:12px;' +
+    'box-shadow:0 12px 32px rgba(0,0,0,0.35);border:1px solid rgba(254,202,202,0.45);' +
+    'display:flex;align-items:center;gap:12px;max-width:92vw;font-size:13px;font-weight:600;' +
+    'font-family:system-ui,-apple-system,sans-serif;';
+  const msg = document.createElement('span');
+  msg.textContent =
+    'تعذر حفظ آخر التعديلات قبل الإغلاق — بقيت النافذة مفتوحة لحماية بحثك. يرجى التحقق من حالة الحفظ والمحاولة مجدداً.';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.textContent = 'حسناً';
+  btn.style.cssText =
+    'background:rgba(255,255,255,0.18);color:#fff;border:0;border-radius:8px;padding:4px 10px;cursor:pointer;font-weight:700;flex-shrink:0;';
+  btn.addEventListener('click', () => banner.remove());
+  banner.appendChild(msg);
+  banner.appendChild(btn);
+  document.body.appendChild(banner);
+}
+
+async function flushBeforeClose(token?: number): Promise<void> {
   if (closingWrites) return;
   const batch = new Set(pendingWrites);
   closingWrites = batch;
   const detail: CloseFlushDetail = { promises: [], checks: [], retries: [] };
-  window.dispatchEvent(new CustomEvent('jami-flush-before-close', { detail }));
-  for (const promise of detail.promises) batch.add(promise);
   let ok = true;
-  // Writes started while draining are added to the next batch, even if
-  // they settle before the current one. A failed write must block exit.
-  while (batch.size || (ok && detail.retries.length)) {
-    // A newer successful write supersedes a failed edit. Only retry after
-    // every current save has finished, and never retry a failure in this pass.
-    if (!batch.size) {
-      if (!detail.checks.every(check => check())) { ok = false; break; }
-      for (const retry of detail.retries.splice(0)) batch.add(retry());
+  const onListenerError = (ev: Event) => {
+    // Ignore unrelated resource load errors or non-ErrorEvent notifications.
+    if (typeof ErrorEvent !== 'undefined' && !(ev instanceof ErrorEvent)) return;
+    if (typeof window !== 'undefined' && ev.target && ev.target !== window) return;
+    ok = false;
+  };
+  try {
+    window.addEventListener('error', onListenerError);
+    try {
+      window.dispatchEvent(new CustomEvent('jami-flush-before-close', { detail }));
+    } catch {
+      ok = false;
+    } finally {
+      window.removeEventListener('error', onListenerError);
     }
-    const current = Array.from(batch);
-    batch.clear();
-    const results = await Promise.allSettled(current);
-    if (closingWrites !== batch) return; // native timeout or cancelled close
-    if (results.some((result) => result.status === 'rejected')) ok = false;
+    for (const promise of detail.promises) batch.add(promise);
+    // Writes started while draining are added to the next batch, even if
+    // they settle before the current one. Run retries BEFORE evaluating final checks
+    // so failed draft/body retries can actually recover before close is blocked.
+    while (batch.size || (ok && detail.retries.length)) {
+      if (!batch.size) {
+        for (const retry of detail.retries.splice(0)) {
+          try {
+            batch.add(Promise.resolve(retry()));
+          } catch {
+            ok = false;
+          }
+        }
+        if (!ok) break;
+      }
+      const current = Array.from(batch);
+      batch.clear();
+      const results = await Promise.allSettled(current);
+      if (closingWrites !== batch) return; // native timeout or cancelled close
+      if (results.some((result) => result.status === 'rejected')) ok = false;
+    }
+    ok = ok && detail.checks.every((check) => {
+      try { return check(); } catch { return false; }
+    });
+  } finally {
+    if (closingWrites === batch) {
+      closingWrites = null;
+    }
   }
-  closingWrites = null;
-  ok = ok && detail.checks.every(check => check());
-  await fetch('/api/window/flush-ack', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ok }),
-    keepalive: true,
-  }).catch(() => undefined);
+  await sendFlushAck(ok, token);
 }
 
 if (typeof window !== 'undefined' && !window.__jamiHostDispatch) {
   window.__jamiHostDispatch = (
-    eventName: 'hibernate' | 'resume' | 'flush-before-close' | 'flush-failed'
+    eventName: 'hibernate' | 'resume' | 'flush-before-close' | 'flush-failed',
+    payload?: { gen?: number }
   ) => {
     if (eventName === 'flush-before-close') {
-      void flushBeforeClose();
+      void flushBeforeClose(payload?.gen);
       return;
     }
     if (eventName === 'flush-failed') {
       closingWrites = null;
       window.dispatchEvent(new CustomEvent('jami-flush-failed'));
-      try {
-        window.alert(
-          'تعذر حفظ آخر التعديلات قبل الإغلاق — بقيت النافذة مفتوحة لحماية بحثك. يرجى التحقق من حالة الحفظ والمحاولة مجدداً.'
-        );
-      } catch {
-        // ignore alert error in non-UI environments
-      }
+      showNonBlockingFlushFailedBanner();
       return;
     }
     const targets = eventName === 'hibernate' ? hibernateListeners : resumeListeners;

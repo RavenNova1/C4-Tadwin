@@ -433,6 +433,10 @@ export default function App() {
   const lowRamModeRef = useRef<boolean>(Boolean(DEFAULT_SETTINGS.lowRamMode));
   lowRamModeRef.current = Boolean(settings.lowRamMode);
   const saveQueuesRef = useRef<Record<string, Promise<any>>>({});
+  const masalaMutationSeqRef = useRef<Record<string, number>>({});
+  const contentSaveSeqRef = useRef<Record<string, number>>({});
+  const restoredEpochByMasalaRef = useRef<Record<string, number>>({});
+  const foldersMutationSeqRef = useRef<number>(0);
   const failedEditsRef = useRef(new Map<string, Partial<Masala>>());
   const settingsRef = useRef<AppSettings>(settings);
   settingsRef.current = settings;
@@ -708,7 +712,9 @@ export default function App() {
       foldersRef.current = ensuredFolders;
       setFolders(ensuredFolders);
       if (draftCreated) {
-        void vaultService.saveFolders(ensuredFolders);
+        void vaultService.saveFolders(ensuredFolders).catch((err) => {
+          console.error('Failed to persist auto-created draft folder:', err);
+        });
       }
 
       const cachedLocal = loadCachedSettingsFromStorage(DEFAULT_SETTINGS);
@@ -1586,9 +1592,14 @@ export default function App() {
       if (options?.isDraft) {
         const { folders: ensuredFolders, draftFolder, changed } = ensureDraftFolder(foldersRef.current);
         if (changed) {
+          const prevFolders = foldersRef.current;
           foldersRef.current = ensuredFolders;
           setFolders(ensuredFolders);
-          void vaultService.saveFolders(ensuredFolders);
+          void vaultService.saveFolders(ensuredFolders).catch((err) => {
+            console.error('Failed to save draft folder:', err);
+            foldersRef.current = prevFolders;
+            setFolders(prevFolders);
+          });
         }
         targetFolderId = draftFolder.id || DRAFT_FOLDER_ID;
       }
@@ -1725,6 +1736,24 @@ export default function App() {
       const base = cachedFull || summaryBase;
       if (!base) return;
 
+      // Snapshot ALL prior UI/cache state BEFORE any optimistic mutation!
+      const prevSummary = masailRef.current.find((m) => m.id === id) || null;
+      const prevCachedFull = masailCacheRef.current.get(id) || null;
+      const prevQuickPeek = masalaQuickPeekCache.get(id) || null;
+      const prevActiveFull = activeFullMasalaRef.current;
+      const prevSecondaryFull = secondaryFullMasalaRef.current;
+      const prevCurrentId = currentMasalaIdRef.current;
+      const prevSecondaryId = secondaryMasalaIdRef.current;
+      const isMetadataOnlyPatch = patch.content === undefined && patch.draftContent === undefined;
+      const isContentPatch = patch.content !== undefined;
+      const mutationSeq = (masalaMutationSeqRef.current[id] = (masalaMutationSeqRef.current[id] || 0) + 1);
+      const restoredEpochAtStart = restoredEpochByMasalaRef.current[id] || 0;
+      const contentSeq = isContentPatch
+        ? (contentSaveSeqRef.current[id] = (contentSaveSeqRef.current[id] || 0) + 1)
+        : 0;
+      let autoNavigatedPrimaryFromId: string | null = null;
+      let autoNavigatedSecondaryFromId: string | null = null;
+
       const preserveUpdatedAt = Boolean(options?.preserveUpdatedAt);
       const nextUpdatedAt = resolveMasalaUpdatedAt(base.updatedAt || base.createdAt, {
         preserveUpdatedAt,
@@ -1771,6 +1800,7 @@ export default function App() {
         activeViewRef.current !== 'archive' &&
         currentMasalaIdRef.current === id
       ) {
+        autoNavigatedPrimaryFromId = id;
         masailCacheRef.current.delete(id);
         activeFullMasalaRef.current = null;
         setActiveFullMasala(null);
@@ -1784,12 +1814,15 @@ export default function App() {
         activeViewRef.current === 'archive' &&
         currentMasalaIdRef.current === id
       ) {
+        autoNavigatedPrimaryFromId = id;
         const nextArchived = masailRef.current.find((m) => m.id !== id && !m.isDeleted && m.isArchived);
         currentMasalaIdRef.current = nextArchived ? nextArchived.id : null;
         setCurrentMasalaId(nextArchived ? nextArchived.id : null);
       }
+      const autoPrimaryDestId = autoNavigatedPrimaryFromId ? currentMasalaIdRef.current : null;
 
       if (patch.isArchived === true && secondaryMasalaIdRef.current === id) {
+        autoNavigatedSecondaryFromId = id;
         secondaryFullMasalaRef.current = null;
         setSecondaryFullMasala(null);
         const activeIds = masailRef.current
@@ -1803,6 +1836,7 @@ export default function App() {
         secondaryMasalaIdRef.current = nextSecondary;
         setSecondaryMasalaId(nextSecondary);
       }
+      const autoSecondaryDestId = autoNavigatedSecondaryFromId ? secondaryMasalaIdRef.current : null;
 
       // Serialize disk saves per Masala ID so rapid title/tag/body writes NEVER clobber each other
       const prevPromise = saveQueuesRef.current[id] || Promise.resolve();
@@ -1810,6 +1844,10 @@ export default function App() {
       const nextPromise = prevPromise
         .catch(() => undefined)
         .then(() => {
+          // Abort stale pre-restore save so it can never overwrite a snapshot just restored from disk.
+          if ((restoredEpochByMasalaRef.current[id] || 0) !== restoredEpochAtStart) {
+            return { success: true, skippedPreRestore: true } as any;
+          }
           const latestFull =
             (activeFullMasalaRef.current?.id === id ? activeFullMasalaRef.current : undefined) ||
             (secondaryFullMasalaRef.current?.id === id ? secondaryFullMasalaRef.current : undefined) ||
@@ -1823,10 +1861,62 @@ export default function App() {
           });
           return vaultService.saveMasala(payload).then(
             (result) => {
-              if (!payload.isSummary) failedEdits.delete(id);
+              if ((restoredEpochByMasalaRef.current[id] || 0) === restoredEpochAtStart) {
+                if (!payload.isSummary) {
+                  failedEdits.delete(id);
+                } else if (payload.draftContent !== undefined) {
+                  // Only clear draft fields when a summary draft save succeeds; never drop a failed main-body `content` edit!
+                  const existingFailed = failedEdits.get(id);
+                  if (existingFailed) {
+                    const nextFailed: Partial<Masala> = { ...existingFailed };
+                    delete nextFailed.draftContent;
+                    delete nextFailed.draftPlainText;
+                    delete nextFailed.draftWordCount;
+                    delete nextFailed.hasDraft;
+                    if (Object.keys(nextFailed).length === 0) failedEdits.delete(id);
+                    else failedEdits.set(id, nextFailed);
+                  }
+                }
+              }
               return result;
             },
             (error) => {
+              // Ignore failures belonging to saves initiated before a disk restore.
+              if ((restoredEpochByMasalaRef.current[id] || 0) !== restoredEpochAtStart) {
+                throw error;
+              }
+              // Roll back optimistic metadata UI ONLY if no newer mutation superseded it.
+              if (isMetadataOnlyPatch && masalaMutationSeqRef.current[id] === mutationSeq) {
+                if (prevCachedFull) masailCacheRef.current.set(prevCachedFull);
+                else masailCacheRef.current.delete(id);
+                if (prevQuickPeek) masalaQuickPeekCache.set(id, prevQuickPeek);
+                else masalaQuickPeekCache.delete(id);
+                if (prevSummary) {
+                  masailRef.current = masailRef.current.map((m) => (m.id === id ? prevSummary : m));
+                  setMasail((prev) => prev.map((m) => (m.id === id ? prevSummary : m)));
+                }
+                // Only undo navigation if we're still on `id` OR still on the exact auto-archive destination (never hijack user navigation).
+                const canRestorePrimary =
+                  prevCurrentId === id &&
+                  (currentMasalaIdRef.current === id ||
+                    (autoNavigatedPrimaryFromId === id && currentMasalaIdRef.current === autoPrimaryDestId));
+                if (canRestorePrimary) {
+                  currentMasalaIdRef.current = prevCurrentId;
+                  setCurrentMasalaId(prevCurrentId);
+                  activeFullMasalaRef.current = prevActiveFull;
+                  setActiveFullMasala(prevActiveFull);
+                }
+                const canRestoreSecondary =
+                  prevSecondaryId === id &&
+                  (secondaryMasalaIdRef.current === id ||
+                    (autoNavigatedSecondaryFromId === id && secondaryMasalaIdRef.current === autoSecondaryDestId));
+                if (canRestoreSecondary) {
+                  secondaryMasalaIdRef.current = prevSecondaryId;
+                  setSecondaryMasalaId(prevSecondaryId);
+                  secondaryFullMasalaRef.current = prevSecondaryFull;
+                  setSecondaryFullMasala(prevSecondaryFull);
+                }
+              }
               // Keep the captured edit, never read a different tab's editor on retry.
               if (patch.content !== undefined || patch.draftContent !== undefined) {
                 failedEdits.set(id, { ...failedEdits.get(id), ...patch });
@@ -1836,11 +1926,80 @@ export default function App() {
           );
         });
       saveQueuesRef.current[id] = nextPromise;
-      trackVaultWrite(nextPromise);
-      await nextPromise;
+      const trackedQueueWrite = nextPromise.catch((err) => {
+        if ((restoredEpochByMasalaRef.current[id] || 0) !== restoredEpochAtStart) {
+          return undefined;
+        }
+        const queued = saveQueuesRef.current[id];
+        // A failed content patch may ONLY be superseded by a newer CONTENT patch (never a metadata-only patch).
+        const hasNewerMatchingWrite = isContentPatch
+          ? contentSaveSeqRef.current[id] > contentSeq
+          : !isMetadataOnlyPatch
+            ? false
+            : masalaMutationSeqRef.current[id] > mutationSeq;
+        if (hasNewerMatchingWrite && queued && queued !== nextPromise) {
+          return queued;
+        }
+        throw err;
+      });
+      trackVaultWrite(trackedQueueWrite);
+      try {
+        await nextPromise;
+      } finally {
+        if (saveQueuesRef.current[id] === nextPromise) {
+          delete saveQueuesRef.current[id];
+        }
+      }
     },
     [flushActiveEditorsForMasala]
   );
+
+  const handleReplaceMasalaFromDisk = useCallback((restored: Masala) => {
+    const id = restored.id;
+    // Advance restore epoch & mutation seq so any in-flight pre-restore save aborts instead of overwriting disk or rolling back UI.
+    restoredEpochByMasalaRef.current[id] = (restoredEpochByMasalaRef.current[id] || 0) + 1;
+    masalaMutationSeqRef.current[id] = (masalaMutationSeqRef.current[id] || 0) + 1;
+    contentSaveSeqRef.current[id] = (contentSaveSeqRef.current[id] || 0) + 1;
+    const fullRestored: Masala = { ...restored, isSummary: false };
+    failedEditsRef.current.delete(id);
+    masailCacheRef.current.set(fullRestored);
+    masalaQuickPeekCache.set(id, fullRestored);
+    if (currentMasalaIdRef.current === id) {
+      activeFullMasalaRef.current = fullRestored;
+      setActiveFullMasala(fullRestored);
+    }
+    if (secondaryMasalaIdRef.current === id) {
+      secondaryFullMasalaRef.current = fullRestored;
+      setSecondaryFullMasala(fullRestored);
+    }
+    const summary = toMasalaSummary(fullRestored);
+    masailRef.current = masailRef.current.map((m) => (m.id === id ? summary : m));
+    setMasail((prev) => prev.map((m) => (m.id === id ? summary : m)));
+
+    // Reconcile open view if restored snapshot flipped archive or trash state.
+    if (
+      (fullRestored.isDeleted && activeViewRef.current !== 'trash') ||
+      (fullRestored.isArchived && activeViewRef.current !== 'archive' && !fullRestored.isDeleted)
+    ) {
+      if (currentMasalaIdRef.current === id) {
+        const next = masailRef.current.find((m) => m.id !== id && !m.isDeleted && !m.isArchived);
+        currentMasalaIdRef.current = next ? next.id : null;
+        setCurrentMasalaId(next ? next.id : null);
+        activeFullMasalaRef.current = null;
+        setActiveFullMasala(null);
+      }
+      if (secondaryMasalaIdRef.current === id) {
+        secondaryFullMasalaRef.current = null;
+        setSecondaryFullMasala(null);
+        const activeIds = masailRef.current
+          .filter((m) => !m.isDeleted && !m.isArchived)
+          .map((m) => m.id);
+        const nextSec = resolveSecondaryMasalaId(activeIds, currentMasalaIdRef.current, null);
+        secondaryMasalaIdRef.current = nextSec;
+        setSecondaryMasalaId(nextSec);
+      }
+    }
+  }, []);
 
   useEffect(() => {
     const retryFailedEdits = (event: Event) => {
@@ -1860,14 +2019,18 @@ export default function App() {
 
   const handleToggleFavoriteFromDrawer = useCallback(
     (id: string, nextFav: boolean) => {
-      void handleUpdateMasala({ isFavorite: nextFav }, id, { preserveUpdatedAt: true });
+      void handleUpdateMasala({ isFavorite: nextFav }, id, { preserveUpdatedAt: true }).catch((err) => {
+        console.error('Failed to toggle favorite:', err);
+      });
     },
     [handleUpdateMasala]
   );
 
   const handleToggleFinishedFromDrawer = useCallback(
     (id: string, nextFinished: boolean) => {
-      void handleUpdateMasala({ isFinished: nextFinished }, id, { preserveUpdatedAt: true });
+      void handleUpdateMasala({ isFinished: nextFinished }, id, { preserveUpdatedAt: true }).catch((err) => {
+        console.error('Failed to toggle finished:', err);
+      });
     },
     [handleUpdateMasala]
   );
@@ -1967,34 +2130,75 @@ export default function App() {
       order: cur.length + 1,
       createdAt: new Date().toISOString(),
     };
+    const prev = foldersRef.current;
+    const fSeq = (foldersMutationSeqRef.current += 1);
     const updated = [...cur, newFolder];
     foldersRef.current = updated;
     setFolders(updated);
-    await vaultService.saveFolders(updated);
+    try {
+      await vaultService.saveFolders(updated);
+    } catch (err) {
+      if (foldersMutationSeqRef.current === fSeq) {
+        foldersRef.current = prev;
+        setFolders(prev);
+      }
+      console.error('Failed to save folders:', err);
+    }
   }, []);
 
   const handleUpdateFolder = useCallback(async (id: string, patch: Partial<Folder>) => {
-    const updated = foldersRef.current.map((f) => (f.id === id ? { ...f, ...patch } : f));
+    const prev = foldersRef.current;
+    const fSeq = (foldersMutationSeqRef.current += 1);
+    const updated = prev.map((f) => (f.id === id ? { ...f, ...patch } : f));
     foldersRef.current = updated;
     setFolders(updated);
-    await vaultService.saveFolders(updated);
+    try {
+      await vaultService.saveFolders(updated);
+    } catch (err) {
+      if (foldersMutationSeqRef.current === fSeq) {
+        foldersRef.current = prev;
+        setFolders(prev);
+      }
+      console.error('Failed to save folders:', err);
+    }
   }, []);
 
   const handleRenameFolder = useCallback(async (id: string, newName: string) => {
-    const updated = foldersRef.current.map((f) => (f.id === id ? { ...f, name: newName } : f));
+    const prev = foldersRef.current;
+    const fSeq = (foldersMutationSeqRef.current += 1);
+    const updated = prev.map((f) => (f.id === id ? { ...f, name: newName } : f));
     foldersRef.current = updated;
     setFolders(updated);
-    await vaultService.saveFolders(updated);
+    try {
+      await vaultService.saveFolders(updated);
+    } catch (err) {
+      if (foldersMutationSeqRef.current === fSeq) {
+        foldersRef.current = prev;
+        setFolders(prev);
+      }
+      console.error('Failed to save folders:', err);
+    }
   }, []);
 
   const handleReorderFolders = useCallback(async (newFolders: Folder[]) => {
+    const prev = foldersRef.current;
+    const fSeq = (foldersMutationSeqRef.current += 1);
     foldersRef.current = newFolders;
     setFolders(newFolders);
-    await vaultService.saveFolders(newFolders);
+    try {
+      await vaultService.saveFolders(newFolders);
+    } catch (err) {
+      if (foldersMutationSeqRef.current === fSeq) {
+        foldersRef.current = prev;
+        setFolders(prev);
+      }
+      console.error('Failed to save folders:', err);
+    }
   }, []);
 
   const handleDeleteFolder = useCallback(async (id: string) => {
     const curFolders = foldersRef.current;
+    const fSeq = (foldersMutationSeqRef.current += 1);
     const toDeleteIds = new Set<string>([id]);
     let added = true;
     while (added) {
@@ -2010,7 +2214,16 @@ export default function App() {
     const updatedFolders = curFolders.filter((f) => !toDeleteIds.has(f.id));
     foldersRef.current = updatedFolders;
     setFolders(updatedFolders);
-    await vaultService.saveFolders(updatedFolders);
+    try {
+      await vaultService.saveFolders(updatedFolders);
+    } catch (err) {
+      if (foldersMutationSeqRef.current === fSeq) {
+        foldersRef.current = curFolders;
+        setFolders(curFolders);
+      }
+      console.error('Failed to save folders after delete:', err);
+      return;
+    }
 
     masailRef.current = masailRef.current.map((m) => {
       const nextPrimary = m.folderId && toDeleteIds.has(m.folderId) ? null : m.folderId;
@@ -2099,17 +2312,34 @@ export default function App() {
       .then(async () => {
         try {
           await vaultService.saveSettings(nextSettings, { keepalive: true });
-        } catch (err) {
-          console.error('Failed to persist settings to vault disk:', err);
-        } finally {
           if (settingsRef.current === nextSettings) {
             hasPendingSettingsSaveRef.current = false;
           }
+        } catch (err) {
+          // Keep hasPendingSettingsSaveRef = true so unload/next flush retries instead of dropping settings.
+          console.error('Failed to persist settings to vault disk:', err);
         }
       });
 
     settingsSaveQueueRef.current = job;
     return job;
+  }, []);
+
+  // Gate desktop shutdown on pending/failed settings saves so settings changes aren't dropped silently.
+  useEffect(() => {
+    const onFlushSettings = (event: Event) => {
+      const detail = (event as CustomEvent<CloseFlushDetail>).detail;
+      if (!detail) return;
+      detail.promises.push(settingsSaveQueueRef.current);
+      detail.checks.push(() => !hasPendingSettingsSaveRef.current);
+      detail.retries.push(async () => {
+        if (!hasPendingSettingsSaveRef.current) return;
+        await vaultService.saveSettings(settingsRef.current, { keepalive: true });
+        hasPendingSettingsSaveRef.current = false;
+      });
+    };
+    window.addEventListener('jami-flush-before-close', onFlushSettings);
+    return () => window.removeEventListener('jami-flush-before-close', onFlushSettings);
   }, []);
 
   const handleSaveSettings = useCallback(
@@ -2777,6 +3007,7 @@ export default function App() {
                           onPrefetchMasala={handlePrefetchMasala}
                           isSwitchingMasala={isSwitchingMasala}
                           onUpdateMasala={handleUpdateMasala}
+                          onReplaceMasalaFromDisk={handleReplaceMasalaFromDisk}
                           onMentionLinked={handleMentionLinked}
                           onOpenLightbox={(url, alt) => setLightbox({ isOpen: true, imageUrl: url, altText: alt })}
                           onDeleteMasala={handleDeleteMasala}
@@ -2868,6 +3099,7 @@ export default function App() {
                                   onOpenInSplitView={handleOpenInSplitView}
                                   onPrefetchMasala={handlePrefetchMasala}
                                   onUpdateMasala={handleUpdateMasala}
+                                  onReplaceMasalaFromDisk={handleReplaceMasalaFromDisk}
                                   onMentionLinked={handleMentionLinked}
                                   onOpenLightbox={(url, alt) =>
                                     setLightbox({ isOpen: true, imageUrl: url, altText: alt })

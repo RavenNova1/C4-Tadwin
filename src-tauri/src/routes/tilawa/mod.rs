@@ -263,6 +263,7 @@ async fn save_tilawa_data(
     State(state): State<AppState>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     state.with_db(&target, |db| set_kv_in_db(db, "tilawa_data", &body))?;
     Ok(Json(json!({ "success": true })))

@@ -146,7 +146,7 @@ pub fn list_folders(db: &Connection, kind: Option<&str>) -> ApiResult<Vec<Value>
              ORDER BY sort_order ASC, name COLLATE NOCASE ASC",
         )?;
         let rows = stmt.query_map(params![norm_k], hydrate_folder)?;
-        Ok(rows.filter_map(|r| r.ok()).collect())
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     } else {
         let mut stmt = db.prepare(
             "SELECT id, name, kind, parent_id, sort_order, created_at, updated_at
@@ -154,7 +154,7 @@ pub fn list_folders(db: &Connection, kind: Option<&str>) -> ApiResult<Vec<Value>
              ORDER BY kind ASC, sort_order ASC, name COLLATE NOCASE ASC",
         )?;
         let rows = stmt.query_map([], hydrate_folder)?;
-        Ok(rows.filter_map(|r| r.ok()).collect())
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 }
 
@@ -908,8 +908,7 @@ pub fn list_snippets(
     )?;
     let rows: Vec<Value> = stmt
         .query_map([], hydrate_snippet)?
-        .filter_map(|r| r.ok())
-        .collect();
+        .collect::<rusqlite::Result<Vec<_>>>()?;
 
     let lang_lower = language
         .filter(|s| *s != "all" && !s.is_empty())
@@ -1164,8 +1163,7 @@ pub fn export_snapshot(db: &Connection) -> ApiResult<Value> {
                     "updatedAt": updated_at,
                 }))
             })?
-            .filter_map(|r| r.ok())
-            .collect::<Vec<Value>>();
+            .collect::<rusqlite::Result<Vec<Value>>>()?;
         out
     };
 
@@ -1176,8 +1174,7 @@ pub fn export_snapshot(db: &Connection) -> ApiResult<Value> {
         )?;
         let out = stmt
             .query_map([], hydrate_version)?
-            .filter_map(|r| r.ok())
-            .collect::<Vec<Value>>();
+            .collect::<rusqlite::Result<Vec<Value>>>()?;
         out
     };
 
@@ -1190,25 +1187,91 @@ pub fn export_snapshot(db: &Connection) -> ApiResult<Value> {
     }))
 }
 
+pub fn validate_snapshot_payload(payload: &Value) -> ApiResult<()> {
+    let Some(obj) = payload.as_object() else {
+        return Err(AppError::bad_request("بيانات VibeVault غير صالحة (يجب أن تكون كائناً)"));
+    };
+    for (key, req_fields) in [
+        ("folders", &["id", "name"][..]),
+        ("files", &["id", "name"][..]),
+        ("versions", &["id", "fileId"][..]),
+        ("snippets", &["id", "title"][..]),
+    ] {
+        let Some(val) = obj.get(key) else { continue };
+        if val.is_null() {
+            continue;
+        }
+        let Some(arr) = val.as_array() else {
+            return Err(AppError::bad_request(format!(
+                "حقل VibeVault.{key} غير صالح (يجب أن يكون مصفوفة)"
+            )));
+        };
+        for (idx, item) in arr.iter().enumerate() {
+            let Some(item_obj) = item.as_object() else {
+                return Err(AppError::bad_request(format!(
+                    "العنصر رقم {} في VibeVault.{key} غير صالح",
+                    idx + 1
+                )));
+            };
+            for field in req_fields {
+                if !item_obj
+                    .get(*field)
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| !s.trim().is_empty())
+                {
+                    return Err(AppError::bad_request(format!(
+                        "الحقل {field} مفقود أو غير صالح في العنصر رقم {} من VibeVault.{key}",
+                        idx + 1
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn import_snapshot_in_open_db(
     db: &Connection,
     payload: &Value,
     replace: bool,
 ) -> ApiResult<Value> {
-    if replace {
-        db.execute_batch(
-            "DELETE FROM vibevault_file_versions;
-             DELETE FROM vibevault_files;
-             DELETE FROM vibevault_snippets;
-             DELETE FROM vibevault_folders;",
-        )?;
-    }
-
+    validate_snapshot_payload(payload)?;
     let now = now_iso();
     let folders = payload.get("folders").and_then(|v| v.as_array());
     let files = payload.get("files").and_then(|v| v.as_array());
     let versions = payload.get("versions").and_then(|v| v.as_array());
     let snippets = payload.get("snippets").and_then(|v| v.as_array());
+
+    // Missing and null sections preserve local data. Only an explicit array replaces it.
+    if replace {
+        if let Some(rows) = files {
+            if versions.is_some() {
+                db.execute("DELETE FROM vibevault_file_versions", [])?;
+                db.execute("DELETE FROM vibevault_files", [])?;
+            } else {
+                // Deleting a parent would cascade into history omitted from the backup.
+                let incoming: HashSet<_> = rows.iter().filter_map(|r| r["id"].as_str()).collect();
+                let mut stmt = db.prepare("SELECT DISTINCT file_id FROM vibevault_file_versions")?;
+                for id in stmt.query_map([], |r| r.get::<_, String>(0))? {
+                    if !incoming.contains(id?.as_str()) {
+                        return Err(AppError::bad_request(
+                            "لا يمكن استبدال الملفات دون إصداراتها لأن ذلك سيحذف إصدارات محفوظة",
+                        ));
+                    }
+                }
+                db.execute("DELETE FROM vibevault_files WHERE id NOT IN
+                            (SELECT file_id FROM vibevault_file_versions)", [])?;
+            }
+        } else if versions.is_some() {
+            db.execute("DELETE FROM vibevault_file_versions", [])?;
+        }
+        if snippets.is_some() {
+            db.execute("DELETE FROM vibevault_snippets", [])?;
+        }
+        if folders.is_some() {
+            db.execute("DELETE FROM vibevault_folders", [])?;
+        }
+    }
 
     let mut folders_saved = 0;
     if let Some(arr) = folders {
@@ -1229,7 +1292,20 @@ pub fn import_snapshot_in_open_db(
             let parent_id = f.get("parentId").and_then(|v| v.as_str());
             let sort_order = f.get("sortOrder").and_then(|v| v.as_i64()).unwrap_or(0);
             let ca = f.get("createdAt").and_then(|v| v.as_str()).unwrap_or(&now);
-            let ua = f.get("updatedAt").and_then(|v| v.as_str()).unwrap_or(&now);
+            let ua_raw = f.get("updatedAt").and_then(|v| v.as_str()).unwrap_or("");
+            if !replace {
+                let ex_ua: Option<String> = db
+                    .query_row("SELECT updated_at FROM vibevault_folders WHERE id = ?1", params![id], |r| r.get(0))
+                    .optional()?;
+                if ex_ua.as_deref().is_some_and(|e| {
+                    !e.is_empty()
+                        && (ua_raw.is_empty()
+                            || crate::db::connection::compare_timestamps(e, ua_raw).is_gt())
+                }) {
+                    continue;
+                }
+            }
+            let ua = if ua_raw.is_empty() { &now } else { ua_raw };
             stmt.execute(params![id, safe_name, kind, parent_id, sort_order, ca, ua])?;
             folders_saved += 1;
         }
@@ -1239,9 +1315,13 @@ pub fn import_snapshot_in_open_db(
     let mut files_saved = 0;
     if let Some(arr) = files {
         let mut stmt = db.prepare(
-            "INSERT OR REPLACE INTO vibevault_files
+            "INSERT INTO vibevault_files
                (id, name, language, folder_id, is_pinned, is_archived, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(id) DO UPDATE SET name=excluded.name, language=excluded.language,
+               folder_id=excluded.folder_id, is_pinned=excluded.is_pinned,
+               is_archived=excluded.is_archived, created_at=excluded.created_at,
+               updated_at=excluded.updated_at",
         )?;
         for file in arr {
             let Some(fid) = file.get("id").and_then(|v| v.as_str()) else { continue };
@@ -1252,7 +1332,21 @@ pub fn import_snapshot_in_open_db(
             let is_pinned = if file.get("isPinned").and_then(|v| v.as_bool()) == Some(true) { 1 } else { 0 };
             let is_archived = if file.get("isArchived").and_then(|v| v.as_bool()) == Some(true) { 1 } else { 0 };
             let ca = file.get("createdAt").and_then(|v| v.as_str()).unwrap_or(&now);
-            let ua = file.get("updatedAt").and_then(|v| v.as_str()).unwrap_or(&now);
+            let ua_raw = file.get("updatedAt").and_then(|v| v.as_str()).unwrap_or("");
+            if !replace {
+                let ex_ua: Option<String> = db
+                    .query_row("SELECT updated_at FROM vibevault_files WHERE id = ?1", params![fid], |r| r.get(0))
+                    .optional()?;
+                if ex_ua.as_deref().is_some_and(|e| {
+                    !e.is_empty()
+                        && (ua_raw.is_empty()
+                            || crate::db::connection::compare_timestamps(e, ua_raw).is_gt())
+                }) {
+                    valid_file_ids.insert(fid.to_string());
+                    continue;
+                }
+            }
+            let ua = if ua_raw.is_empty() { &now } else { ua_raw };
             stmt.execute(params![fid, safe_name, lang, folder_id, is_pinned, is_archived, ca, ua])?;
             valid_file_ids.insert(fid.to_string());
             files_saved += 1;
@@ -1261,11 +1355,16 @@ pub fn import_snapshot_in_open_db(
 
     let mut versions_saved = 0;
     if let Some(arr) = versions {
-        let mut stmt = db.prepare(
+        let ver_sql = if replace {
             "INSERT OR REPLACE INTO vibevault_file_versions
                (id, file_id, version_number, content, note, model, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        )?;
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"
+        } else {
+            "INSERT OR IGNORE INTO vibevault_file_versions
+               (id, file_id, version_number, content, note, model, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"
+        };
+        let mut stmt = db.prepare(ver_sql)?;
         for v in arr {
             let Some(vid) = v.get("id").and_then(|x| x.as_str()) else { continue };
             let Some(fid) = v.get("fileId").and_then(|x| x.as_str()) else { continue };
@@ -1274,6 +1373,9 @@ pub fn import_snapshot_in_open_db(
                     .query_row("SELECT id FROM vibevault_files WHERE id = ?1", params![fid], |r| r.get(0))
                     .optional()?;
                 if exists.is_none() {
+                    if replace {
+                        return Err(AppError::bad_request("إصدار مرتبط بملف غير موجود"));
+                    }
                     continue;
                 }
             }
@@ -1312,7 +1414,20 @@ pub fn import_snapshot_in_open_db(
             let is_pinned = if s.get("isPinned").and_then(|x| x.as_bool()) == Some(true) { 1 } else { 0 };
             let is_archived = if s.get("isArchived").and_then(|x| x.as_bool()) == Some(true) { 1 } else { 0 };
             let ca = s.get("createdAt").and_then(|x| x.as_str()).unwrap_or(&now);
-            let ua = s.get("updatedAt").and_then(|x| x.as_str()).unwrap_or(&now);
+            let ua_raw = s.get("updatedAt").and_then(|x| x.as_str()).unwrap_or("");
+            if !replace {
+                let ex_ua: Option<String> = db
+                    .query_row("SELECT updated_at FROM vibevault_snippets WHERE id = ?1", params![sid], |r| r.get(0))
+                    .optional()?;
+                if ex_ua.as_deref().is_some_and(|e| {
+                    !e.is_empty()
+                        && (ua_raw.is_empty()
+                            || crate::db::connection::compare_timestamps(e, ua_raw).is_gt())
+                }) {
+                    continue;
+                }
+            }
+            let ua = if ua_raw.is_empty() { &now } else { ua_raw };
             stmt.execute(params![
                 sid, safe_title, lang, c_code, c_tags, c_note, folder_id, is_pinned, is_archived, ca, ua
             ])?;

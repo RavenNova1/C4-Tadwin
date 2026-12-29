@@ -1,7 +1,6 @@
 use crate::db::connection::ensure_vault_subdirs;
 use crate::db::quran::{get_tadabbur_in_db, list_summaries_in_db, normalize_surah_number, save_tadabbur_in_db};
 use crate::error::{ApiResult, AppError};
-use crate::media::extract_base64_images_from_doc;
 use crate::state::{now_iso, AppState};
 use axum::{
     body::Body,
@@ -256,6 +255,7 @@ async fn save_tadabbur(
     AxumPath(surah): AxumPath<i64>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let num = normalize_surah_number(surah)?;
     let vp = state.get_vault_path();
     let target = ensure_vault_subdirs(&vp)?;
@@ -264,15 +264,29 @@ async fn save_tadabbur(
     let surah_name = body.get("surahName").and_then(|v| v.as_str());
     let plain_text = body.get("plainText").and_then(|v| v.as_str());
     let mut clean_content = body.get("content").cloned();
+    let mut created_files = Vec::new();
     if let Some(ref mut c) = clean_content {
         if c.is_object() {
-            extract_base64_images_from_doc(c, &target.join("Attachments"));
+            crate::media::extract_base64_images_from_doc_tracked(
+                c,
+                &target.join("Attachments"),
+                &mut created_files,
+            );
         }
     }
 
-    let saved = state.with_db(&target, |db| {
+    let save_res = state.with_db(&target, |db| {
         save_tadabbur_in_db(db, num, surah_name, clean_content.as_ref(), plain_text)
-    })?;
+    });
+    let saved = match save_res {
+        Ok(s) => s,
+        Err(e) => {
+            for p in created_files {
+                let _ = std::fs::remove_file(p);
+            }
+            return Err(e);
+        }
+    };
     Ok(Json(json!({ "success": true, "item": saved })))
 }
 

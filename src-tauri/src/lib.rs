@@ -109,6 +109,18 @@ async fn track_activity_middleware(
     next: Next,
 ) -> Response {
     let path = req.uri().path();
+    if state.shutting_down.load(Ordering::SeqCst)
+        && path.starts_with("/api/")
+        && path != "/api/window/flush-ack"
+        && path != "/api/health"
+        && path != "/api/window/close"
+    {
+        return Response::builder()
+            .status(StatusCode::SERVICE_UNAVAILABLE)
+            .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
+            .body(Body::from(r#"{"success":false,"error":"Application is shutting down"}"#))
+            .unwrap();
+    }
     if path.starts_with("/api/") && path != "/api/health" {
         state.record_activity();
     }
@@ -292,15 +304,36 @@ async fn api_window_flush_ack(
     State(state): State<AppState>,
     body_opt: Option<Json<serde_json::Value>>,
 ) -> Json<serde_json::Value> {
+    let token_opt = body_opt
+        .as_ref()
+        .and_then(|b| b.0.get("token"))
+        .and_then(|v| v.as_u64());
+    // Fail closed: require an explicit boolean `ok` field.
     let ok = body_opt
         .as_ref()
         .and_then(|b| b.0.get("ok"))
         .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-    state.close_flush_failed.store(!ok, Ordering::SeqCst);
-    state.close_flush_acked.store(true, Ordering::SeqCst);
+        .unwrap_or(false);
+
+    // Atomically validate token and commit ack state under a single mutex (eliminates TOCTOU).
+    let committed = {
+        let Ok(mut guard) = state.close_flush_state.lock() else {
+            return Json(serde_json::json!({ "ok": false, "stale": true }));
+        };
+        let cur_gen = guard.0;
+        match token_opt {
+            Some(tok) if cur_gen > 0 && tok == cur_gen => {
+                guard.1 = Some((cur_gen, ok));
+                Some(cur_gen)
+            }
+            _ => None,
+        }
+    };
+    let Some(tok) = committed else {
+        return Json(serde_json::json!({ "ok": false, "stale": true }));
+    };
     state.close_flush_notify.notify_waiters();
-    Json(serde_json::json!({ "ok": ok }))
+    Json(serde_json::json!({ "ok": ok, "token": tok }))
 }
 
 pub fn build_axum_router(state: AppState) -> Router {
@@ -369,12 +402,17 @@ fn start_runtime_services(
         let router = build_axum_router(state.clone());
 
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let (done_tx, done_rx) = tokio::sync::watch::channel(false);
+        if let Ok(mut slot) = state.server_done_rx.lock() {
+            *slot = Some(done_rx);
+        }
         tokio::spawn(async move {
             let _ = axum::serve(listener, router)
                 .with_graceful_shutdown(async {
                     let _ = rx.await;
                 })
                 .await;
+            let _ = done_tx.send(true);
         });
 
         // Background 120s idle SQLite & working-set trimmer (parks at 0 wakeups/hr once trimmed)
@@ -410,9 +448,11 @@ fn start_runtime_services(
             loop {
                 interval.tick().await;
                 let s_clone = bak_state.clone();
+                let _lock = s_clone.settings_write_lock.lock().await;
+                let s_work = s_clone.clone();
                 let _ = tokio::task::spawn_blocking(move || {
-                    let vp = s_clone.get_vault_path();
-                    let _ = ensure_daily_auto_backup(&s_clone, &vp, false);
+                    let vp = s_work.get_vault_path();
+                    let _ = ensure_daily_auto_backup(&s_work, &vp, false);
                 })
                 .await;
             }
@@ -427,6 +467,7 @@ fn create_main_window(
     port: u16,
     state: AppState,
     hibernate_gen: Arc<AtomicU64>,
+    shutdown_holder: Arc<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
 ) -> tauri::Result<()> {
     let url_str = format!("http://127.0.0.1:{port}/");
     let parsed_url =
@@ -494,32 +535,89 @@ fn create_main_window(
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
             if !closing_started.swap(true, Ordering::SeqCst) {
-                hstate.close_flush_acked.store(false, Ordering::SeqCst);
-                hstate.close_flush_failed.store(false, Ordering::SeqCst);
-                let _ = win_clone.eval(
-                    "window.__jamiHostDispatch && window.__jamiHostDispatch('flush-before-close')",
+                let gen = {
+                    let mut guard = hstate.close_flush_state.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.0 = guard.0.saturating_add(1);
+                    guard.1 = None;
+                    guard.0
+                };
+                let script = format!(
+                    "window.__jamiHostDispatch && window.__jamiHostDispatch('flush-before-close', {{ gen: {gen} }})"
                 );
+                let _ = win_clone.eval(&script);
                 let hstate_close = hstate.clone();
                 let win_close = win_clone.clone();
                 let closing_flag = closing_started.clone();
+                let shutdown_close = shutdown_holder.clone();
                 tauri::async_runtime::spawn(async move {
-                    let notified = hstate_close.close_flush_notify.notified();
-                    tokio::pin!(notified);
+                    let deadline = tokio::time::Instant::now() + Duration::from_millis(10_000);
                     let mut timed_out = false;
-                    if !hstate_close.close_flush_acked.load(Ordering::SeqCst) {
-                        tokio::select! {
-                            _ = &mut notified => {}
-                            _ = tokio::time::sleep(Duration::from_millis(10_000)) => {
-                                timed_out = true;
+                    let ack_outcome = loop {
+                        let notified = hstate_close.close_flush_notify.notified();
+                        tokio::pin!(notified);
+                        // Register waiter BEFORE checking atomic/mutex state to prevent lost wakeups.
+                        notified.as_mut().enable();
+                        {
+                            let guard = hstate_close.close_flush_state.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Some((tok, ok)) = guard.1 {
+                                if tok == gen {
+                                    break Some(ok);
+                                }
                             }
                         }
-                    }
-                    let acked = hstate_close.close_flush_acked.load(Ordering::SeqCst);
-                    let failed = hstate_close.close_flush_failed.load(Ordering::SeqCst);
-                    if acked && !failed && !timed_out {
-                        hstate_close.close_all_dbs();
+                        if tokio::time::Instant::now() >= deadline {
+                            timed_out = true;
+                            break None;
+                        }
+                        tokio::select! {
+                            _ = &mut notified => {}
+                            _ = tokio::time::sleep_until(deadline) => {
+                                let guard = hstate_close.close_flush_state.lock().unwrap_or_else(|e| e.into_inner());
+                                if let Some((tok, ok)) = guard.1 {
+                                    if tok == gen {
+                                        break Some(ok);
+                                    }
+                                }
+                                timed_out = true;
+                                break None;
+                            }
+                        }
+                    };
+                    if ack_outcome == Some(true) && !timed_out {
+                        // Stop accepting new mutating HTTP requests and drain Axum BEFORE closing DBs.
+                        hstate_close.shutting_down.store(true, Ordering::SeqCst);
+                        if let Ok(mut slot) = shutdown_close.lock() {
+                            if let Some(tx) = slot.take() {
+                                let _ = tx.send(());
+                            }
+                        }
+                        let rx_opt = hstate_close.server_done_rx.lock().ok().and_then(|g| g.clone());
+                        let mut drain_timed_out = false;
+                        if let Some(mut done_rx) = rx_opt {
+                            if !*done_rx.borrow() {
+                                if tokio::time::timeout(
+                                    Duration::from_secs(10),
+                                    done_rx.changed(),
+                                )
+                                .await
+                                .is_err()
+                                {
+                                    drain_timed_out = true;
+                                    eprintln!("[AlJami] warning: server drain timed out during close; keeping DB open for final RunEvent::Exit wait");
+                                }
+                            }
+                        }
+                        if !drain_timed_out {
+                            hstate_close.close_all_dbs();
+                        }
                         win_close.app_handle().exit(0);
                     } else {
+                        // Advance generation atomically so a late ack from this failed attempt can never satisfy a future close.
+                        {
+                            let mut guard = hstate_close.close_flush_state.lock().unwrap_or_else(|e| e.into_inner());
+                            guard.0 = guard.0.saturating_add(1);
+                            guard.1 = None;
+                        }
                         closing_flag.store(false, Ordering::SeqCst);
                         let _ = win_close.eval(
                             "window.__jamiHostDispatch && window.__jamiHostDispatch('flush-failed')",
@@ -529,7 +627,14 @@ fn create_main_window(
             }
         }
         WindowEvent::Destroyed => {
-            hstate.close_all_dbs();
+            // Signal graceful server shutdown here; defer close_all_dbs() to RunEvent::Exit
+            // so in-flight Axum handlers get a chance to finish draining first.
+            hstate.shutting_down.store(true, Ordering::SeqCst);
+            if let Ok(mut slot) = shutdown_holder.lock() {
+                if let Some(tx) = slot.take() {
+                    let _ = tx.send(());
+                }
+            }
             win_clone.app_handle().exit(0);
         }
         _ => {}
@@ -575,6 +680,8 @@ pub fn run() {
     let shutdown_holder: Arc<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>> =
         Arc::new(std::sync::Mutex::new(None));
     let shutdown_for_setup = shutdown_holder.clone();
+    let shutdown_for_si = shutdown_holder.clone();
+    let shutdown_for_window = shutdown_holder.clone();
     let shutdown_for_exit = shutdown_holder;
 
     let app_state_for_exit = state.clone();
@@ -591,7 +698,13 @@ pub fn run() {
                 let _ = win.set_focus();
             } else {
                 let p = port_for_si.load(Ordering::Relaxed);
-                let _ = create_main_window(app, p, app_state_for_si.clone(), hgen_for_si.clone());
+                let _ = create_main_window(
+                    app,
+                    p,
+                    app_state_for_si.clone(),
+                    hgen_for_si.clone(),
+                    shutdown_for_si.clone(),
+                );
             }
         }))
         .manage(state)
@@ -611,7 +724,13 @@ pub fn run() {
                 *slot = Some(shutdown_tx);
             }
 
-            create_main_window(app.handle(), port, app_state_for_setup, hgen_for_setup)?;
+            create_main_window(
+                app.handle(),
+                port,
+                app_state_for_setup,
+                hgen_for_setup,
+                shutdown_for_window,
+            )?;
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -619,7 +738,7 @@ pub fn run() {
 
     app.run(move |_app_handle, event| {
         if let RunEvent::Exit = event {
-            app_state_for_exit.close_all_dbs();
+            app_state_for_exit.shutting_down.store(true, Ordering::SeqCst);
             if let Ok(mut slot) = shutdown_for_exit.lock() {
                 if let Some(tx) = slot.take() {
                     let _ = tx.send(());
@@ -627,9 +746,70 @@ pub fn run() {
             }
             if let Ok(mut rt_slot) = rt_for_exit.lock() {
                 if let Some(rt) = rt_slot.take() {
+                    let rx_opt = app_state_for_exit.server_done_rx.lock().ok().and_then(|g| g.clone());
+                    if let Some(mut done_rx) = rx_opt {
+                        let drained = rt.block_on(async move {
+                            if *done_rx.borrow() {
+                                return true;
+                            }
+                            tokio::time::timeout(
+                                Duration::from_secs(10),
+                                done_rx.changed(),
+                            )
+                            .await
+                            .is_ok()
+                        });
+                        if !drained {
+                            eprintln!("[AlJami] warning: server drain timed out during RunEvent::Exit before closing DB handles");
+                        }
+                    }
+                    app_state_for_exit.close_all_dbs();
                     rt.shutdown_timeout(Duration::from_millis(300));
+                } else {
+                    app_state_for_exit.close_all_dbs();
                 }
+            } else {
+                app_state_for_exit.close_all_dbs();
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::api_window_flush_ack;
+    use crate::state::AppState;
+    use axum::{extract::State, Json};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn flush_ack_rejects_stale_or_missing_tokens_and_fails_closed() {
+        let tmp = std::env::temp_dir().join(format!("aljami_ack_test_{}", crate::state::now_millis()));
+        let state = AppState::new(tmp);
+        {
+            let mut g = state.close_flush_state.lock().unwrap();
+            *g = (2, None);
+        }
+
+        // Stale token from attempt #1 must not authorize attempt #2
+        let res = api_window_flush_ack(State(state.clone()), Some(Json(json!({ "ok": true, "token": 1 })))).await;
+        assert_eq!(res.0["stale"], true);
+        assert_eq!(state.close_flush_state.lock().unwrap().1, None);
+
+        // Missing token must be rejected
+        let res = api_window_flush_ack(State(state.clone()), Some(Json(json!({ "ok": true })))).await;
+        assert_eq!(res.0["stale"], true);
+        assert_eq!(state.close_flush_state.lock().unwrap().1, None);
+
+        // Matching token with non-boolean/missing `ok` must fail closed (`ok: false`)
+        let res = api_window_flush_ack(State(state.clone()), Some(Json(json!({ "token": 2 })))).await;
+        assert_eq!(res.0["ok"], false);
+        assert_eq!(state.close_flush_state.lock().unwrap().1, Some((2, false)));
+
+        // Advancing gen rejects a previously valid token atomically (no TOCTOU).
+        state.close_flush_state.lock().unwrap().0 = 3;
+        let res = api_window_flush_ack(State(state.clone()), Some(Json(json!({ "ok": true, "token": 2 })))).await;
+        assert_eq!(res.0["stale"], true);
+        assert_eq!(state.close_flush_state.lock().unwrap().1, Some((2, false)));
+    }
 }

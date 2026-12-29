@@ -32,6 +32,23 @@ import { isElectron } from './hostBridge';
 
 export { isElectron };
 
+async function safeReadJson<T = any>(res: Response): Promise<T | null> {
+  try {
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('تعذر قراءة ملف الأرشيف'));
+    reader.readAsDataURL(file);
+  });
+}
+
 export const vaultService = {
   async getStatus(): Promise<VaultStatusResponse> {
     const res = await fetch(API_ENDPOINTS.vault.status);
@@ -111,9 +128,9 @@ export const vaultService = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(folders),
     });
-    const data = await res.json().catch(() => null);
-    if (!res.ok || !data) {
-      return { success: false } as unknown as SaveFoldersResponse;
+    const data = await safeReadJson<any>(res);
+    if (!res.ok || !data || data.success !== true) {
+      throw new Error(data?.error || `فشل حفظ المجلدات (HTTP ${res.status})`);
     }
     return data as SaveFoldersResponse;
   },
@@ -141,9 +158,9 @@ export const vaultService = {
       body: JSON.stringify(settings),
       keepalive: options?.keepalive ?? true,
     });
-    const data = await res.json().catch(() => null);
-    if (!res.ok || !data) {
-      return { success: false } as unknown as SaveSettingsResponse;
+    const data = await safeReadJson<any>(res);
+    if (!res.ok || !data || data.success !== true) {
+      throw new Error(data?.error || `فشل حفظ الإعدادات (HTTP ${res.status})`);
     }
     return data as SaveSettingsResponse;
   },
@@ -179,7 +196,11 @@ export const vaultService = {
         filename: optimized.filename,
       }),
     });
-    return (await res.json()) as UploadImageResponse;
+    const data = await safeReadJson<any>(res);
+    if (!res.ok || !data) {
+      return { success: false, error: data?.error || `HTTP ${res.status}` } as unknown as UploadImageResponse;
+    }
+    return data as UploadImageResponse;
   },
 
   async uploadMediaFile(
@@ -289,13 +310,17 @@ export const vaultService = {
 
   async auditAttachments(): Promise<AttachmentsAuditResponse> {
     const res = await fetch(API_ENDPOINTS.vault.attachmentsAudit, { cache: 'no-store' });
-    return (await res.json()) as AttachmentsAuditResponse;
+    const data = await safeReadJson<any>(res);
+    if (!res.ok || !data) {
+      throw new Error(data?.error || `تعذر فحص المرفقات (HTTP ${res.status})`);
+    }
+    return data as AttachmentsAuditResponse;
   },
 
   async listImageAttachments(): Promise<AttachmentImageItem[]> {
     const res = await fetch(API_ENDPOINTS.vault.attachmentsImages, { cache: 'no-store' });
     if (!res.ok) return [];
-    const data = await res.json();
+    const data = await safeReadJson<any>(res);
     return Array.isArray(data?.images) ? (data.images as AttachmentImageItem[]) : [];
   },
 
@@ -308,14 +333,22 @@ export const vaultService = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ oldFilename, base64Data }),
     });
-    return (await res.json()) as ReplaceOptimizedAttachmentResponse;
+    const data = await safeReadJson<any>(res);
+    if (!res.ok || !data) {
+      return { success: false, error: data?.error || `HTTP ${res.status}` } as unknown as ReplaceOptimizedAttachmentResponse;
+    }
+    return data as ReplaceOptimizedAttachmentResponse;
   },
 
   async deleteAttachment(filename: string): Promise<DeleteAttachmentResponse> {
     const res = await fetch(API_ENDPOINTS.vault.deleteAttachment(filename), {
       method: 'DELETE',
     });
-    return (await res.json()) as DeleteAttachmentResponse;
+    const data = await safeReadJson<any>(res);
+    if (!res.ok || !data) {
+      return { success: false, error: data?.error || `HTTP ${res.status}` } as unknown as DeleteAttachmentResponse;
+    }
+    return data as DeleteAttachmentResponse;
   },
 
   async deleteAuditItem(
@@ -327,26 +360,42 @@ export const vaultService = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ source, relativePath }),
     });
-    return (await res.json()) as DeleteAttachmentResponse;
+    const data = await safeReadJson<any>(res);
+    if (!res.ok || !data) {
+      return { success: false, error: data?.error || `HTTP ${res.status}` } as unknown as DeleteAttachmentResponse;
+    }
+    return data as DeleteAttachmentResponse;
   },
 
   async getDbStats(): Promise<DbCompressionStatsResponse> {
     const res = await fetch(API_ENDPOINTS.vault.dbStats, { cache: 'no-store' });
-    return (await res.json()) as DbCompressionStatsResponse;
+    const data = await safeReadJson<any>(res);
+    if (!res.ok || !data) {
+      throw new Error(data?.error || `تعذر قراءة إحصائيات القاعدة (HTTP ${res.status})`);
+    }
+    return data as DbCompressionStatsResponse;
   },
 
   async optimizeDb(): Promise<OptimizeDbResponse> {
     const res = await fetch(API_ENDPOINTS.vault.optimizeDb, {
       method: 'POST',
     });
-    return (await res.json()) as OptimizeDbResponse;
+    const data = await safeReadJson<any>(res);
+    if (!res.ok || !data) {
+      return { success: false, error: data?.error || `HTTP ${res.status}` } as unknown as OptimizeDbResponse;
+    }
+    return data as OptimizeDbResponse;
   },
 
   async createBackup(): Promise<CreateVaultBackupResponse> {
     const res = await fetch(API_ENDPOINTS.vault.backup, {
       method: 'POST',
     });
-    return (await res.json()) as CreateVaultBackupResponse;
+    const data = await safeReadJson<any>(res);
+    if (!res.ok || !data) {
+      return { success: false, error: data?.error || `HTTP ${res.status}` } as unknown as CreateVaultBackupResponse;
+    }
+    return data as CreateVaultBackupResponse;
   },
 
   async createMasalaBackup(
@@ -360,9 +409,9 @@ export const vaultService = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ reason, ...(label ? { label } : {}), ...(pinned ? { pinned: true } : {}) }),
     });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data?.error || 'فشل إنشاء النسخة الاحتياطية على القرص');
+    const data = await safeReadJson<any>(res);
+    if (!res.ok || !data || data.success !== true) {
+      throw new Error(data?.error || `فشل إنشاء النسخة الاحتياطية على القرص (HTTP ${res.status})`);
     }
     return data as CreateMasalaBackupResponse;
   },
@@ -370,14 +419,14 @@ export const vaultService = {
   async listMasalaBackups(masalaId: string): Promise<MasalaBackupSummary[]> {
     const res = await fetch(API_ENDPOINTS.vault.listMasalaBackups(masalaId), { cache: 'no-store' });
     if (!res.ok) return [];
-    const data = await res.json();
+    const data = await safeReadJson<any>(res);
     return Array.isArray(data?.backups) ? (data.backups as MasalaBackupSummary[]) : [];
   },
 
   async listAllVaultSnapshots(): Promise<MasalaBackupSummary[]> {
     const res = await fetch(API_ENDPOINTS.vault.allSnapshots, { cache: 'no-store' });
     if (!res.ok) return [];
-    const data = await res.json();
+    const data = await safeReadJson<any>(res);
     return Array.isArray(data?.snapshots) ? (data.snapshots as MasalaBackupSummary[]) : [];
   },
 
@@ -388,7 +437,7 @@ export const vaultService = {
     const res = await fetch(API_ENDPOINTS.vault.masalaBackupDetail(masalaId, backupFilename), {
       cache: 'no-store',
     });
-    const data = await res.json();
+    const data = await safeReadJson<any>(res);
     if (!res.ok || !data?.masala) {
       throw new Error(data?.error || 'تعذّر تحميل تفاصيل اللقطة');
     }
@@ -427,7 +476,7 @@ export const vaultService = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ backupFilename }),
     });
-    const data = await res.json();
+    const data = await safeReadJson<any>(res);
     if (!res.ok || !data?.masala) {
       throw new Error(data?.error || 'فشل استعادة النسخة الاحتياطية');
     }
@@ -437,7 +486,7 @@ export const vaultService = {
   async getBacklinks(masalaId: string): Promise<BacklinksComputationResult | null> {
     const res = await fetch(API_ENDPOINTS.vault.backlinks(masalaId));
     if (!res.ok) return null;
-    return (await res.json()) as BacklinksComputationResult;
+    return await safeReadJson<BacklinksComputationResult>(res);
   },
 
   async linkUnlinkedMention(
@@ -449,8 +498,8 @@ export const vaultService = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sourceMasalaId }),
     });
-    const data = await res.json();
-    if (!res.ok) {
+    const data = await safeReadJson<any>(res);
+    if (!res.ok || !data) {
       return { success: false, changed: false, error: data?.error || 'فشل تحويل الإشارة إلى رابط' };
     }
     return data as LinkMentionResponse;
@@ -459,14 +508,14 @@ export const vaultService = {
   async listAutoBackups(): Promise<AutoBackupItem[]> {
     const res = await fetch(API_ENDPOINTS.vault.autoBackups);
     if (!res.ok) return [];
-    const data = await res.json();
+    const data = await safeReadJson<any>(res);
     return Array.isArray(data?.backups) ? (data.backups as AutoBackupItem[]) : [];
   },
 
   async runAutoBackupNow(): Promise<RunAutoBackupResponse> {
     const res = await fetch(API_ENDPOINTS.vault.runAutoBackup, { method: 'POST' });
-    const data = await res.json();
-    if (!res.ok) {
+    const data = await safeReadJson<any>(res);
+    if (!res.ok || !data) {
       return { success: false, error: data?.error || 'فشل إنشاء النسخة الاحتياطية التلقائية' };
     }
     return data as RunAutoBackupResponse;
@@ -478,8 +527,8 @@ export const vaultService = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ filename }),
     });
-    const data = await res.json();
-    if (!res.ok) {
+    const data = await safeReadJson<any>(res);
+    if (!res.ok || !data) {
       return { success: false, error: data?.error || 'فشل استعادة النسخة الاحتياطية التلقائية' };
     }
     return data as RestoreAutoBackupResponse;
@@ -491,7 +540,11 @@ export const vaultService = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ subPath }),
     });
-    return (await res.json()) as OpenFolderResponse;
+    const data = await safeReadJson<any>(res);
+    if (!res.ok || !data) {
+      return { success: false, error: data?.error || `HTTP ${res.status}` } as unknown as OpenFolderResponse;
+    }
+    return data as OpenFolderResponse;
   },
 
   async importBackup(data: unknown, mode: 'merge' | 'replace' = 'merge'): Promise<ImportVaultResponse> {
@@ -500,7 +553,14 @@ export const vaultService = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ data, mode }),
     });
-    return (await res.json()) as ImportVaultResponse;
+    const parsed = await safeReadJson<any>(res);
+    if (!res.ok || !parsed || parsed.success !== true) {
+      return {
+        success: false,
+        error: parsed?.error || `فشل الاستيراد (HTTP ${res.status})`,
+      } as ImportVaultResponse;
+    }
+    return parsed as ImportVaultResponse;
   },
 
   async importZipBackup(
@@ -512,8 +572,8 @@ export const vaultService = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ base64Data, mode }),
     });
-    const data = await res.json().catch(() => null);
-    if (!res.ok || !data) {
+    const data = await safeReadJson<any>(res);
+    if (!res.ok || !data || data.success !== true) {
       return { success: false, error: data?.error || `HTTP ${res.status}` } as ImportVaultResponse;
     }
     return data as ImportVaultResponse;
@@ -528,8 +588,25 @@ export const vaultService = {
       headers: { 'Content-Type': 'application/octet-stream' },
       body: file,
     });
-    const data = await res.json().catch(() => null);
-    if (!res.ok || !data) {
+    // Express/web server exposes only base64 /api/vault/import-zip; fall back cleanly on route-level 404.
+    if (res.status === 404) {
+      const errBody = await safeReadJson<any>(res.clone());
+      const isRouteMissing =
+        !errBody ||
+        typeof errBody.error === 'string' && /not found|endpoint/i.test(errBody.error);
+      if (isRouteMissing) {
+        if (file.name.toLowerCase().endsWith('.zst')) {
+          return {
+            success: false,
+            error: 'فك ضغط ملفات .zst مدعوم في تطبيق سطح المكتب فقط — يرجى استيراد ملف .zip أو .db أو .json في وضع المتصفح.',
+          } as ImportVaultResponse;
+        }
+        const b64 = await fileToBase64(file);
+        return this.importZipBackup(b64, mode);
+      }
+    }
+    const data = await safeReadJson<any>(res);
+    if (!res.ok || !data || data.success !== true) {
       return { success: false, error: data?.error || `HTTP ${res.status}` } as ImportVaultResponse;
     }
     return data as ImportVaultResponse;

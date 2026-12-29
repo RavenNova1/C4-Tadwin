@@ -135,6 +135,7 @@ async fn get_config(State(state): State<AppState>) -> ApiResult<Json<Value>> {
 }
 
 async fn save_config(State(state): State<AppState>, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     state.with_db(&target, |db| set_kv_in_db(db, "vibevault_config", &body))?;
     Ok(Json(json!({ "success": true })))
@@ -158,6 +159,7 @@ async fn post_folder(
     State(state): State<AppState>,
     Json(body): Json<Value>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
+    let _guard = state.settings_write_lock.lock().await;
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     let folder = state.with_db(&target, |db| {
         create_folder(
@@ -175,6 +177,7 @@ async fn patch_folder(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     let parent_upd = if body.get("parentId").is_some() {
         Some(body.get("parentId").and_then(|v| v.as_str()))
@@ -191,6 +194,7 @@ async fn remove_folder(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     let deleted_ids = state.with_db(&target, |db| delete_folder(db, &id))?;
     Ok(Json(json!({ "success": true, "deletedIds": deleted_ids })))
@@ -212,6 +216,7 @@ async fn post_file(
     State(state): State<AppState>,
     Json(body): Json<Value>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
+    let _guard = state.settings_write_lock.lock().await;
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     let created = state.with_db(&target, |db| {
         create_file(
@@ -232,6 +237,7 @@ async fn patch_file(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     let file = state.with_db(&target, |db| update_file(db, &id, &body))?;
     Ok(Json(json!({ "file": file })))
@@ -241,6 +247,7 @@ async fn dup_file(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
+    let _guard = state.settings_write_lock.lock().await;
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     let duplicated = state.with_db(&target, |db| duplicate_file(db, &id))?;
     Ok((StatusCode::CREATED, Json(duplicated)))
@@ -250,6 +257,7 @@ async fn remove_file(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     let deleted = state.with_db(&target, |db| delete_file(db, &id))?;
     if !deleted {
@@ -272,6 +280,7 @@ async fn post_version(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<Value>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
+    let _guard = state.settings_write_lock.lock().await;
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     let version = state.with_db(&target, |db| {
         add_file_version(
@@ -290,6 +299,7 @@ async fn patch_ver(
     AxumPath(version_id): AxumPath<String>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     let version = state.with_db(&target, |db| {
         update_version(
@@ -306,6 +316,7 @@ async fn remove_ver(
     State(state): State<AppState>,
     AxumPath(version_id): AxumPath<String>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     let result = state.with_db(&target, |db| delete_version(db, &version_id))?;
     Ok(Json(result))
@@ -367,6 +378,7 @@ async fn post_snippet(
     State(state): State<AppState>,
     Json(body): Json<Value>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
+    let _guard = state.settings_write_lock.lock().await;
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     let snippet = state.with_db(&target, |db| save_snippet(db, &body))?;
     Ok((StatusCode::CREATED, Json(json!({ "snippet": snippet }))))
@@ -377,6 +389,7 @@ async fn patch_snip(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     let snippet = state.with_db(&target, |db| patch_snippet(db, &id, &body))?;
     Ok(Json(json!({ "snippet": snippet })))
@@ -386,6 +399,7 @@ async fn dup_snip(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
+    let _guard = state.settings_write_lock.lock().await;
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     let snippet = state.with_db(&target, |db| duplicate_snippet(db, &id))?;
     Ok((StatusCode::CREATED, Json(json!({ "snippet": snippet }))))
@@ -395,6 +409,7 @@ async fn remove_snip(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     let target = ensure_vault_subdirs(&state.get_vault_path())?;
     let deleted = state.with_db(&target, |db| delete_snippet(db, &id))?;
     if !deleted {
@@ -501,6 +516,7 @@ async fn export_json(State(state): State<AppState>) -> ApiResult<impl IntoRespon
 }
 
 async fn import_json(State(state): State<AppState>, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
+    let _guard = state.settings_write_lock.lock().await;
     if !body.is_object() {
         return Err(AppError::bad_request("Invalid VibeVault JSON payload"));
     }

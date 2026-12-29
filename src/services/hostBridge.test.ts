@@ -102,4 +102,49 @@ test('desktop close waits for writes across documents and editor lifetimes', asy
   retry.reject(new Error('retry failed'));
   await tick();
   assert.deepEqual(acks, [true, false, false, true, false]);
+
+  // Generation token is forwarded, sync listener throws still unlock closingWrites & ack false,
+  // and transient ack POST failure retries once cleanly.
+  const rawBodies: Array<{ ok: boolean; token?: number }> = [];
+  let failOnce = true;
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, '/api/window/flush-ack');
+    rawBodies.push(JSON.parse(String(init?.body)));
+    if (failOnce) {
+      failOnce = false;
+      throw new Error('transient network blip');
+    }
+    return new Response();
+  };
+  const origDispatch = window.dispatchEvent.bind(window);
+  window.dispatchEvent = () => {
+    throw new Error('sync dispatch boom');
+  };
+  window.__jamiHostDispatch!('flush-before-close', { gen: 42 });
+  await tick();
+  window.dispatchEvent = origDispatch;
+  assert.deepEqual(rawBodies, [
+    { ok: false, token: 42 },
+    { ok: false, token: 42 },
+  ]);
+
+  // Subsequent close works because closingWrites was cleared in finally.
+  window.__jamiHostDispatch!('flush-before-close', { gen: 43 });
+  await tick();
+  assert.deepEqual(rawBodies.at(-1), { ok: true, token: 43 });
+
+  // Round 2: detail.retries MUST execute BEFORE detail.checks blocks close
+  // so a previously failed global draft can recover on shutdown.
+  let recovered = false;
+  window.addEventListener('jami-flush-before-close', (event) => {
+    const d = (event as CustomEvent).detail;
+    d.checks.push(() => recovered);
+    d.retries.push(async () => {
+      recovered = true;
+    });
+  }, { once: true });
+  window.__jamiHostDispatch!('flush-before-close', { gen: 44 });
+  await tick();
+  assert.equal(recovered, true);
+  assert.deepEqual(rawBodies.at(-1), { ok: true, token: 44 });
 });

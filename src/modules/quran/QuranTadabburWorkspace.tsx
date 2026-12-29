@@ -581,10 +581,60 @@ export const QuranTadabburWorkspace: React.FC<QuranTadabburWorkspaceProps> = ({
         }));
       } catch (err) {
         console.error('Failed to save Quran tadabbur:', err);
+        throw err;
       }
     },
     []
   );
+
+  const handleReplaceTadabburFromDisk = useCallback((restored: Masala) => {
+    const surahNum = parseTadabburSurahNumber(restored.id) ?? selectedSurahNumRef.current;
+    if (!surahNum) return;
+    const nextPlain = typeof restored.plainText === 'string' ? restored.plainText : '';
+    const nextWc =
+      typeof restored.wordCount === 'number'
+        ? restored.wordCount
+        : nextPlain.trim()
+          ? nextPlain.trim().split(/\s+/).filter(Boolean).length
+          : 0;
+    const nextUpdated = restored.updatedAt || new Date().toISOString();
+    const hasDocContent = Boolean(
+      restored.content &&
+        Array.isArray((restored.content as any).content) &&
+        (restored.content as any).content.some(
+          (n: any) =>
+            n?.type !== 'paragraph' ||
+            (Array.isArray(n?.content) && n.content.length > 0)
+        )
+    );
+    const record: QuranTadabburRecord = {
+      surahNumber: surahNum,
+      surahName:
+        datasetRef.current?.surahs.find((s) => s.number === surahNum)?.name ||
+        activeTadabburRef.current?.surahName ||
+        '',
+      plainText: nextPlain,
+      content: restored.content,
+      wordCount: nextWc,
+      updatedAt: nextUpdated,
+      lastEditedAt: restored.lastEditedAt || nextUpdated,
+      hasNotes: nextWc > 0 || hasDocContent,
+    };
+    if (selectedSurahNumRef.current === surahNum) {
+      setActiveTadabbur(record);
+    }
+    setSummariesMap((prev) => ({
+      ...prev,
+      [surahNum]: {
+        surahNumber: record.surahNumber,
+        surahName: record.surahName,
+        wordCount: record.wordCount,
+        updatedAt: record.updatedAt,
+        lastEditedAt: record.lastEditedAt,
+        hasNotes: record.hasNotes,
+      },
+    }));
+  }, []);
 
   // Copy single Ayah
   const handleCopyAyah = useCallback(
@@ -1356,6 +1406,7 @@ export const QuranTadabburWorkspace: React.FC<QuranTadabburWorkspaceProps> = ({
           isActive={true}
           onSelectMasala={onOpenMasala}
           onUpdateMasala={handleSaveTadabburUpdate}
+          onReplaceMasalaFromDisk={handleReplaceTadabburFromDisk}
           onOpenLightbox={onOpenLightbox}
           onDeleteMasala={() => {}}
           onUpdateSettings={onUpdateSettings}

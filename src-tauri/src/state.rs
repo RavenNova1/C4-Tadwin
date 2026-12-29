@@ -1,7 +1,7 @@
 use crate::db::hadith::{close_hadith_session, trim_hadith_session, HadithDbSession};
 use crate::http_client::HttpClient;
 use rusqlite::Connection;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -149,12 +149,15 @@ pub struct AppState {
     pub db_conns: Arc<Mutex<HashMap<PathBuf, Connection>>>,
     pub hadith_db: Arc<Mutex<Option<HadithDbSession>>>,
     pub settings_write_lock: Arc<tokio::sync::Mutex<()>>,
+    pub import_lock: Arc<Mutex<()>>,
+    pub active_safety_backups: Arc<Mutex<HashSet<String>>>,
     pub last_api_activity_ms: Arc<AtomicU64>,
     pub has_trimmed_since_activity: Arc<AtomicBool>,
     pub idle_notify: Arc<tokio::sync::Notify>,
-    pub close_flush_acked: Arc<AtomicBool>,
-    pub close_flush_failed: Arc<AtomicBool>,
+    pub close_flush_state: Arc<Mutex<(u64, Option<(u64, bool)>)>>,
     pub close_flush_notify: Arc<tokio::sync::Notify>,
+    pub server_done_rx: Arc<Mutex<Option<tokio::sync::watch::Receiver<bool>>>>,
+    pub shutting_down: Arc<AtomicBool>,
     pub http_client: HttpClient,
     pub http_client_no_redirect: HttpClient,
 }
@@ -180,12 +183,15 @@ impl AppState {
             db_conns: Arc::new(Mutex::new(HashMap::new())),
             hadith_db: Arc::new(Mutex::new(None)),
             settings_write_lock: Arc::new(tokio::sync::Mutex::new(())),
+            import_lock: Arc::new(Mutex::new(())),
+            active_safety_backups: Arc::new(Mutex::new(HashSet::new())),
             last_api_activity_ms: Arc::new(AtomicU64::new(now_millis())),
             has_trimmed_since_activity: Arc::new(AtomicBool::new(false)),
             idle_notify: Arc::new(tokio::sync::Notify::new()),
-            close_flush_acked: Arc::new(AtomicBool::new(false)),
-            close_flush_failed: Arc::new(AtomicBool::new(false)),
+            close_flush_state: Arc::new(Mutex::new((0, None))),
             close_flush_notify: Arc::new(tokio::sync::Notify::new()),
+            server_done_rx: Arc::new(Mutex::new(None)),
+            shutting_down: Arc::new(AtomicBool::new(false)),
             http_client,
             http_client_no_redirect,
         }

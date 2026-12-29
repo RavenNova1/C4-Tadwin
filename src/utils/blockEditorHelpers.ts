@@ -1,6 +1,6 @@
 import type { Editor } from '@tiptap/react';
 import { NodeSelection, TextSelection } from '@tiptap/pm/state';
-import { DOMSerializer, type Fragment, type Node as PmNode, type Schema } from '@tiptap/pm/model';
+import { DOMSerializer, Fragment, type Node as PmNode, type Schema } from '@tiptap/pm/model';
 
 export interface TopLevelBlockRange {
   index: number;
@@ -542,6 +542,65 @@ export function resolveSelectedSiblingBlockRange(
 }
 
 /**
+ * Resolves contiguous sibling blocks overlapped by the user's current non-empty selection
+ * inside their deepest shared container (`doc` or `toggleBody`). Works for both single- and multi-block selections.
+ */
+export function resolveSelectedSiblingBlockPositions(
+  doc: PmNode,
+  selection: { from: number; to: number; empty?: boolean } | null | undefined
+): number[] {
+  if (!selection || selection.empty || selection.to <= selection.from) return [];
+  const { from, to } = selection;
+
+  let $from;
+  let $to;
+  try {
+    $from = doc.resolve(from);
+    $to = doc.resolve(to);
+  } catch {
+    return [];
+  }
+
+  let containerNode: PmNode = doc;
+  let contentStart = 0;
+  const maxSharedDepth = Math.min($from.depth, $to.depth);
+  for (let d = maxSharedDepth; d >= 0; d--) {
+    const ancestor = $from.node(d);
+    if ($to.node(d) === ancestor && (ancestor.type.name === 'doc' || ancestor.type.name === 'toggleBody')) {
+      containerNode = ancestor;
+      contentStart = d === 0 ? 0 : $from.start(d);
+      break;
+    }
+  }
+
+  const ranges: TopLevelBlockRange[] = [];
+  let offset = 0;
+  for (let i = 0; i < containerNode.childCount; i++) {
+    const child = containerNode.child(i);
+    const pos = contentStart + offset;
+    const end = pos + child.nodeSize;
+    ranges.push({ index: i, pos, end, node: child });
+    offset += child.nodeSize;
+  }
+
+  const overlapped = ranges.filter((r) => {
+    if (!(to > r.pos && from < r.end)) return false;
+    if (r.node.isTextblock && r.node.content.size > 0 && to === r.pos + 1 && from < r.pos) {
+      return false;
+    }
+    if (r.node.isTextblock && r.node.content.size > 0 && from === r.end - 1 && to > r.end) {
+      return false;
+    }
+    return true;
+  });
+
+  if (overlapped.length === 0) return [];
+  const firstIdx = overlapped[0].index;
+  const lastIdx = overlapped[overlapped.length - 1].index;
+  return ranges.slice(firstIdx, lastIdx + 1).map((r) => r.pos);
+}
+
+/**
  * Wraps a contiguous list of sibling blocks (selected together) into a single new open `toggle`.
  */
 export function wrapBlockRangeInToggleAtPositions(
@@ -589,6 +648,137 @@ export function wrapBlockRangeInToggleAtPositions(
     tr.setSelection(
       TextSelection.create(tr.doc, Math.min(firstCtx.target.pos + 2, tr.doc.content.size))
     );
+  } catch {
+    // fallback
+  }
+  view.dispatch(tr.scrollIntoView());
+  editor.commands.focus();
+  return true;
+}
+
+function splitFirstInlineAtHardBreak(
+  node: PmNode,
+  schema: Schema
+): { titleContent: Fragment; titleText: string; remainderParagraph: PmNode | null } {
+  const before: PmNode[] = [];
+  const after: PmNode[] = [];
+  let seenBreak = false;
+
+  node.content.forEach((child) => {
+    if (!seenBreak && child.type.name === 'hardBreak') {
+      seenBreak = true;
+      return;
+    }
+    if (seenBreak) {
+      after.push(child);
+    } else {
+      before.push(child);
+    }
+  });
+
+  const titleContent = Fragment.fromArray(before);
+  const titleText = titleContent.textBetween(0, titleContent.size, ' ').trim();
+  if (!seenBreak) {
+    return { titleContent, titleText, remainderParagraph: null };
+  }
+  const paraType = schema.nodes.paragraph;
+  const hasRemainder =
+    after.some((n) => n.type.name !== 'hardBreak' && (n.text?.trim() || !n.isText)) ||
+    after.length > 0;
+  const remainderParagraph =
+    paraType && hasRemainder ? paraType.create(null, Fragment.fromArray(after)) : null;
+  return { titleContent, titleText, remainderParagraph };
+}
+
+/**
+ * Wraps the selected sibling block(s) into a new open `toggle`, turning the first highlighted
+ * line (first block, or text before the first `hardBreak` in a single multi-line paragraph)
+ * into the toggle title and preserving inline marks (bold, colors, highlights, links, etc.).
+ */
+export function wrapBlockRangeInToggleFirstLineAsTitle(
+  editor: Editor | null,
+  blockPositions: number[]
+): boolean {
+  if (!editor || editor.isDestroyed) return false;
+  const uniqueSorted = Array.from(new Set(blockPositions)).sort((a, b) => a - b);
+  if (uniqueSorted.length === 0) return false;
+
+  const { state, view } = editor;
+  const { schema } = state;
+  const firstCtx = resolveBlockContext(state.doc, uniqueSorted[0]);
+  const lastCtx = resolveBlockContext(state.doc, uniqueSorted[uniqueSorted.length - 1]);
+  if (!firstCtx || !lastCtx) return false;
+  if (
+    firstCtx.contentStart !== lastCtx.contentStart ||
+    firstCtx.siblingIndex > lastCtx.siblingIndex
+  ) {
+    return false;
+  }
+
+  const toggleType = schema.nodes.toggle;
+  const titleType = schema.nodes.toggleTitle;
+  const bodyType = schema.nodes.toggleBody;
+  if (!toggleType || !titleType || !bodyType) return false;
+
+  const selectedRanges = firstCtx.ranges.slice(firstCtx.siblingIndex, lastCtx.siblingIndex + 1);
+  if (selectedRanges.length === 0) return false;
+
+  const firstNode = selectedRanges[0].node;
+  if (selectedRanges.length === 1 && firstNode.type.name === 'toggle') {
+    return false;
+  }
+
+  let titleContent: Fragment = Fragment.empty;
+  let titleText = '';
+  const bodyChildren: PmNode[] = [];
+
+  if (firstNode.type.name === 'paragraph' || firstNode.type.name === 'heading') {
+    const split = splitFirstInlineAtHardBreak(firstNode, schema);
+    titleContent = split.titleContent;
+    titleText = split.titleText;
+    if (split.remainderParagraph) {
+      bodyChildren.push(split.remainderParagraph);
+    }
+  } else {
+    const extracted = extractPrimaryInlineOrBlocks(firstNode, schema);
+    titleContent = extracted.inlineContent;
+    titleText = extracted.inlineContent.textBetween(0, extracted.inlineContent.size, ' ').trim();
+    if (extracted.bodyBlocks.length > 1) {
+      for (const b of extracted.bodyBlocks.slice(1)) {
+        bodyChildren.push(schema.nodeFromJSON(b.toJSON()));
+      }
+    }
+  }
+
+  for (const r of selectedRanges.slice(1)) {
+    bodyChildren.push(schema.nodeFromJSON(r.node.toJSON()));
+  }
+
+  if (bodyChildren.length === 0) {
+    const emptyPara = schema.nodes.paragraph?.create();
+    if (!emptyPara) return false;
+    bodyChildren.push(emptyPara);
+  }
+
+  let titleNode: PmNode;
+  try {
+    titleNode = titleType.create(null, titleContent);
+  } catch {
+    titleNode = titleText
+      ? titleType.create(null, schema.text(titleText))
+      : titleType.create();
+  }
+
+  const bodyNode = bodyType.create(null, bodyChildren);
+  const toggleNode = toggleType.create({ open: true, title: titleText }, [titleNode, bodyNode]);
+
+  const tr = state.tr.replaceWith(firstCtx.target.pos, lastCtx.target.end, toggleNode);
+  try {
+    const bodyCursorPos = Math.min(
+      firstCtx.target.pos + 1 + titleNode.nodeSize + 1,
+      tr.doc.content.size
+    );
+    tr.setSelection(TextSelection.near(tr.doc.resolve(bodyCursorPos)));
   } catch {
     // fallback
   }

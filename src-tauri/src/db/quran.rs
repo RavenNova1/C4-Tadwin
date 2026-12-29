@@ -86,7 +86,7 @@ pub fn list_summaries_in_db(db: &Connection) -> ApiResult<Vec<Value>> {
         }))
     })?;
 
-    Ok(rows.filter_map(|r| r.ok()).collect())
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 pub fn get_tadabbur_in_db(db: &Connection, surah_number: i64) -> ApiResult<Option<Value>> {
@@ -198,16 +198,120 @@ pub fn export_all_in_db(db: &Connection) -> ApiResult<Vec<Value>> {
             row.get(6)?,
         ))
     })?;
-    Ok(rows.filter_map(|r| r.ok()).collect())
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+// Check the shared TipTap structure without restricting custom editor node names.
+fn valid_document_node(node: &Value, root: bool) -> bool {
+    let Some(kind) = node.get("type").and_then(Value::as_str) else {
+        return false;
+    };
+    if kind.trim().is_empty() || (kind == "doc") != root {
+        return false;
+    }
+    if node.get("attrs").is_some_and(|v| !v.is_object() && !v.is_null()) {
+        return false;
+    }
+    if let Some(marks) = node.get("marks") {
+        let Some(marks) = marks.as_array() else { return false };
+        if !marks.iter().all(|m| {
+            m.get("type").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
+                && m.get("attrs").is_none_or(|a| a.is_null() || a.is_object())
+        }) {
+            return false;
+        }
+    }
+    if kind == "text" {
+        return !root && node.get("content").is_none()
+            && node.get("text").and_then(Value::as_str).is_some_and(|s| !s.is_empty());
+    }
+    if node.get("text").is_some() {
+        return false;
+    }
+    match node.get("content") {
+        None => true, // Empty ProseMirror nodes may omit their children.
+        Some(Value::Array(children)) => children.iter().all(|child| {
+            (!root || child["type"] != "text") && valid_document_node(child, false)
+        }),
+        _ => false,
+    }
+}
+
+pub fn validate_import_items(items: &[Value]) -> ApiResult<()> {
+    for (idx, raw) in items.iter().enumerate() {
+        let Some(obj) = raw.as_object() else {
+            return Err(AppError::bad_request(format!(
+                "سجل تدبر القرآن رقم {} غير صالح (يجب أن يكون كائناً)",
+                idx + 1
+            )));
+        };
+        let num_val = obj
+            .get("surahNumber")
+            .or_else(|| obj.get("surah_number"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        if !(1..=114).contains(&num_val) {
+            return Err(AppError::bad_request(format!(
+                "رقم السورة في سجل تدبر القرآن رقم {} غير صالح ({num_val})",
+                idx + 1
+            )));
+        }
+        for key in ["surahName", "surah_name", "plainText", "plain_text", "updatedAt", "updated_at", "lastEditedAt", "last_edited_at"] {
+            if let Some(v) = obj.get(key) {
+                if !v.is_null() && !v.is_string() {
+                    return Err(AppError::bad_request(format!(
+                        "الحقل {key} في سجل تدبر القرآن رقم {} غير صالح",
+                        idx + 1
+                    )));
+                }
+            }
+        }
+        if let Some(wc) = obj.get("wordCount") {
+            if !wc.is_null() && wc.as_i64().is_none_or(|n| n < 0) {
+                return Err(AppError::bad_request(format!(
+                    "حقل wordCount في سجل تدبر القرآن رقم {} غير صالح",
+                    idx + 1
+                )));
+            }
+        }
+        if let Some(c) = obj.get("content") {
+            if !c.is_null() && !valid_document_node(c, true) {
+                return Err(AppError::bad_request(format!(
+                    "حقل content في سجل تدبر القرآن رقم {} غير صالح",
+                    idx + 1
+                )));
+            }
+        }
+        if let Some(cj) = obj.get("content_json") {
+            if !cj.is_null() {
+                let Some(s) = cj.as_str() else {
+                    return Err(AppError::bad_request(format!(
+                        "حقل content_json في سجل تدبر القرآن رقم {} غير صالح",
+                        idx + 1
+                    )));
+                };
+                if !s.trim().is_empty()
+                    && !serde_json::from_str::<Value>(s).is_ok_and(|v| valid_document_node(&v, true))
+                {
+                    return Err(AppError::bad_request(format!(
+                        "بنية content_json في سجل تدبر القرآن رقم {} غير صالحة",
+                        idx + 1
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn import_in_open_db(db: &Connection, items: Option<&Vec<Value>>, replace: bool) -> ApiResult<usize> {
-    if replace {
-        db.execute("DELETE FROM quran_tadabbur", [])?;
-    }
     let Some(arr) = items else {
         return Ok(0);
     };
+    validate_import_items(arr)?;
+    if replace {
+        db.execute("DELETE FROM quran_tadabbur", [])?;
+    }
     if arr.is_empty() {
         return Ok(0);
     }
@@ -261,15 +365,37 @@ pub fn import_in_open_db(db: &Connection, items: Option<&Vec<Value>>, replace: b
             .get("updatedAt")
             .or_else(|| obj.get("updated_at"))
             .and_then(|v| v.as_str())
-            .unwrap_or(&now)
-            .to_string();
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| if replace { now.clone() } else { String::new() });
         let last_edited_at = obj
             .get("lastEditedAt")
             .or_else(|| obj.get("last_edited_at"))
             .and_then(|v| v.as_str())
-            .unwrap_or(&updated_at)
-            .to_string();
-
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| if !updated_at.is_empty() { updated_at.clone() } else { now.clone() });
+        if !replace {
+            let existing: Option<(i64, String, String)> = db
+                .query_row(
+                    "SELECT word_count, COALESCE(updated_at, ''), plain_text FROM quran_tadabbur WHERE surah_number = ?1",
+                    params![num_val],
+                    |r| Ok((r.get(0)?, r.get(1)?, decode_col(r, 2)?.unwrap_or_default())),
+                )
+                .optional()?;
+            if let Some((ex_wc, ex_ua, ex_plain)) = existing {
+                let ex_has_content = ex_wc > 0 || !ex_plain.trim().is_empty();
+                let inc_has_content = wc > 0 || !plain_text.trim().is_empty();
+                if ex_has_content && !inc_has_content {
+                    continue;
+                }
+                if !ex_ua.is_empty()
+                    && (updated_at.is_empty()
+                        || crate::db::connection::compare_timestamps(&ex_ua, &updated_at).is_gt())
+                {
+                    continue;
+                }
+            }
+        }
+        let stored_updated_at = if updated_at.is_empty() { &now } else { &updated_at };
         let content_json = serde_json::to_string(&content_obj).unwrap_or_else(|_| "{}".to_string());
         let plain_text_val = compress_str_to_sqlite_val(&plain_text);
         let content_val = compress_str_to_sqlite_val(&content_json);
@@ -279,7 +405,7 @@ pub fn import_in_open_db(db: &Connection, items: Option<&Vec<Value>>, replace: b
             plain_text_val,
             content_val,
             wc,
-            updated_at,
+            stored_updated_at,
             last_edited_at
         ])?;
         saved += 1;

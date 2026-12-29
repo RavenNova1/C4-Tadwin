@@ -15,8 +15,10 @@ import {
   liftBlockOutOfToggleAtPos,
   moveBlockWithinContainerAtPos,
   moveTopLevelBlockIntoToggle,
+  resolveSelectedSiblingBlockPositions,
   resolveSelectedSiblingBlockRange,
   wrapBlockRangeInToggleAtPositions,
+  wrapBlockRangeInToggleFirstLineAsTitle,
   wrapTopLevelBlockInToggle,
 } from './blockEditorHelpers.ts';
 
@@ -24,13 +26,14 @@ function createToggleTestSchema() {
   return new Schema({
     nodes: {
       doc: { content: 'block+' },
-      paragraph: { group: 'block', content: 'text*' },
+      paragraph: { group: 'block', content: 'inline*' },
+      hardBreak: { inline: true, group: 'inline', selectable: false },
       quranVerse: {
         group: 'block',
         atom: true,
         attrs: { surah: { default: 4 }, ayahStart: { default: 89 }, size: { default: 'sm' } },
       },
-      toggleTitle: { content: 'text*' },
+      toggleTitle: { content: 'inline*' },
       toggleBody: { content: 'block+' },
       toggle: {
         group: 'block',
@@ -352,6 +355,71 @@ test('resolveSelectedSiblingBlockRange & wrapBlockRangeInToggleAtPositions wrap 
   assert.equal(createdToggle.child(1).child(1).textContent, 'السطر الثاني');
   assert.equal(createdToggle.child(1).child(2).textContent, 'السطر الثالث');
   assert.equal(ed.state.doc.child(1).textContent, 'خارج التحديد');
+});
+
+test('resolveSelectedSiblingBlockPositions & wrapBlockRangeInToggleFirstLineAsTitle make first line the toggle title', () => {
+  const schema = createToggleTestSchema();
+  const doc = schema.node('doc', null, [
+    schema.node('paragraph', null, [schema.text('أبو الأعلى المودودي «المصطلحات الأربعة»')]),
+    schema.node('paragraph', null, [schema.text('ولا تدع مع الله إلهاً آخر')]),
+    schema.node('paragraph', null, [schema.text('مما ينبغي أن يلاحظ في هذا المقام')]),
+    schema.node('paragraph', null, [schema.text('فقرة خارج التحديد')]),
+  ]);
+  const ed = createFakeEditor(doc);
+  const ranges = getTopLevelBlockRanges(ed.state.doc);
+
+  const positions = resolveSelectedSiblingBlockPositions(ed.state.doc, {
+    from: ranges[0].pos + 1,
+    to: ranges[3].pos + 1,
+    empty: false,
+  });
+  assert.deepEqual(positions, [ranges[0].pos, ranges[1].pos, ranges[2].pos]);
+
+  assert.equal(wrapBlockRangeInToggleFirstLineAsTitle(ed, positions), true);
+  assert.equal(ed.state.doc.childCount, 2);
+  const createdToggle = ed.state.doc.child(0);
+  assert.equal(createdToggle.type.name, 'toggle');
+  assert.equal(createdToggle.attrs.open, true);
+  assert.equal(createdToggle.attrs.title, 'أبو الأعلى المودودي «المصطلحات الأربعة»');
+  assert.equal(createdToggle.child(0).textContent, 'أبو الأعلى المودودي «المصطلحات الأربعة»');
+  assert.equal(createdToggle.child(1).childCount, 2);
+  assert.equal(createdToggle.child(1).child(0).textContent, 'ولا تدع مع الله إلهاً آخر');
+  assert.equal(createdToggle.child(1).child(1).textContent, 'مما ينبغي أن يلاحظ في هذا المقام');
+  assert.equal(ed.state.doc.child(1).textContent, 'فقرة خارج التحديد');
+
+  // Single-block selection with no hardBreak puts the line as title and creates an empty body paragraph
+  const singleRanges = getTopLevelBlockRanges(ed.state.doc);
+  const singlePos = resolveSelectedSiblingBlockPositions(ed.state.doc, {
+    from: singleRanges[1].pos + 1,
+    to: singleRanges[1].end - 1,
+    empty: false,
+  });
+  assert.deepEqual(singlePos, [singleRanges[1].pos]);
+  assert.equal(wrapBlockRangeInToggleFirstLineAsTitle(ed, singlePos), true);
+  const singleToggle = ed.state.doc.child(1);
+  assert.equal(singleToggle.type.name, 'toggle');
+  assert.equal(singleToggle.child(0).textContent, 'فقرة خارج التحديد');
+  assert.equal(singleToggle.child(1).childCount, 1);
+  assert.equal(singleToggle.child(1).child(0).textContent, '');
+});
+
+test('wrapBlockRangeInToggleFirstLineAsTitle splits a single paragraph at its first hardBreak', () => {
+  const schema = createToggleTestSchema();
+  const hb = schema.nodes.hardBreak;
+  const doc = schema.node('doc', null, [
+    schema.node('paragraph', null, [
+      schema.text('السطر الأول عنوان'),
+      hb.create(),
+      schema.text('السطر الثاني داخل المطوية'),
+    ]),
+  ]);
+  const ed = createFakeEditor(doc);
+  const ranges = getTopLevelBlockRanges(ed.state.doc);
+  assert.equal(wrapBlockRangeInToggleFirstLineAsTitle(ed, [ranges[0].pos]), true);
+  const createdToggle = ed.state.doc.child(0);
+  assert.equal(createdToggle.child(0).textContent, 'السطر الأول عنوان');
+  assert.equal(createdToggle.child(1).childCount, 1);
+  assert.equal(createdToggle.child(1).child(0).textContent, 'السطر الثاني داخل المطوية');
 });
 
 test('deleteBlockRangeAtPositions deletes multi-selected blocks cleanly while keeping doc non-empty', () => {

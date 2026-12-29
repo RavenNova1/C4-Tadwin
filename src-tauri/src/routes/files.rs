@@ -150,7 +150,7 @@ pub fn extract_pdf_page_count_from_bytes(bytes: &[u8]) -> Option<u32> {
         if stream_slice[0] != 0x78 {
             continue;
         }
-        let mut decoder = ZlibDecoder::new(stream_slice);
+        let decoder = ZlibDecoder::new(stream_slice);
         let mut inflated = Vec::new();
         if decoder.take(512 * 1024).read_to_end(&mut inflated).is_ok() && !inflated.is_empty() {
             let inf_txt = String::from_utf8_lossy(&inflated);
