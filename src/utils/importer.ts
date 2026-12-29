@@ -11,6 +11,7 @@ export interface ParsedImportData {
   exportedAt?: string;
   summaryText: string;
   rawPayload: any;
+  rawFile?: File;
   base64Data?: string;
 }
 
@@ -133,7 +134,6 @@ export async function parseImportFile(file: File): Promise<ParsedImportData> {
 
   // 1. ZIP Archive or Direct SQLite Database (.db)
   if (extension === 'zip' || extension === 'db' || extension === 'sqlite' || extension === 'sqlite3') {
-    const base64Data = await fileToBase64(file);
     const isSqliteDb = extension !== 'zip';
     return {
       type: 'zip_archive',
@@ -146,7 +146,7 @@ export async function parseImportFile(file: File): Promise<ParsedImportData> {
         ? 'قاعدة بيانات الخزانة المحمولة (aljami.db) — تضم كافة المسائل، الأبواب والمجلدات، اللقطات الاحتياطية، الإعدادات، والصحابة والفواصل'
         : 'أرشيف خزانة شامل (.ZIP) — يضم قاعدة البيانات، المرفقات، المسائل، الأبواب والمجلدات، الإعدادات، وحافظ الصحابة والفواصل',
       rawPayload: null,
-      base64Data,
+      rawFile: file,
     };
   }
 

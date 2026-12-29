@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Editor, EditorContent, useEditor } from '@tiptap/react';
+import { trackVaultWrite, type CloseFlushDetail } from '../../services/hostBridge';
 import StarterKit from '@tiptap/starter-kit';
 import { TextStyle } from '@tiptap/extension-text-style';
 import { Color } from '@tiptap/extension-color';
@@ -143,7 +144,7 @@ interface MasalaDraftPaperProps {
       draftWordCount: number;
       hasDraft: boolean;
     }
-  ) => void;
+  ) => Promise<void> | void;
   settings?: AppSettings;
   readOnly?: boolean;
   isOpen: boolean;
@@ -196,7 +197,8 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
     return -1;
   });
 
-  const [saveBadge, setSaveBadge] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [saveBadge, setSaveBadge] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const inFlightDraftSavesRef = useRef<Set<Promise<void>>>(new Set());
   const [wordCount, setWordCount] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -439,7 +441,7 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
     []
   );
 
-  const persistGlobalDoc = useCallback((docJson: any, plainText: string) => {
+  const persistGlobalDoc = useCallback(async (docJson: any, plainText: string): Promise<void> => {
     setGlobalDraftDoc(docJson);
     try {
       localStorage.setItem(
@@ -448,20 +450,26 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
       );
       window.dispatchEvent(new Event(GLOBAL_DRAFT_EVENT));
     } catch {
-      // ignore
+      // ignore localStorage quota errors
     }
-    void fetch('/api/vault/draft-scratchpad', {
+    const res = await fetch('/api/vault/draft-scratchpad', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ doc: docJson, plainText }),
       keepalive: true,
-    }).catch(() => {
-      // ignore
     });
+    if (!res.ok) {
+      throw new Error(`فشل حفظ المسودة العامة (HTTP ${res.status})`);
+    }
   }, []);
 
   const commitSaveFromEditor = useCallback(
-    (ed: Editor | null, targetScope: DraftScope, targetMasalaId: string) => {
+    async (
+      ed: Editor | null,
+      targetScope: DraftScope,
+      targetMasalaId: string,
+      throwOnError = false
+    ): Promise<void> => {
       if (!ed || ed.isDestroyed) return;
       const docJson = sanitizeTipTapContent(ed.getJSON());
       const plainText = extractPlainTextFromDraftDoc(docJson);
@@ -469,38 +477,68 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
       const nonEmpty = hasNonEmptyDraftDoc(docJson, plainText);
 
       const savedDoc = nonEmpty ? docJson : null;
-      if (targetScope === 'local') {
-        if (!targetMasalaId) return;
-        // Keep hydrated signature in sync BEFORE React echoes props back so setContent() never fires while typing
-        hydratedSignatureRef.current = JSON.stringify([savedDoc, plainText]);
-        onSaveMasalaDraftRef.current(targetMasalaId, {
-          draftContent: savedDoc,
-          draftPlainText: plainText,
-          draftWordCount: wc,
-          hasDraft: nonEmpty,
-        });
-      } else {
-        hydratedSignatureRef.current = JSON.stringify(docJson);
-        persistGlobalDoc(docJson, plainText);
-      }
+      if (targetScope === 'local' && !targetMasalaId) return;
 
+      const writePromise = (async () => {
+        if (targetScope === 'local') {
+          hydratedSignatureRef.current = JSON.stringify([savedDoc, plainText]);
+          await Promise.resolve(
+            onSaveMasalaDraftRef.current(targetMasalaId, {
+              draftContent: savedDoc,
+              draftPlainText: plainText,
+              draftWordCount: wc,
+              hasDraft: nonEmpty,
+            })
+          );
+        } else {
+          hydratedSignatureRef.current = JSON.stringify(docJson);
+          await persistGlobalDoc(docJson, plainText);
+        }
+      })();
+
+      inFlightDraftSavesRef.current.add(writePromise);
+      trackVaultWrite(writePromise);
       dirtyRef.current = false;
-      setSaveBadge('saved');
-      window.setTimeout(() => {
-        setSaveBadge((prev) => (prev === 'saved' ? 'idle' : prev));
-      }, 1500);
+      setSaveBadge('saving');
+      try {
+        await writePromise;
+        setSaveBadge('saved');
+        window.setTimeout(() => {
+          setSaveBadge((prev) => (prev === 'saved' ? 'idle' : prev));
+        }, 1500);
+      } catch (err) {
+        console.error('Draft save failed:', err);
+        if (loadedScopeRef.current === targetScope &&
+            (targetScope === 'global' || loadedMasalaIdRef.current === targetMasalaId)) {
+          dirtyRef.current = true;
+          setSaveBadge('error');
+        }
+        if (throwOnError) throw err;
+      } finally {
+        inFlightDraftSavesRef.current.delete(writePromise);
+      }
     },
     [persistGlobalDoc]
   );
 
   const flushPendingDraftSave = useCallback(
-    (ed: Editor | null) => {
+    async (ed: Editor | null, throwOnError = false): Promise<void> => {
       if (pendingTimerRef.current !== null) {
         window.clearTimeout(pendingTimerRef.current);
         pendingTimerRef.current = null;
       }
-      if (!dirtyRef.current) return;
-      commitSaveFromEditor(ed, loadedScopeRef.current, loadedMasalaIdRef.current);
+      if (!dirtyRef.current) {
+        if (inFlightDraftSavesRef.current.size > 0) {
+          const pending = Array.from(inFlightDraftSavesRef.current);
+          if (throwOnError) {
+            await Promise.all(pending);
+          } else {
+            await Promise.allSettled(pending);
+          }
+        }
+        return;
+      }
+      await commitSaveFromEditor(ed, loadedScopeRef.current, loadedMasalaIdRef.current, throwOnError);
     },
     [commitSaveFromEditor]
   );
@@ -709,9 +747,15 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
   }, [isOpen, draftEditor, flushPendingDraftSave]);
 
   useEffect(() => {
-    const flushNow = () => {
+    const flushNow = (ev?: Event) => {
       if (draftEditor && !draftEditor.isDestroyed) {
-        flushPendingDraftSave(draftEditor);
+        const isCloseEvent = ev?.type === 'jami-flush-before-close';
+        const res = flushPendingDraftSave(draftEditor, isCloseEvent);
+        const detail = (ev as CustomEvent<CloseFlushDetail> | undefined)?.detail;
+        detail?.checks?.push(() => !dirtyRef.current);
+        if (detail && Array.isArray(detail.promises)) {
+          detail.promises.push(res);
+        }
       }
     };
     window.addEventListener('pagehide', flushNow);
@@ -1053,6 +1097,9 @@ export const MasalaDraftPaper: React.FC<MasalaDraftPaperProps> = ({
           )}
           {saveBadge === 'saved' && (
             <span className="text-[10.5px] text-emerald-700 font-medium">تم الحفظ</span>
+          )}
+          {saveBadge === 'error' && (
+            <span className="text-[10.5px] text-rose-700 font-bold">فشل الحفظ</span>
           )}
         </div>
 

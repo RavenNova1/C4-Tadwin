@@ -72,8 +72,8 @@ export const vaultService = {
       body: JSON.stringify(masala),
     });
     const data = await res.json().catch(() => null);
-    if (!res.ok || !data) {
-      return { success: false, error: data?.error || `HTTP ${res.status}` } as unknown as SaveMasalaResponse;
+    if (!res.ok || !data || data.success !== true) {
+      throw new Error(data?.error || `فشل حفظ المسألة (HTTP ${res.status})`);
     }
     return data as SaveMasalaResponse;
   },
@@ -512,7 +512,27 @@ export const vaultService = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ base64Data, mode }),
     });
-    return (await res.json()) as ImportVaultResponse;
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data) {
+      return { success: false, error: data?.error || `HTTP ${res.status}` } as ImportVaultResponse;
+    }
+    return data as ImportVaultResponse;
+  },
+
+  async importZipFile(
+    file: File,
+    mode: 'merge' | 'replace' = 'merge'
+  ): Promise<ImportVaultResponse> {
+    const res = await fetch(`${API_ENDPOINTS.vault.importZipRaw}?mode=${encodeURIComponent(mode)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file,
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data) {
+      return { success: false, error: data?.error || `HTTP ${res.status}` } as ImportVaultResponse;
+    }
+    return data as ImportVaultResponse;
   },
 
   async trimBackendMemory(): Promise<TrimMemoryResponse> {

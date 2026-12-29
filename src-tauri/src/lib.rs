@@ -288,6 +288,21 @@ async fn api_window_start_dragging() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "ok": true }))
 }
 
+async fn api_window_flush_ack(
+    State(state): State<AppState>,
+    body_opt: Option<Json<serde_json::Value>>,
+) -> Json<serde_json::Value> {
+    let ok = body_opt
+        .as_ref()
+        .and_then(|b| b.0.get("ok"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    state.close_flush_failed.store(!ok, Ordering::SeqCst);
+    state.close_flush_acked.store(true, Ordering::SeqCst);
+    state.close_flush_notify.notify_waiters();
+    Json(serde_json::json!({ "ok": ok }))
+}
+
 pub fn build_axum_router(state: AppState) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(tower_http::cors::AllowOrigin::predicate(is_trusted_local_origin))
@@ -310,6 +325,7 @@ pub fn build_axum_router(state: AppState) -> Router {
         .route("/api/window/minimize", post(api_window_minimize))
         .route("/api/window/toggle-maximize", post(api_window_toggle_maximize))
         .route("/api/window/close", post(api_window_close))
+        .route("/api/window/flush-ack", post(api_window_flush_ack))
         .route("/api/window/start-dragging", post(api_window_start_dragging))
         .fallback(static_fallback_handler)
         .layer(middleware::from_fn_with_state(
@@ -476,17 +492,39 @@ fn create_main_window(
             );
         }
         WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
             if !closing_started.swap(true, Ordering::SeqCst) {
-                api.prevent_close();
+                hstate.close_flush_acked.store(false, Ordering::SeqCst);
+                hstate.close_flush_failed.store(false, Ordering::SeqCst);
                 let _ = win_clone.eval(
                     "window.__jamiHostDispatch && window.__jamiHostDispatch('flush-before-close')",
                 );
                 let hstate_close = hstate.clone();
                 let win_close = win_clone.clone();
+                let closing_flag = closing_started.clone();
                 tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(220)).await;
-                    hstate_close.close_all_dbs();
-                    win_close.app_handle().exit(0);
+                    let notified = hstate_close.close_flush_notify.notified();
+                    tokio::pin!(notified);
+                    let mut timed_out = false;
+                    if !hstate_close.close_flush_acked.load(Ordering::SeqCst) {
+                        tokio::select! {
+                            _ = &mut notified => {}
+                            _ = tokio::time::sleep(Duration::from_millis(10_000)) => {
+                                timed_out = true;
+                            }
+                        }
+                    }
+                    let acked = hstate_close.close_flush_acked.load(Ordering::SeqCst);
+                    let failed = hstate_close.close_flush_failed.load(Ordering::SeqCst);
+                    if acked && !failed && !timed_out {
+                        hstate_close.close_all_dbs();
+                        win_close.app_handle().exit(0);
+                    } else {
+                        closing_flag.store(false, Ordering::SeqCst);
+                        let _ = win_close.eval(
+                            "window.__jamiHostDispatch && window.__jamiHostDispatch('flush-failed')",
+                        );
+                    }
                 });
             }
         }

@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useRef, Suspense, lazy } from 
 import { Masala, Folder, AppSettings, SidebarView, LightboxState, WorkbenchConfig, MainTabId } from './types';
 import { vaultService } from './services/vaultService';
 import { syncLocalFontsFromServer } from './utils/fontLoader';
-import { hostBridge } from './services/hostBridge';
+import { hostBridge, trackVaultWrite, type CloseFlushDetail } from './services/hostBridge';
 import { fileApi } from './services/fileApi';
 import { mergeRecordPatch, resolveMasalaSavePayload } from './utils/editorHelpers';
 import {
@@ -433,6 +433,7 @@ export default function App() {
   const lowRamModeRef = useRef<boolean>(Boolean(DEFAULT_SETTINGS.lowRamMode));
   lowRamModeRef.current = Boolean(settings.lowRamMode);
   const saveQueuesRef = useRef<Record<string, Promise<any>>>({});
+  const failedEditsRef = useRef(new Map<string, Partial<Masala>>());
   const settingsRef = useRef<AppSettings>(settings);
   settingsRef.current = settings;
   const settingsSaveQueueRef = useRef<Promise<any>>(Promise.resolve());
@@ -698,6 +699,8 @@ export default function App() {
       ]);
 
       const safeMasail = loadedSummaries || [];
+      // A reload can install an entirely different vault with the same IDs.
+      failedEditsRef.current = new Map();
       masailRef.current = safeMasail;
       setMasail(safeMasail);
 
@@ -1650,7 +1653,9 @@ export default function App() {
         isArchived: false,
         isDeleted: false,
       };
-      const res = await vaultService.saveMasala(newMasala);
+      const creation = vaultService.saveMasala(newMasala);
+      trackVaultWrite(creation);
+      const res = await creation;
       if (res.success && res.masala) {
         masailCacheRef.current.set(res.masala);
         activeFullMasalaRef.current = res.masala;
@@ -1801,6 +1806,7 @@ export default function App() {
 
       // Serialize disk saves per Masala ID so rapid title/tag/body writes NEVER clobber each other
       const prevPromise = saveQueuesRef.current[id] || Promise.resolve();
+      const failedEdits = failedEditsRef.current;
       const nextPromise = prevPromise
         .catch(() => undefined)
         .then(() => {
@@ -1815,13 +1821,42 @@ export default function App() {
             latestFull,
             preserveUpdatedAt,
           });
-          return vaultService.saveMasala(payload);
+          return vaultService.saveMasala(payload).then(
+            (result) => {
+              if (!payload.isSummary) failedEdits.delete(id);
+              return result;
+            },
+            (error) => {
+              // Keep the captured edit, never read a different tab's editor on retry.
+              if (patch.content !== undefined || patch.draftContent !== undefined) {
+                failedEdits.set(id, { ...failedEdits.get(id), ...patch });
+              }
+              throw error;
+            }
+          );
         });
       saveQueuesRef.current[id] = nextPromise;
+      trackVaultWrite(nextPromise);
       await nextPromise;
     },
     [flushActiveEditorsForMasala]
   );
+
+  useEffect(() => {
+    const retryFailedEdits = (event: Event) => {
+      const detail = (event as CustomEvent<CloseFlushDetail>).detail;
+      detail?.retries.push(async () => {
+        const retries = [];
+        for (const [id, patch] of failedEditsRef.current) {
+          if (!masailRef.current.some(m => m.id === id && !m.isDeleted)) continue;
+          retries.push(handleUpdateMasala(patch, id, { preserveUpdatedAt: true }));
+        }
+        await Promise.all(retries);
+      });
+    };
+    window.addEventListener('jami-flush-before-close', retryFailedEdits);
+    return () => window.removeEventListener('jami-flush-before-close', retryFailedEdits);
+  }, [handleUpdateMasala]);
 
   const handleToggleFavoriteFromDrawer = useCallback(
     (id: string, nextFav: boolean) => {
@@ -1844,6 +1879,7 @@ export default function App() {
         await flushActiveEditorsForMasala(id);
       }
       const res = await vaultService.deleteMasala(id, !!permanent);
+      if (res.success) failedEditsRef.current.delete(id);
       if (permanent && res.success) {
         masailCacheRef.current.delete(id);
         masalaQuickPeekCache.delete(id);

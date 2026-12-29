@@ -69,7 +69,7 @@ import {
   extractDocumentSections,
   extractLinkableBlocks,
 } from '../../utils/sectionTransclusionHelpers';
-import { hostBridge } from '../../services/hostBridge';
+import { hostBridge, trackVaultWrite, type CloseFlushDetail } from '../../services/hostBridge';
 import type { WikiTargetPickerTab } from './MasalaLinkPopover';
 const MasalaLinkPopover = lazy(() =>
   import('./MasalaLinkPopover').then((m) => ({ default: m.MasalaLinkPopover }))
@@ -532,126 +532,186 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
   const baselineFingerprintRef = useRef<string | null>(null);
   const dirtyMasalaIdRef = useRef<string | null>(null);
   const isSyncingContentRef = useRef<boolean>(false);
+  const inFlightSavesRef = useRef<Set<Promise<void>>>(new Set());
+  const saveChainByMasalaRef = useRef<Record<string, Promise<void>>>({});
+  const latestRevisionByMasalaRef = useRef<Record<string, number>>({});
+  const persistedRevisionByMasalaRef = useRef<Record<string, number>>({});
   const editorRef = useRef<ReturnType<typeof useEditor>>(null);
   const searchJumpFlashTimerRef = useRef<number | null>(null);
   const documentSurfaceRef = useRef<HTMLDivElement>(null);
   const paperTransitionRef = useRef<HTMLDivElement>(null);
   const lastAnimatedMasalaIdRef = useRef<string | null>(masala.isSummary ? null : masala.id);
 
-  const flushPendingSave = useCallback(async (overrideMasalaId?: string, requireExactMatch = false) => {
-    if (autoSaveTimerRef.current) {
-      clearTimeout(autoSaveTimerRef.current);
-      autoSaveTimerRef.current = null;
-    }
-    if (!isBodyDirtyRef.current) return;
-
-    const trackedDirtyId = dirtyMasalaIdRef.current || loadedMasalaIdRef.current;
-    if (requireExactMatch && overrideMasalaId && trackedDirtyId !== overrideMasalaId) {
-      return;
-    }
-    const targetId = overrideMasalaId || trackedDirtyId;
-    const ed = editorRef.current;
-    if (!targetId || !ed) return;
-
-    const flaggedSubstantive = hasSubstantiveEditRef.current;
-    isBodyDirtyRef.current = false;
-    hasSubstantiveEditRef.current = false;
-    dirtyMasalaIdRef.current = null;
-
-    let jsonContent: any;
-    let plain = '';
-    try {
-      jsonContent = ed.getJSON();
-      plain = ed.getText();
-      lastAppliedContentJsonRef.current = JSON.stringify(sanitizeTipTapContent(jsonContent));
-    } catch {
-      return;
-    }
-
-    const currentFingerprint = computeDocumentContentFingerprint(jsonContent, plain);
-    const contentActuallyChanged =
-      baselineFingerprintRef.current === null ||
-      currentFingerprint !== baselineFingerprintRef.current;
-    const wasSubstantive = flaggedSubstantive && contentActuallyChanged;
-    if (wasSubstantive) {
-      baselineFingerprintRef.current = currentFingerprint;
-
-      // Auto-Guard Snapshot Protection: capture the previous intact DB state BEFORE overwriting
-      // if this edit deleted >= 140 chars, is the first substantive edit on a non-trivial Masala,
-      // or >= 8 minutes passed with a >= 300-char delta.
-      const prevLen = guardBaselineLenRef.current;
-      const newLen = plain.trim().length;
-      const charsRemoved = prevLen - newLen;
-      const elapsedMs = Date.now() - lastAutoGuardAtRef.current;
-      const shouldAutoGuard =
-        !overrideMasalaId &&
-        prevLen >= 60 &&
-        (charsRemoved >= 140 ||
-          !hasSessionPreEditGuardRef.current ||
-          (elapsedMs >= 8 * 60_000 && Math.abs(newLen - prevLen) >= 300));
-
-      if (shouldAutoGuard) {
-        try {
-          await vaultService.createMasalaBackup(
-            targetId,
-            'auto_guard',
-            charsRemoved >= 140
-              ? 'حماية تلقائية قبل حذف نص'
-              : 'نقطة حفظ تلقائية أثناء التحرير'
-          );
-          hasSessionPreEditGuardRef.current = true;
-          lastAutoGuardAtRef.current = Date.now();
-          void refreshSnapshotCount(targetId);
-        } catch {
-          // Non-fatal: never block user save if auto-guard fails
-        }
+  const flushPendingSave = useCallback(
+    async (overrideMasalaId?: string, requireExactMatch = false, throwOnError = false) => {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
       }
-      guardBaselineLenRef.current = newLen;
-    }
 
-    const nowIso = new Date().toISOString();
-    const patch: Partial<Masala> = wasSubstantive
-      ? {
-          content: jsonContent,
-          plainText: plain,
-          updatedAt: nowIso,
-          lastEditedAt: nowIso,
+      if (!isBodyDirtyRef.current) {
+        if (inFlightSavesRef.current.size > 0) {
+          const pending = Array.from(inFlightSavesRef.current);
+          if (throwOnError) {
+            await Promise.all(pending);
+          } else {
+            await Promise.allSettled(pending);
+          }
         }
-      : {
-          content: jsonContent,
-          plainText: plain,
-        };
+        return;
+      }
 
-    if (isMountedRef.current && wasSubstantive) setSaveStatus('saving');
-    try {
-      await onUpdateMasalaRef.current(patch, targetId, { preserveUpdatedAt: !wasSubstantive });
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(
-          new CustomEvent('jami-masala-saved', {
-            detail: {
-              masala: {
-                id: targetId,
+      const trackedDirtyId = dirtyMasalaIdRef.current || loadedMasalaIdRef.current;
+      if (requireExactMatch && overrideMasalaId && trackedDirtyId !== overrideMasalaId) {
+        if (inFlightSavesRef.current.size > 0) {
+          const pending = Array.from(inFlightSavesRef.current);
+          if (throwOnError) {
+            await Promise.all(pending);
+          } else {
+            await Promise.allSettled(pending);
+          }
+        }
+        return;
+      }
+      const targetId = overrideMasalaId || trackedDirtyId;
+      const ed = editorRef.current;
+      if (!targetId || !ed) return;
+
+      const flaggedSubstantive = hasSubstantiveEditRef.current;
+      isBodyDirtyRef.current = false;
+      hasSubstantiveEditRef.current = false;
+      dirtyMasalaIdRef.current = null;
+
+      let jsonContent: any;
+      let plain = '';
+      try {
+        jsonContent = ed.getJSON();
+        plain = ed.getText();
+        lastAppliedContentJsonRef.current = JSON.stringify(sanitizeTipTapContent(jsonContent));
+      } catch (readErr) {
+        isBodyDirtyRef.current = true;
+        hasSubstantiveEditRef.current = flaggedSubstantive;
+        dirtyMasalaIdRef.current = targetId;
+        if (throwOnError) throw readErr;
+        return;
+      }
+
+      const currentFingerprint = computeDocumentContentFingerprint(jsonContent, plain);
+      const contentActuallyChanged =
+        baselineFingerprintRef.current === null ||
+        currentFingerprint !== baselineFingerprintRef.current;
+      const wasSubstantive = flaggedSubstantive && contentActuallyChanged;
+
+      // Assign a monotonically increasing revision and serialize the ENTIRE per-Masala pipeline
+      // (protective snapshot creation -> DB write -> status update) BEFORE the first `await`,
+      // so an older save A can never finish writing after a newer save B or let shutdown ack early.
+      const rev = (latestRevisionByMasalaRef.current[targetId] || 0) + 1;
+      latestRevisionByMasalaRef.current[targetId] = rev;
+      const prevChain = saveChainByMasalaRef.current[targetId] || Promise.resolve();
+
+      const fullSavePipeline = prevChain
+        .catch(() => undefined)
+        .then(async () => {
+          if (rev < (persistedRevisionByMasalaRef.current[targetId] || 0)) {
+            return;
+          }
+          if (wasSubstantive) {
+            baselineFingerprintRef.current = currentFingerprint;
+
+            const prevLen = guardBaselineLenRef.current;
+            const newLen = plain.trim().length;
+            const charsRemoved = prevLen - newLen;
+            const elapsedMs = Date.now() - lastAutoGuardAtRef.current;
+            const shouldAutoGuard =
+              !overrideMasalaId &&
+              prevLen >= 60 &&
+              (charsRemoved >= 140 ||
+                !hasSessionPreEditGuardRef.current ||
+                (elapsedMs >= 8 * 60_000 && Math.abs(newLen - prevLen) >= 300));
+
+            if (shouldAutoGuard) {
+              try {
+                await vaultService.createMasalaBackup(
+                  targetId,
+                  'auto_guard',
+                  charsRemoved >= 140
+                    ? 'حماية تلقائية قبل حذف نص'
+                    : 'نقطة حفظ تلقائية أثناء التحرير'
+                );
+                hasSessionPreEditGuardRef.current = true;
+                lastAutoGuardAtRef.current = Date.now();
+                void refreshSnapshotCount(targetId);
+              } catch {
+                // Non-fatal: never block user save if auto-guard fails
+              }
+            }
+            guardBaselineLenRef.current = newLen;
+          }
+
+          const nowIso = new Date().toISOString();
+          const patch: Partial<Masala> = wasSubstantive
+            ? {
                 content: jsonContent,
                 plainText: plain,
-              },
-            },
-          })
-        );
-      }
-      if (isMountedRef.current) {
-        setSaveStatus('saved');
-        if (wasSubstantive) {
-          setLastSavedTime(AR_TIME_FORMATTER.format(new Date()));
+                updatedAt: nowIso,
+                lastEditedAt: nowIso,
+              }
+            : {
+                content: jsonContent,
+                plainText: plain,
+              };
+
+          if (isMountedRef.current && wasSubstantive) setSaveStatus('saving');
+          await onUpdateMasalaRef.current(patch, targetId, { preserveUpdatedAt: !wasSubstantive });
+          persistedRevisionByMasalaRef.current[targetId] = Math.max(
+            persistedRevisionByMasalaRef.current[targetId] || 0,
+            rev
+          );
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent('jami-masala-saved', {
+                detail: {
+                  masala: {
+                    id: targetId,
+                    content: jsonContent,
+                    plainText: plain,
+                  },
+                },
+              })
+            );
+          }
+          if (isMountedRef.current && loadedMasalaIdRef.current === targetId &&
+              rev === latestRevisionByMasalaRef.current[targetId]) {
+            setSaveStatus('saved');
+            if (wasSubstantive) {
+              setLastSavedTime(AR_TIME_FORMATTER.format(new Date()));
+            }
+          }
+        });
+
+      saveChainByMasalaRef.current[targetId] = fullSavePipeline;
+      inFlightSavesRef.current.add(fullSavePipeline);
+      trackVaultWrite(fullSavePipeline);
+      try {
+        await fullSavePipeline;
+      } catch (err) {
+        console.error('Save failed', err);
+        if (loadedMasalaIdRef.current === targetId && rev === latestRevisionByMasalaRef.current[targetId]) {
+          isBodyDirtyRef.current = true;
+          hasSubstantiveEditRef.current = wasSubstantive;
+          dirtyMasalaIdRef.current = targetId;
+          if (isMountedRef.current) setSaveStatus('unsaved');
+        }
+        if (throwOnError) throw err;
+      } finally {
+        inFlightSavesRef.current.delete(fullSavePipeline);
+        if (saveChainByMasalaRef.current[targetId] === fullSavePipeline) {
+          delete saveChainByMasalaRef.current[targetId];
         }
       }
-    } catch (err) {
-      console.error('Save failed', err);
-      isBodyDirtyRef.current = true;
-      hasSubstantiveEditRef.current = wasSubstantive;
-      dirtyMasalaIdRef.current = targetId;
-      if (isMountedRef.current) setSaveStatus('unsaved');
-    }
-  }, []);
+    },
+    []
+  );
 
   useEffect(() => {
     if (!onRegisterFlush) return;
@@ -669,6 +729,14 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
     const onPageHide = () => {
       void flushPendingSave();
     };
+    const onFlushBeforeClose = (ev: Event) => {
+      const p = flushPendingSave(undefined, false, true);
+      const detail = (ev as CustomEvent<CloseFlushDetail>).detail;
+      detail?.checks?.push(() => !isBodyDirtyRef.current);
+      if (detail && Array.isArray(detail.promises)) {
+        detail.promises.push(p);
+      }
+    };
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         void flushPendingSave();
@@ -679,7 +747,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
     });
     window.addEventListener('pagehide', onPageHide);
     window.addEventListener('beforeunload', onPageHide);
-    window.addEventListener('jami-flush-before-close', onPageHide);
+    window.addEventListener('jami-flush-before-close', onFlushBeforeClose);
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       isMountedRef.current = false;
@@ -689,7 +757,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
       }
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('beforeunload', onPageHide);
-      window.removeEventListener('jami-flush-before-close', onPageHide);
+      window.removeEventListener('jami-flush-before-close', onFlushBeforeClose);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       offHibernate();
       void flushPendingSave();
@@ -5466,7 +5534,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
                   draftPlainText={masala.draftPlainText}
                   legacyDraftNotes={masala.draftNotes}
                   onSaveMasalaDraft={(targetId, payload) =>
-                    void onUpdateMasala(payload, targetId, { preserveUpdatedAt: true })
+                    onUpdateMasala(payload, targetId, { preserveUpdatedAt: true })
                   }
                   settings={settings}
                   readOnly={readOnly}
@@ -5557,7 +5625,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
                   draftPlainText={masala.draftPlainText}
                   legacyDraftNotes={masala.draftNotes}
                   onSaveMasalaDraft={(targetId, payload) =>
-                    void onUpdateMasala(payload, targetId, { preserveUpdatedAt: true })
+                    onUpdateMasala(payload, targetId, { preserveUpdatedAt: true })
                   }
                   settings={settings}
                   readOnly={readOnly}

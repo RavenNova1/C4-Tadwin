@@ -11,8 +11,8 @@ use crate::db::masail::{
 };
 use crate::db::snapshots::{
     apply_vault_import_payload, build_complete_vault_snapshot, build_zip_backup_bytes,
-    ensure_daily_auto_backup, get_vault_counts, import_zip_archive_bytes, list_auto_backups,
-    restore_auto_backup, seed_unified_vault_if_fresh,
+    ensure_daily_auto_backup, get_vault_counts, import_zip_archive_bytes, import_zip_archive_path,
+    list_auto_backups, restore_auto_backup, seed_unified_vault_if_fresh,
 };
 use crate::error::{ApiResult, AppError};
 use crate::state::{local_ymd_hms_now, local_ymd_now, now_iso, AppState};
@@ -77,6 +77,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/vault/import", post(import_vault_json))
         .route("/api/vault/import-zip", post(import_vault_zip))
+        .route(
+            "/api/vault/import-zip-raw",
+            post(import_vault_zip_raw).layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024 * 1024)),
+        )
         .route("/api/vault/open-folder", post(open_vault_folder))
         .route("/api/vault/auto-backups", get(get_auto_backups))
         .route("/api/vault/auto-backups/run", post(run_auto_backup))
@@ -604,6 +608,72 @@ async fn import_vault_json(
         "restoredSahabah": sah,
         "restoredBookmarks": bk,
         "message": format!("تم استيراد {mc} مسألة و{fc} مجلد بنجاح")
+    })))
+}
+
+#[derive(Deserialize)]
+struct ImportZipRawQuery {
+    mode: Option<String>,
+}
+
+async fn import_vault_zip_raw(
+    State(state): State<AppState>,
+    Query(q): Query<ImportZipRawQuery>,
+    body: Body,
+) -> ApiResult<Json<Value>> {
+    use std::io::Write;
+    let replace = q.mode.as_deref() == Some("replace");
+    let temp_path = std::env::temp_dir().join(format!(
+        "aljami_import_stream_{}_{}.bin",
+        std::process::id(),
+        crate::state::now_millis()
+    ));
+
+    let write_res: ApiResult<u64> = async {
+        let mut file = fs::File::create(&temp_path)?;
+        let stream = body.into_data_stream();
+        let mut pinned = std::pin::pin!(stream);
+        let mut total_bytes: u64 = 0;
+        const MAX_STREAM_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+        loop {
+            let next_item = std::future::poll_fn(|cx| {
+                futures_core::Stream::poll_next(pinned.as_mut(), cx)
+            })
+            .await;
+            let Some(chunk_res) = next_item else { break };
+            let chunk = chunk_res
+                .map_err(|e| AppError::bad_request(format!("فشل استقبال بيانات الأرشيف: {e}")))?;
+            total_bytes = total_bytes.saturating_add(chunk.len() as u64);
+            if total_bytes > MAX_STREAM_BYTES {
+                return Err(AppError::bad_request("حجم الأرشيف يتجاوز الحد المسموح (2 GB)"));
+            }
+            file.write_all(&chunk)?;
+        }
+        file.flush()?;
+        Ok(total_bytes)
+    }
+    .await;
+
+    let result = match write_res {
+        Ok(total) if total == 0 => Err(AppError::bad_request("ملف الأرشيف فارغ")),
+        Ok(_) => {
+            let target = ensure_vault_subdirs(&state.get_vault_path())?;
+            import_zip_archive_path(&state, &target, &temp_path, replace)
+        }
+        Err(e) => Err(e),
+    };
+    let _ = fs::remove_file(&temp_path);
+
+    let (mc, fc, ac, sah, bk) = result?;
+    Ok(Json(json!({
+        "success": true,
+        "importedMasailCount": mc,
+        "importedFoldersCount": fc,
+        "importedAttachmentsCount": ac,
+        "restoredSahabah": sah,
+        "restoredBookmarks": bk,
+        "message": format!("تم استيراد الأرشيف: {mc} مسألة، {fc} مجلد، {ac} مرفق")
     })))
 }
 

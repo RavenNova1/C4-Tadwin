@@ -152,6 +152,9 @@ pub struct AppState {
     pub last_api_activity_ms: Arc<AtomicU64>,
     pub has_trimmed_since_activity: Arc<AtomicBool>,
     pub idle_notify: Arc<tokio::sync::Notify>,
+    pub close_flush_acked: Arc<AtomicBool>,
+    pub close_flush_failed: Arc<AtomicBool>,
+    pub close_flush_notify: Arc<tokio::sync::Notify>,
     pub http_client: HttpClient,
     pub http_client_no_redirect: HttpClient,
 }
@@ -180,6 +183,9 @@ impl AppState {
             last_api_activity_ms: Arc::new(AtomicU64::new(now_millis())),
             has_trimmed_since_activity: Arc::new(AtomicBool::new(false)),
             idle_notify: Arc::new(tokio::sync::Notify::new()),
+            close_flush_acked: Arc::new(AtomicBool::new(false)),
+            close_flush_failed: Arc::new(AtomicBool::new(false)),
+            close_flush_notify: Arc::new(tokio::sync::Notify::new()),
             http_client,
             http_client_no_redirect,
         }

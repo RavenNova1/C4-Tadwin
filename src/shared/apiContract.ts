@@ -92,6 +92,7 @@ export const API_ENDPOINTS = {
       `/api/vault/download-backup/${encodeURIComponent(filename)}`,
     importJson: '/api/vault/import',
     importZip: '/api/vault/import-zip',
+    importZipRaw: '/api/vault/import-zip-raw',
     openFolder: '/api/vault/open-folder',
     autoBackups: '/api/vault/auto-backups',
     runAutoBackup: '/api/vault/auto-backups/run',

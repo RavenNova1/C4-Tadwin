@@ -819,7 +819,7 @@ pub fn search_masail_in_db(db: &Connection, query: &str, include_archived: bool)
              JOIN masail m ON m.rowid = masail_fts.rowid
              WHERE m.is_deleted = 0
                AND masail_fts MATCH ?1
-             ORDER BY bm25(masail_fts, 12.0, 2.5, 5.0) ASC, m.updated_at DESC
+             ORDER BY bm25(masail_fts, 0.0, 12.0, 2.5, 5.0) ASC, m.updated_at DESC
              LIMIT 30"
         } else {
             "SELECT m.id, m.title, m.plain_text, m.folder_id, m.tags_json, m.is_favorite, m.is_archived,
@@ -828,7 +828,7 @@ pub fn search_masail_in_db(db: &Connection, query: &str, include_archived: bool)
              JOIN masail m ON m.rowid = masail_fts.rowid
              WHERE m.is_deleted = 0 AND m.is_archived = 0
                AND masail_fts MATCH ?1
-             ORDER BY bm25(masail_fts, 12.0, 2.5, 5.0) ASC, m.updated_at DESC
+             ORDER BY bm25(masail_fts, 0.0, 12.0, 2.5, 5.0) ASC, m.updated_at DESC
              LIMIT 30"
         };
         if let Ok(mut stmt) = db.prepare(sql) {

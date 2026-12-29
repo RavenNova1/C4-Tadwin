@@ -80,9 +80,9 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       if (parsed.type === 'unknown') {
         throw new Error('نوع الملف غير مدعوم. يرجى اختيار ملف نسخة احتياطية (.zip, .json, .txt) أو ملف ماركداون (.md)');
       }
-      // If it's a full vault backup (ZIP archive or full Compendium/Bundle with settings & folders),
-      // default to 'replace' so restoring onto another PC reproduces the exact vault 1:1.
-      if (parsed.type === 'zip_archive' || (parsed.type === 'compendium_json' && parsed.hasSettings)) {
+      // Default to 'merge' safely for ZIP/DB imports so users never accidentally wipe an existing vault.
+      // Only full Compendium JSON backups with settings explicitly default to 'replace'.
+      if (parsed.type === 'compendium_json' && parsed.hasSettings) {
         setMode('replace');
       } else {
         setMode('merge');
@@ -103,7 +103,9 @@ export const ImportModal: React.FC<ImportModalProps> = ({
 
     try {
       let res: any;
-      if (parsedData.type === 'zip_archive' && parsedData.base64Data) {
+      if (parsedData.type === 'zip_archive' && parsedData.rawFile) {
+        res = await vaultService.importZipFile(parsedData.rawFile, mode);
+      } else if (parsedData.type === 'zip_archive' && parsedData.base64Data) {
         res = await vaultService.importZipBackup(parsedData.base64Data, mode);
       } else {
         res = await vaultService.importBackup(parsedData.rawPayload, mode);
